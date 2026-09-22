@@ -32,6 +32,7 @@ import { resetTargetsStoreForTesting } from '../../targetsStore';
 import { resetOnboardingStoreForTesting } from '../../onboardingActions';
 import { resetCheckInHistoryForTesting } from '../../checkInHistory';
 import { resetNotificationSettingsStoreForTesting } from '../../notifications/settingsStore';
+import { resetTargetOverrideForTesting } from '../../targetOverrideStore';
 
 describe('shouldRunBackup (once-per-day throttle)', () => {
   test('runs immediately if it has never run before', () => {
@@ -192,6 +193,7 @@ describe.each([
     resetOnboardingStoreForTesting();
     resetCheckInHistoryForTesting();
     resetNotificationSettingsStoreForTesting();
+    resetTargetOverrideForTesting();
   });
 
   async function setUpGrantIfNeeded(db: Database, folderName: string): Promise<void> {

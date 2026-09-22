@@ -53,13 +53,19 @@ import { colors, radii, spacing, type, minTouchTarget } from '../lib/theme';
 import { getDatabase } from '../lib/db';
 import { useEngine } from '../lib/useEngine';
 import { todayLocalISO } from '../lib/localDate';
-import { clampToToday } from '../lib/dateNav';
+import { clampToToday, previousDay } from '../lib/dateNav';
 import * as foodRepo from '../db/repositories/foodRepo';
 import * as weightRepo from '../db/repositories/weightRepo';
-import type { FoodEntryRow, MealType, SavedFoodRow } from '../db/types';
+import type { FoodEntryRow, MealTemplateRow, MealType, SavedFoodRow } from '../db/types';
 import { StatusBlock } from '../components/StatusBlock';
 import { QuickAddChips } from '../components/QuickAddChips';
+import { TemplateChips } from '../components/TemplateChips';
+import { RepeatYesterdayRow } from '../components/RepeatYesterdayRow';
+import { SaveTemplateSheet } from '../components/SaveTemplateSheet';
 import { EntryList } from '../components/EntryList';
+import { ConfirmSheet } from '../components/ConfirmSheet';
+import type { PendingEntry } from '../lib/pendingEntry';
+import type { MealGroup } from '../lib/mealGrouping';
 import { Fab } from '../components/Fab';
 import { InputMethodMenu, type InputMethod } from '../components/InputMethodMenu';
 import { WeightPrompt } from '../components/WeightPrompt';
@@ -69,7 +75,14 @@ import { DateHeader } from '../components/DateHeader';
 // entirely; rendering it is the only integration point Today needs.
 import { CaptureJobsIndicator } from '../components/capture/CaptureJobsIndicator';
 import { useCaptureJobsList } from '../lib/captureJobs';
-import { logQuickAdd, deleteFoodEntry } from '../lib/foodEntryActions';
+import { logQuickAdd, deleteFoodEntry, pendingEntriesForMealOnDate } from '../lib/foodEntryActions';
+import { MEAL_TYPES } from '../lib/mealType';
+import {
+  listTemplates as listMealTemplates,
+  pendingEntriesFromTemplate,
+  recordTemplateUse,
+  saveEntriesAsTemplate,
+} from '../lib/mealTemplateActions';
 // Meal-prep (pot) workflow discoverability (task brief) — self-contained,
 // fetches its own active-pots list, so this screen only ever gains one
 // import and one render line here, never any new state of its own.
@@ -117,6 +130,23 @@ export function TodayScreen() {
   const hasWeightForSelectedDate = selectedDateWeightKg !== null;
   const [refreshing, setRefreshing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  // R1 — meal templates, frequency-ranked exactly like quickAdd above.
+  const [templates, setTemplates] = useState<MealTemplateRow[]>([]);
+  // R2 — meal types the previous day logged that today hasn't yet. Only
+  // ever rendered while viewing today (see the row below) — browsing a
+  // past day has no well-defined "yesterday" to nudge toward repeating.
+  const [repeatableMealTypes, setRepeatableMealTypes] = useState<MealType[]>([]);
+  // The group currently being named for "save as template" (R1) — null
+  // when the sheet is closed.
+  const [saveTemplateTarget, setSaveTemplateTarget] = useState<MealGroup | null>(null);
+  // Shared confirm-sheet state for both R1 (log a template) and R2 (repeat
+  // yesterday's meal) — same "build a PendingEntry[], open the existing
+  // ConfirmSheet" plumbing every other input path already uses. `null`
+  // when no sheet is open. `confirmTemplateId` is set only for the R1
+  // path, so its use_count/last_used bump on confirm fires exactly once
+  // and never for a plain repeat-yesterday replay.
+  const [confirmEntries, setConfirmEntries] = useState<PendingEntry[] | null>(null);
+  const [confirmTemplateId, setConfirmTemplateId] = useState<string | null>(null);
   const today = todayLocalISO();
   // The date this screen is currently showing — defaults to today, and
   // "Today" is always one tap away via DateHeader regardless of how far
@@ -202,14 +232,24 @@ export function TodayScreen() {
 
   const loadDayData = useCallback(async () => {
     const db = await getDatabase();
-    const [dayEntries, candidates, weightForDay] = await Promise.all([
+    const [dayEntries, candidates, weightForDay, templateCandidates, prevDayEntries] = await Promise.all([
       foodRepo.getEntriesForDate(db, selectedDate),
       foodRepo.getQuickAddCandidates(db, QUICK_ADD_LIMIT),
       weightRepo.getByDate(db, selectedDate),
+      listMealTemplates(db, QUICK_ADD_LIMIT),
+      foodRepo.getEntriesForDate(db, previousDay(selectedDate)),
     ]);
     setEntries(dayEntries);
     setQuickAdd(candidates);
     setSelectedDateWeightKg(weightForDay?.weight_kg ?? null);
+    setTemplates(templateCandidates);
+
+    // R2 — a meal type is "repeatable" once yesterday logged it and today
+    // hasn't yet. Standalone/Unsorted entries (meal_type null) never
+    // participate — there is no meal slot to attribute the repeat to.
+    const todayMealTypes = new Set(dayEntries.map((e) => e.meal_type).filter((m): m is MealType => m !== null));
+    const yesterdayMealTypes = new Set(prevDayEntries.map((e) => e.meal_type).filter((m): m is MealType => m !== null));
+    setRepeatableMealTypes(MEAL_TYPES.filter((mt) => yesterdayMealTypes.has(mt) && !todayMealTypes.has(mt)));
   }, [selectedDate]);
 
   useEffect(() => {
@@ -286,6 +326,69 @@ export function TodayScreen() {
       await loadDayData();
     },
     [loadDayData]
+  );
+
+  // R1 — tapping a template chip opens the shared ConfirmSheet pre-filled
+  // with every item, exactly like every other input path. `confirmTemplateId`
+  // is remembered so the confirm handler below can bump use_count/last_used
+  // once the sheet's own foodRepo.addEntry write has actually happened.
+  const handleTapTemplate = useCallback(async (template: MealTemplateRow) => {
+    const db = await getDatabase();
+    const entries = await pendingEntriesFromTemplate(db, template.id);
+    setConfirmEntries(entries);
+    setConfirmTemplateId(template.id);
+  }, []);
+
+  // R2 — same plumbing, no use_count bookkeeping (a repeat-yesterday
+  // replay isn't a "template" being logged, just yesterday's entries
+  // rebuilt as PendingEntry[] for a fresh confirm).
+  const handleTapRepeatMeal = useCallback(
+    async (mealType: MealType) => {
+      const db = await getDatabase();
+      const entries = await pendingEntriesForMealOnDate(db, previousDay(selectedDate), mealType);
+      setConfirmEntries(entries);
+      setConfirmTemplateId(null);
+    },
+    [selectedDate]
+  );
+
+  // Fired once the shared ConfirmSheet has written every row (its own
+  // foodRepo.addEntry loop already triggered intakeRepo.recomputeDay per
+  // entry) — this only handles bookkeeping the sheet has no notion of
+  // (template use_count) plus the same reload/refresh every other confirm
+  // path here already does.
+  const handleConfirmTemplateOrRepeat = useCallback(async () => {
+    if (confirmTemplateId) {
+      const db = await getDatabase();
+      await recordTemplateUse(db, confirmTemplateId);
+    }
+    setConfirmEntries(null);
+    setConfirmTemplateId(null);
+    await loadDayData();
+    await refreshEngine();
+  }, [confirmTemplateId, loadDayData, refreshEngine]);
+
+  const handleCancelConfirm = useCallback(() => {
+    setConfirmEntries(null);
+    setConfirmTemplateId(null);
+  }, []);
+
+  // R1's write side — opens the naming sheet for a grouped row's own
+  // members (EntryList's swipe action).
+  const handleRequestSaveAsTemplate = useCallback((group: MealGroup) => {
+    setSaveTemplateTarget(group);
+  }, []);
+
+  const handleSaveTemplateName = useCallback(
+    async (name: string) => {
+      if (!saveTemplateTarget) return;
+      const db = await getDatabase();
+      await saveEntriesAsTemplate(db, name, saveTemplateTarget.members);
+      setSaveTemplateTarget(null);
+      const refreshed = await listMealTemplates(db, QUICK_ADD_LIMIT);
+      setTemplates(refreshed);
+    },
+    [saveTemplateTarget]
   );
 
   const handleRefresh = useCallback(async () => {
@@ -414,6 +517,7 @@ export function TodayScreen() {
         <StatusBlock
           totals={totals}
           targets={engine.targets}
+          targetsAreManual={engine.targetsAreManual}
           tdee={engine.tdee}
           weightKg={selectedDateWeightKg}
           onLogWeight={() => navigation.navigate('WeightEntry', { date: selectedDate })}
@@ -431,6 +535,15 @@ export function TodayScreen() {
             its own group rather than a continuation of the status block. */}
         <View style={styles.sectionSpacer} />
         <QuickAddChips candidates={quickAdd} onTap={(food) => void handleQuickAdd(food)} />
+        {/* R1/R2 — same one-tap-then-review family as quick-add above, just
+            with a mandatory ConfirmSheet beat (a template/repeat can be
+            several items at once, unlike a single quick-add chip). Only
+            rendered once there's actually something to show — see each
+            component's own early-return. */}
+        <TemplateChips templates={templates} onTap={(t) => void handleTapTemplate(t)} />
+        {isViewingToday && (
+          <RepeatYesterdayRow mealTypes={repeatableMealTypes} onTap={(mt) => void handleTapRepeatMeal(mt)} />
+        )}
         <ActivePotsRow />
 
         {/* Log group: today's entries are a review/reference list, the
@@ -444,6 +557,7 @@ export function TodayScreen() {
           onDeleteGroup={(mealGroupId) => void handleDeleteGroup(mealGroupId)}
           onChangeMealType={(entryIds, mealType) => void handleChangeMealType(entryIds, mealType)}
           hasQuickAdd={quickAdd.length > 0}
+          onSaveGroupAsTemplate={handleRequestSaveAsTemplate}
         />
 
         <View style={styles.bottomPadding} />
@@ -451,6 +565,26 @@ export function TodayScreen() {
 
       <Fab onPress={() => setMenuOpen(true)} />
       <InputMethodMenu visible={menuOpen} onSelect={handleSelectInput} onClose={() => setMenuOpen(false)} />
+
+      <SaveTemplateSheet
+        visible={saveTemplateTarget !== null}
+        suggestedName={saveTemplateTarget?.displayName ?? ''}
+        onSave={(name) => void handleSaveTemplateName(name)}
+        onClose={() => setSaveTemplateTarget(null)}
+      />
+
+      {/* R1/R2's shared confirm beat — same Modal-based sheet every other
+          input path renders directly from a screen (see FoodsScreen's
+          "Saved foods" tap for the identical pattern). No fallbackAction:
+          there is no lookup here to fall back from. */}
+      {confirmEntries && (
+        <ConfirmSheet
+          entries={confirmEntries}
+          date={selectedDate}
+          onConfirm={handleConfirmTemplateOrRepeat}
+          onCancel={handleCancelConfirm}
+        />
+      )}
     </View>
   );
 }

@@ -65,7 +65,7 @@ export function MealTypeSheet({ visible, subjectLabel, currentMealType, onSelect
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.6)',
+    backgroundColor: colors.overlay,
     justifyContent: 'flex-end',
   },
   sheet: {

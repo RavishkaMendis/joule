@@ -64,6 +64,10 @@ describe('export', () => {
     expect(dump.program_day.length).toBeGreaterThan(0);
     expect(dump.program_exercise.length).toBeGreaterThan(0);
     expect(dump.program_substitution.length).toBeGreaterThan(0);
+    // meal_template / template_item: schema v8, empty-but-present same as
+    // the other phase-1-doesn't-populate tables above.
+    expect(dump.meal_template).toEqual([]);
+    expect(dump.template_item).toEqual([]);
   });
 
   it('exportTableCsv round-trips through the CSV codec for weight_log', async () => {
@@ -86,6 +90,7 @@ describe('export', () => {
         'external_estimate',
         'exercise',
         'food_entry',
+        'meal_template',
         'pot',
         'pot_container',
         'program',
@@ -95,6 +100,7 @@ describe('export', () => {
         'saved_food',
         'supplement',
         'supplement_log',
+        'template_item',
         'user_profile',
         'weight_log',
         'workout_session',

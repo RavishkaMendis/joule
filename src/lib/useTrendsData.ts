@@ -40,7 +40,7 @@ import { computeTDEE } from '../engine/tdee';
 import { runKalmanFilter } from '../engine/kalman';
 import type { DataQuality, DayIntake, TDEEResult, UserProfile, WeightLog } from '../engine/types';
 import { addDaysISO, buildDailyAxis, dayOffset } from '../engine/date';
-import { getAcceptedTargets, type StoredTargets } from './targetsStore';
+import { getEffectiveTargets, type StoredTargets } from './targetsStore';
 import { buildAdherenceSeries, type AdherenceDay } from './adherenceSeries';
 import { getDatabase } from './db';
 import { todayLocalISO } from './localDate';
@@ -209,11 +209,14 @@ export function useTrendsData(db?: Database): TrendsData {
       const today = todayLocalISO();
       const startDate = addDaysISO(today, -TRENDS_WINDOW_DAYS);
 
-      const [intakeRows, weightRows, profileRow, storedTargets, foodEntryRows, externalEstimateRows] = await Promise.all([
+      const [intakeRows, weightRows, profileRow, effectiveTargets, foodEntryRows, externalEstimateRows] = await Promise.all([
         intakeRepo.getRange(database, startDate, today),
         weightRepo.getRange(database, startDate, today),
         profileRepo.getProfile(database),
-        getAcceptedTargets(database),
+        // The effective (override-aware) target, so the chart's target line
+        // is the same number Today is showing rather than the last
+        // accepted snapshot the user has since replaced by hand.
+        getEffectiveTargets(database),
         foodRepo.getEntriesInRange(database, startDate, today),
         externalEstimateRepo.getRange(database, startDate, today),
       ]);
@@ -274,7 +277,7 @@ export function useTrendsData(db?: Database): TrendsData {
 
       const overall = computeTDEE(engineIntake, weights, profile);
       setLatestTdee(overall);
-      setTargets(storedTargets);
+      setTargets(effectiveTargets.targets);
 
       // ─── Zepp reference series: dashed subordinate line on the TDEE
       // chart (PRD §9.2). REFERENCE ONLY — read straight from
@@ -287,7 +290,7 @@ export function useTrendsData(db?: Database): TrendsData {
       setZeppSeries(zeppPoints);
 
       // ─── Adherence: gap-aware daily kcal vs target ───
-      const adherence = buildAdherenceSeries(startDate, today, intakeRows, storedTargets?.targetKcal ?? null);
+      const adherence = buildAdherenceSeries(startDate, today, intakeRows, effectiveTargets.targets?.targetKcal ?? null);
       setAdherenceSeries(adherence);
 
       // ─── Energy balance: intake vs expenditure per day, gap-aware ───
@@ -360,7 +363,7 @@ export function useTrendsData(db?: Database): TrendsData {
       // never collapse proteinG to 0.
       const proteinByDate = new Map(proteinDays.map((d) => [d.date, d]));
       const fullProteinAxis = fullAxis.map((date) => proteinByDate.get(date) ?? { date, proteinG: null, isComplete: true });
-      setProteinConsistency(summarizeProteinConsistency(fullProteinAxis, storedTargets?.proteinG ?? null));
+      setProteinConsistency(summarizeProteinConsistency(fullProteinAxis, effectiveTargets.targets?.proteinG ?? null));
 
       // ─── Source/confidence breakdown: kcal-weighted trust mix ───
       setSourceBreakdown(

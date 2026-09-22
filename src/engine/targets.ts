@@ -31,14 +31,32 @@ import type { TDEEResult, UserProfile } from './types';
 /** kcal per kg of body-mass change (same constant as the TDEE solver). */
 const KCAL_PER_KG_PER_WEEK_DIVISOR = 7700 / 7; // kcal/day per kg/week of target rate
 
-/** Deficit safety rail: never more than this fraction of TDEE. */
-const MAX_DEFICIT_FRACTION = 0.25;
+/**
+ * Deficit safety rail: never more than this fraction of TDEE. Exported
+ * (like `absoluteCalorieFloor` below) so the screen for hand-set targets
+ * can state the same bound rather than duplicating the number.
+ */
+export const MAX_DEFICIT_FRACTION = 0.25;
 
 /** Absolute calorie floors (PRD §5). */
 const ABSOLUTE_FLOOR_KCAL: Record<UserProfile['sex'], number> = {
   male: 1500,
   female: 1200,
 };
+
+/**
+ * The same floor `computeTargets` clamps its own output to (PRD §5),
+ * exposed so a screen can tell the user when a HAND-SET target sits below
+ * it. Nothing here enforces anything on a manual target — the user's own
+ * number is theirs to set (see targetOverrideStore.ts); this exists purely
+ * so the app can say a true thing about it instead of staying silent.
+ * Exported rather than duplicated at the call site, so the two can never
+ * drift apart.
+ */
+export function absoluteCalorieFloor(sex: UserProfile['sex']): number {
+  return ABSOLUTE_FLOOR_KCAL[sex];
+}
+
 
 /** Protein target range, g/kg of smoothed body weight (PRD §5). */
 const PROTEIN_G_PER_KG_MAINTAIN_GAIN = 1.6;

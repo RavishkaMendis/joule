@@ -182,9 +182,18 @@ export function FoodsScreen() {
         </>
       ) : (
         <>
-          <Pressable style={styles.createPotButton} onPress={() => navigation.navigate('PotCreate')} accessibilityRole="button">
-            <Text style={styles.createPotButtonText}>+ New pot</Text>
-          </Pressable>
+          <View style={styles.potActionsRow}>
+            <Pressable style={styles.createPotButton} onPress={() => navigation.navigate('PotCreate')} accessibilityRole="button">
+              <Text style={styles.createPotButtonText}>+ New pot</Text>
+            </Pressable>
+            {/* The receiving end of a pot shared from another phone — see
+                PotImportScreen / src/lib/potShare.ts. Sits beside "+ New
+                pot" because from here they are the same intent ("get a pot
+                onto this device"), just a different source. */}
+            <Pressable style={styles.createPotButton} onPress={() => navigation.navigate('PotImport')} accessibilityRole="button">
+              <Text style={styles.createPotButtonText}>Import pot</Text>
+            </Pressable>
+          </View>
           {/* Task brief #3: past (finished) pots are a recipe, not trash —
               this is the "reachable" half of the fix. Reopening or
               duplicating a finished pot both happen from the same
@@ -331,9 +340,15 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
   },
-  createPotButton: {
+  /** "+ New pot" / "Import pot" — one row, the screen's edge margins applied here rather than on each button so the pair sits on the same gutter every other row uses. */
+  potActionsRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
     marginHorizontal: spacing.lg,
     marginBottom: spacing.sm,
+  },
+  createPotButton: {
+    flex: 1,
     paddingVertical: spacing.sm,
     minHeight: minTouchTarget,
     alignItems: 'center',

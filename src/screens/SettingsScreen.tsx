@@ -25,6 +25,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { File } from 'expo-file-system';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, numeric, radii, spacing, minTouchTarget, type } from '../lib/theme';
+import { surfaceCard } from '../lib/cardStyle';
 import { getDatabase } from '../lib/db';
 import { exportJsonAndShare, exportAllCsvAndShare, importCsvText, type ImportTarget } from '../lib/exportActions';
 import {
@@ -291,6 +292,20 @@ export function SettingsScreen() {
           <ActionButton label="Edit profile / onboarding answers" onPress={() => navigation.navigate('Onboarding')} />
         </Section>
 
+        <Section
+          title="Daily targets"
+          subtitle="Set your calorie and macro targets by hand whenever you want. Joule's measured target keeps being calculated underneath, and you can hand control back to it at any time."
+        >
+          <ActionButton label="Edit daily targets" onPress={() => navigation.navigate('Targets')} />
+        </Section>
+
+        <Section
+          title="How TDEE works"
+          subtitle="Why the number ignores a formula after day 21, why it ignores your watch entirely, and why the range never shrinks to a point."
+        >
+          <ActionButton label="Read how it works" onPress={() => navigation.navigate('TdeeExplainer')} />
+        </Section>
+
         <Section title="Supplements" subtitle="Vitamins, peptides — whatever you take. Track adherence separately from food; nothing here reaches your calorie log unless you explicitly log it as food too.">
           <ActionButton label="Manage supplements" onPress={() => navigation.navigate('Supplements')} />
         </Section>
@@ -427,7 +442,7 @@ function Section({ title, subtitle, children }: { title: string; subtitle?: stri
     <View style={styles.section}>
       <Text style={styles.sectionTitle}>{title}</Text>
       {subtitle && <Text style={styles.sectionSubtitle}>{subtitle}</Text>}
-      {children}
+      <View style={styles.sectionCard}>{children}</View>
     </View>
   );
 }
@@ -461,29 +476,28 @@ const styles = StyleSheet.create({
   section: {
     marginBottom: spacing.xl,
   },
+  sectionCard: {
+    ...surfaceCard,
+    marginTop: spacing.sm,
+    gap: spacing.sm,
+  },
   sectionTitle: {
     ...type.sectionLabel,
     color: colors.textTertiary,
-    marginBottom: spacing.sm,
   },
   statusLine: {
     ...type.caption,
     color: colors.textSecondary,
-    marginBottom: spacing.xs,
   },
   sectionSubtitle: {
     ...type.caption,
     color: colors.textTertiary,
-    marginBottom: spacing.sm,
+    marginTop: spacing.xs,
   },
   actionButton: {
-    backgroundColor: colors.surface,
-    borderRadius: radii.md,
-    paddingVertical: spacing.md,
-    paddingHorizontal: spacing.md,
-    marginTop: spacing.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderRadius: radii.btn,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.sm,
   },
   actionButtonPressed: {
     backgroundColor: colors.surfaceAlt,
@@ -510,7 +524,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: spacing.lg,
-    marginTop: spacing.sm,
   },
   timeButton: {
     minWidth: minTouchTarget,

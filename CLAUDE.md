@@ -28,9 +28,9 @@ These are the constraints that are easy to violate and expensive to unwind. Enfo
 
 **Smoothing is a Kalman filter, not a moving average.** 2-state (`[true_weight, trend_per_day]`). A moving average lags by half its window, which is the difference between responsive and broken. Confounders (`ate_out`, `travel`, `ill`, `poor_sleep`, `alcohol`) inflate `R` for that observation (≈ ×4) rather than discarding it. Missing days run the prediction step only — uncertainty `P` grows, which is correct.
 
-**Targets change only at the weekly check-in.** Never daily, and no other screen may write them.
+**The engine only ever *recommends* targets; it never applies them outside the weekly check-in.** `computeTargets()` runs in the check-in and nowhere else, and the accepted snapshot (`app_target_snapshot`) is written only there — never daily, never by another screen. There is a second, user-owned layer on top: `app_target_override` (`src/lib/targetOverrideStore.ts`), written only when the owner edits their own numbers in **Settings → Daily targets**. `getEffectiveTargets()` is the single read path that decides which layer is live. The check-in must never silently clear an override — it says the measured number is not in effect and offers a one-tap hand-back. Editing an override must not touch `acceptedAt`, or the check-in-due clock would reset itself.
 
-**The model never writes directly to the log.** All five input paths (voice, barcode, label OCR, meal photo, pot) converge on one `PendingEntry` object and one shared confirmation sheet. There is always a human beat before save.
+**The model never writes directly to the log.** All input paths (barcode, label OCR, meal photo, pot) converge on one `PendingEntry` object and one shared confirmation sheet. There is always a human beat before save. Voice logging was removed — see `navigation.ts`.
 
 **Always report TDEE as a range.** The visibly narrowing confidence band is what builds trust in the number.
 

@@ -105,6 +105,15 @@
 //     prescription_type" snapshot shape in practice — still normalized
 //     `undefined -> 'rep_range'` defensively, matching the column's own
 //     DB default.
+//
+// Schema v8 (meal templates, see schema.ts's v8 header) is handled the
+// same way as every prior table addition:
+//   - meal_template/template_item are two brand-new tables, so a pre-v8
+//     snapshot has neither key at all -> each defaults to [], same
+//     pattern as every other post-launch table addition above. Parent
+//     inserted before child (meal_template -> template_item); child
+//     deleted before parent (template_item -> meal_template), matching
+//     the ON DELETE CASCADE direction schema.ts declares.
 // ═══════════════════════════════════════════════════════════════════════
 
 import type { Database } from '../../db/database';
@@ -165,6 +174,14 @@ CREATE TABLE IF NOT EXISTS app_checkin_history (
   logged_days_in_window INTEGER NOT NULL,
   goal_rate_kg_per_week REAL NOT NULL,
   recorded_at         INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS app_target_override (
+  id            INTEGER PRIMARY KEY CHECK (id = 1),
+  target_kcal   REAL NOT NULL,
+  protein_g     REAL NOT NULL,
+  fat_g         REAL NOT NULL,
+  carbs_g       REAL NOT NULL,
+  updated_at    INTEGER NOT NULL
 );
 `;
 
@@ -245,6 +262,13 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
     await deleteAll(db, 'supplement_log');
     await deleteAll(db, 'supplement');
     await deleteAll(db, 'user_profile');
+
+    // ─── Meal templates (schema v8). Child before parent: template_item
+    // has ON DELETE CASCADE from meal_template, but every table here gets
+    // its own explicit deleteAll regardless (this file's convention, see
+    // the training tables above).
+    await deleteAll(db, 'template_item');
+    await deleteAll(db, 'meal_template');
 
     for (const row of snapshot.weight_log) {
       await db.runAsync(
@@ -571,6 +595,44 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
     }
     rowCounts.user_profile = snapshot.user_profile.length;
 
+    // ─── Meal templates (schema v8). A pre-v8 snapshot has neither key
+    // at all -> default to [] (same pattern as exercise/program above)
+    // rather than let `for...of undefined` throw and abort the whole
+    // restore. Parent (meal_template) inserted before child
+    // (template_item).
+    for (const row of snapshot.meal_template ?? []) {
+      await db.runAsync(`INSERT INTO meal_template (id, name, created_at, use_count, last_used) VALUES (?, ?, ?, ?, ?)`, [
+        row.id,
+        row.name,
+        row.created_at,
+        row.use_count,
+        row.last_used,
+      ]);
+    }
+    rowCounts.meal_template = (snapshot.meal_template ?? []).length;
+
+    for (const row of snapshot.template_item ?? []) {
+      await db.runAsync(
+        `INSERT INTO template_item
+           (id, meal_template_id, order_index, name, grams, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g, confidence, source)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          row.id,
+          row.meal_template_id,
+          row.order_index,
+          row.name,
+          row.grams,
+          row.kcal_per_100g,
+          row.protein_per_100g,
+          row.carbs_per_100g,
+          row.fat_per_100g,
+          row.confidence,
+          row.source,
+        ]
+      );
+    }
+    rowCounts.template_item = (snapshot.template_item ?? []).length;
+
     // ─── day_intake: recompute from food_entry rather than trust the
     // snapshot's rollup verbatim (see file header). Union of dates from
     // both food_entry and the snapshot's own day_intake rows, so a date
@@ -601,6 +663,7 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
     await deleteAll(db, 'app_target_snapshot');
     await deleteAll(db, 'app_household_prefs');
     await deleteAll(db, 'app_checkin_history');
+    await deleteAll(db, 'app_target_override');
 
     if (snapshot.app_target_snapshot) {
       const t = snapshot.app_target_snapshot;
@@ -608,6 +671,18 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
         `INSERT INTO app_target_snapshot (id, target_kcal, protein_g, fat_g, carbs_g, rail_reason_json, accepted_at, week_label)
          VALUES (1, ?, ?, ?, ?, ?, ?, ?)`,
         [t.target_kcal, t.protein_g, t.fat_g, t.carbs_g, t.rail_reason_json, t.accepted_at, t.week_label]
+      );
+    }
+
+    // Absent on any snapshot taken before hand-set targets existed —
+    // `undefined` is not an error, it just means "no override to restore",
+    // which leaves the live target on the snapshot restored above.
+    if (snapshot.app_target_override) {
+      const o = snapshot.app_target_override;
+      await db.runAsync(
+        `INSERT INTO app_target_override (id, target_kcal, protein_g, fat_g, carbs_g, updated_at)
+         VALUES (1, ?, ?, ?, ?, ?)`,
+        [o.target_kcal, o.protein_g, o.fat_g, o.carbs_g, o.updated_at]
       );
     }
 
@@ -666,9 +741,12 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
       'supplement',
       'supplement_log',
       'user_profile',
+      'meal_template',
+      'template_item',
       'app_target_snapshot',
       'app_household_prefs',
       'app_checkin_history',
+      'app_target_override',
     ],
     rowCounts,
   };

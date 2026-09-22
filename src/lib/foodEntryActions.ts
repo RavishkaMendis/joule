@@ -230,3 +230,74 @@ export async function editFoodEntry(
 export async function deleteFoodEntry(db: Database, id: string): Promise<void> {
   await foodRepo.deleteEntry(db, id);
 }
+
+/**
+ * R2 — "repeat yesterday's [meal]". Builds a `PendingEntry` from an
+ * already-logged entry so it can be replayed through the shared
+ * `ConfirmSheet` rather than re-written to `food_entry` directly (same
+ * "always a human beat before save" rule every other input path follows —
+ * see CLAUDE.md). `per100g` is derived from this entry's own grams/macros
+ * so the sheet can rescale live if the user adjusts the replayed portion.
+ *
+ * `source` is always downgraded to `'manual'`, the same convention
+ * `pendingEntryFromSavedFood`/`logQuickAdd` use: this is a manual replay of
+ * a stored past entry, not a fresh barcode/photo/voice capture, regardless
+ * of what the original entry's source was. `confidence` is carried over
+ * unchanged — PRD §10 forbids laundering a `low`/`medium` estimate into
+ * `exact` just because it's being re-selected rather than re-measured.
+ *
+ * Deliberately drops `pot_id`/`tare_g`/`meal_group_id` — `PendingEntry` has
+ * no fields for any of them, so a pot-sourced entry naturally replays as a
+ * plain manual one instead of carrying stale bookkeeping (a repeat of a
+ * pot serving must not silently re-deduct from `pot.remaining_g`).
+ */
+export function pendingEntryFromFoodEntry(entry: FoodEntryRow): PendingEntry {
+  const per100g =
+    entry.grams > 0
+      ? {
+          kcal: entry.kcal * (100 / entry.grams),
+          protein_g: entry.protein_g * (100 / entry.grams),
+          carbs_g: entry.carbs_g * (100 / entry.grams),
+          fat_g: entry.fat_g * (100 / entry.grams),
+        }
+      : { kcal: entry.kcal, protein_g: entry.protein_g, carbs_g: entry.carbs_g, fat_g: entry.fat_g };
+
+  return {
+    name: entry.name,
+    grams: entry.grams,
+    kcal: entry.kcal,
+    protein_g: entry.protein_g,
+    carbs_g: entry.carbs_g,
+    fat_g: entry.fat_g,
+    confidence: entry.confidence,
+    source: 'manual',
+    per100g,
+  };
+}
+
+/**
+ * The logged entries for one meal slot on one date — the read side of R2's
+ * "repeat yesterday's [meal]" (caller passes `previousDay(date)` from
+ * `dateNav.ts`; kept generic here rather than importing that module, since
+ * "which date" is a UI decision, not this function's concern). Standalone
+ * entries (`meal_type` NULL) are excluded — there is no meal slot to
+ * attribute them to, so they can't be "repeated" as a group.
+ */
+export async function getEntriesForMealOnDate(
+  db: Database,
+  date: string,
+  mealType: NonNullable<FoodEntryRow['meal_type']>
+): Promise<FoodEntryRow[]> {
+  const entries = await foodRepo.getEntriesForDate(db, date);
+  return entries.filter((e) => e.meal_type === mealType);
+}
+
+/** Every entry from `getEntriesForMealOnDate`, converted and ready for the shared `ConfirmSheet`. */
+export async function pendingEntriesForMealOnDate(
+  db: Database,
+  date: string,
+  mealType: NonNullable<FoodEntryRow['meal_type']>
+): Promise<PendingEntry[]> {
+  const entries = await getEntriesForMealOnDate(db, date, mealType);
+  return entries.map(pendingEntryFromFoodEntry);
+}

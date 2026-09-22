@@ -54,6 +54,15 @@ type MacroTotals = {
 type Props = {
   totals: MacroTotals;
   targets: StoredTargets | null;
+  /**
+   * True when `targets` are the user's own hand-set numbers rather than a
+   * target the weekly check-in accepted (useEngine's `targetsAreManual`).
+   * Rendered as a plain low-emphasis line — a number the user chose
+   * themselves must not read as one the engine measured, and equally must
+   * not be dressed up as a warning (PRD §10: no red, no guilt; this is a
+   * legitimate way to use the app, not a problem to correct).
+   */
+  targetsAreManual?: boolean;
   tdee: TDEEResult | null;
   /** The selected day's reading, or null if none is logged yet. Never imputed. */
   weightKg: number | null;
@@ -72,7 +81,7 @@ function tdeeQualityLabel(quality: TDEEResult['dataQuality']): string | null {
   return null;
 }
 
-export function StatusBlock({ totals, targets, tdee, weightKg, onLogWeight }: Props) {
+export function StatusBlock({ totals, targets, targetsAreManual = false, tdee, weightKg, onLogWeight }: Props) {
   const targetKcal = targets?.targetKcal ?? null;
   const remaining = targetKcal !== null ? targetKcal - totals.kcal : null;
   const weightRow = formatWeightRow(weightKg);
@@ -97,6 +106,10 @@ export function StatusBlock({ totals, targets, tdee, weightKg, onLogWeight }: Pr
         <Text style={styles.noTargetsHint}>
           No target yet — log a few days of food and a morning weigh-in, and your first weekly check-in will set one.
         </Text>
+      )}
+
+      {targets !== null && targetsAreManual && (
+        <Text style={styles.manualTargetsHint}>Targets set by hand — change them in Settings → Daily targets.</Text>
       )}
 
       <View style={styles.macroBlock}>
@@ -218,6 +231,11 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
   },
   noTargetsHint: {
+    ...type.caption,
+    color: colors.textTertiary,
+    marginTop: spacing.xs,
+  },
+  manualTargetsHint: {
     ...type.caption,
     color: colors.textTertiary,
     marginTop: spacing.xs,

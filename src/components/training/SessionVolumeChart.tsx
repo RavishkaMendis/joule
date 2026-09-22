@@ -69,6 +69,16 @@ export function SessionVolumeChart({ series, height = 160 }: Props) {
           const x = CHART_PADDING.left + i * barSlotWidth + BAR_GAP / 2;
           const barHeight = Math.max(yScale(0) - yScale(point.totalVolume), point.totalVolume > 0 ? 2 : 1);
           const y = yScale(0) - barHeight;
+          // Lightness-only encoding (design/Train.dc.html, PRD §10) — a
+          // lighter week is not a failure, so there is no red/warning
+          // fill, only brightness: the single best session is brightest,
+          // above-average sessions a step up from the neutral default.
+          const fill =
+            point.totalVolume === maxVolume && point.totalVolume > 0
+              ? colors.text
+              : point.totalVolume > avgVolume
+                ? colors.textSecondary
+                : colors.textTertiary;
           return (
             <Rect
               key={point.sessionId}
@@ -76,8 +86,8 @@ export function SessionVolumeChart({ series, height = 160 }: Props) {
               y={y}
               width={barWidth}
               height={barHeight}
-              fill={colors.neutral}
-              opacity={point.totalVolume > 0 ? 0.85 : 0.25}
+              fill={fill}
+              opacity={point.totalVolume > 0 ? 1 : 0.25}
               rx={1.5}
             />
           );

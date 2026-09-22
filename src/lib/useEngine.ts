@@ -23,7 +23,7 @@ import * as profileRepo from '../db/repositories/profileRepo';
 import { computeTDEE } from '../engine/tdee';
 import type { DayIntake, TDEEResult, UserProfile, WeightLog } from '../engine/types';
 import { addDaysISO } from '../engine/date';
-import { getAcceptedTargets, type StoredTargets } from './targetsStore';
+import { getEffectiveTargets, type StoredTargets } from './targetsStore';
 import { getDatabase } from './db';
 import { todayLocalISO } from './localDate';
 import { filterIntakeForEngine } from './engineInput';
@@ -85,6 +85,13 @@ export type EngineState = {
   error: string | null;
   tdee: TDEEResult | null;
   targets: StoredTargets | null;
+  /**
+   * True when `targets` are the user's own hand-set numbers rather than
+   * the target the last weekly check-in accepted (see targetsStore.ts's
+   * `getEffectiveTargets`). Screens surface this so a number the user
+   * chose never reads as a number the engine measured.
+   */
+  targetsAreManual: boolean;
   profile: UserProfile | null;
   hasWeightToday: boolean;
   refresh: () => Promise<void>;
@@ -101,6 +108,7 @@ export function useEngine(db?: Database): EngineState {
   const [error, setError] = useState<string | null>(null);
   const [tdee, setTdee] = useState<TDEEResult | null>(null);
   const [targets, setTargets] = useState<StoredTargets | null>(null);
+  const [targetsAreManual, setTargetsAreManual] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [hasWeightToday, setHasWeightToday] = useState(false);
 
@@ -112,12 +120,12 @@ export function useEngine(db?: Database): EngineState {
       const today = todayLocalISO();
       const startDate = addDaysISO(today, -HISTORY_WINDOW_DAYS);
 
-      const [intakeRows, weightRows, profileRow, todayWeight, storedTargets] = await Promise.all([
+      const [intakeRows, weightRows, profileRow, todayWeight, effectiveTargets] = await Promise.all([
         intakeRepo.getRange(database, startDate, today),
         weightRepo.getRange(database, startDate, today),
         profileRepo.getProfile(database),
         weightRepo.getByDate(database, today),
-        getAcceptedTargets(database),
+        getEffectiveTargets(database),
       ]);
 
       const resolvedProfile = profileRow ? toUserProfile(profileRow) : DEFAULT_PROFILE;
@@ -131,7 +139,8 @@ export function useEngine(db?: Database): EngineState {
 
       setProfile(resolvedProfile);
       setTdee(result);
-      setTargets(storedTargets);
+      setTargets(effectiveTargets.targets);
+      setTargetsAreManual(effectiveTargets.manual);
       setHasWeightToday(todayWeight !== null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -144,5 +153,5 @@ export function useEngine(db?: Database): EngineState {
     void refresh();
   }, [refresh]);
 
-  return { loading, error, tdee, targets, profile, hasWeightToday, refresh };
+  return { loading, error, tdee, targets, targetsAreManual, profile, hasWeightToday, refresh };
 }

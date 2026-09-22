@@ -45,11 +45,28 @@ import { useState } from 'react';
 import { Pressable, Text, View, StyleSheet } from 'react-native';
 import Swipeable from 'react-native-gesture-handler/Swipeable';
 import { colors, numeric, radii, spacing, type } from '../lib/theme';
-import type { FoodEntryRow, MealType } from '../db/types';
+import { confidenceStripe } from '../lib/cardStyle';
+import type { EntryConfidence, FoodEntryRow, MealType } from '../db/types';
 import { type MealGroup } from '../lib/mealGrouping';
 import { groupEntriesBySection, type MealSection } from '../lib/mealSections';
 import { SourceIcon } from './SourceIcon';
 import { MealTypeSheet } from './MealTypeSheet';
+
+// Worst-case (least confident) tier wins for a collapsed group's stripe —
+// a group is only as trustworthy as its least-certain component, and
+// showing the group's best tier would hide that from the collapsed view.
+const CONFIDENCE_RANK: Record<EntryConfidence, number> = { low: 0, medium: 1, high: 2, exact: 3 };
+function worstConfidence(members: FoodEntryRow[]): EntryConfidence {
+  return members.reduce<EntryConfidence>(
+    (worst, m) => (CONFIDENCE_RANK[m.confidence] < CONFIDENCE_RANK[worst] ? m.confidence : worst),
+    'exact'
+  );
+}
+
+/** The leading confidence stripe (design/Main.dc.html) — a 3px rounded bar, fill = confidence tier. The one confidence signal per row; SourceIcon stays neutral so the two don't duplicate each other. */
+function ConfidenceStripe({ confidence }: { confidence: EntryConfidence }) {
+  return <View style={[confidenceStripe, { backgroundColor: colors.confidence[confidence] }]} />;
+}
 
 type Props = {
   entries: FoodEntryRow[];
@@ -61,6 +78,14 @@ type Props = {
   onChangeMealType: (entryIds: string[], mealType: MealType) => void;
   /** Whether QuickAddChips is currently rendering any chips above this list — changes the empty-state copy so it never references a chip row that isn't there yet (e.g. a brand-new install with no saved foods). */
   hasQuickAdd?: boolean;
+  /**
+   * R1 — "save this meal as a template" (competitive gap). Only offered on
+   * a GROUPED row: a standalone single-item entry is already one tap away
+   * via a quick-add/saved-food chip, so a template would just duplicate
+   * that. Optional so callers that don't yet support templates render
+   * exactly as before (no swipe action added).
+   */
+  onSaveGroupAsTemplate?: (group: MealGroup) => void;
 };
 
 /** What MealTypeSheet is currently open for — cleared once a selection is made or the sheet is dismissed. */
@@ -70,7 +95,15 @@ type SheetTarget = {
   currentMealType: MealType | null;
 };
 
-export function EntryList({ entries, onEdit, onDelete, onDeleteGroup, onChangeMealType, hasQuickAdd = false }: Props) {
+export function EntryList({
+  entries,
+  onEdit,
+  onDelete,
+  onDeleteGroup,
+  onChangeMealType,
+  hasQuickAdd = false,
+  onSaveGroupAsTemplate,
+}: Props) {
   const [sheetTarget, setSheetTarget] = useState<SheetTarget | null>(null);
 
   if (entries.length === 0) {
@@ -96,6 +129,7 @@ export function EntryList({ entries, onEdit, onDelete, onDeleteGroup, onChangeMe
           onDelete={onDelete}
           onDeleteGroup={onDeleteGroup}
           onRequestReassign={setSheetTarget}
+          onSaveGroupAsTemplate={onSaveGroupAsTemplate}
         />
       ))}
 
@@ -119,12 +153,14 @@ function SectionBlock({
   onDelete,
   onDeleteGroup,
   onRequestReassign,
+  onSaveGroupAsTemplate,
 }: {
   section: MealSection;
   onEdit: (entry: FoodEntryRow) => void;
   onDelete: (entry: FoodEntryRow) => void;
   onDeleteGroup: (mealGroupId: string) => void;
   onRequestReassign: (target: SheetTarget) => void;
+  onSaveGroupAsTemplate?: (group: MealGroup) => void;
 }) {
   return (
     <View style={styles.section}>
@@ -161,6 +197,7 @@ function SectionBlock({
                 currentMealType: group.members[0].meal_type,
               })
             }
+            onSaveAsTemplate={onSaveGroupAsTemplate ? () => onSaveGroupAsTemplate(group) : undefined}
           />
         )
       )}
@@ -200,6 +237,7 @@ function StandaloneRow({
         accessibilityRole="button"
         accessibilityHint="Long press to change meal"
       >
+        <ConfidenceStripe confidence={entry.confidence} />
         <SourceIcon source={entry.source} confidence={entry.confidence} />
         <View style={styles.rowMiddle}>
           <Text style={styles.rowName} numberOfLines={1}>
@@ -221,12 +259,15 @@ function GroupedRow({
   onEdit,
   onDeleteGroup,
   onLongPress,
+  onSaveAsTemplate,
 }: {
   group: MealGroup;
   onEdit: (entry: FoodEntryRow) => void;
   onDeleteGroup: () => void;
   /** Opens MealTypeSheet for the WHOLE group — reassigns every member together, since the group renders as one row and must stay in one section. */
   onLongPress: () => void;
+  /** R1 — swipe action alongside Delete. Undefined when the caller doesn't wire template support (renders Delete only, unchanged from before this feature existed). */
+  onSaveAsTemplate?: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
 
@@ -234,14 +275,26 @@ function GroupedRow({
     <View>
       <Swipeable
         renderRightActions={() => (
-          <Pressable
-            onPress={onDeleteGroup}
-            style={styles.deleteAction}
-            accessibilityRole="button"
-            accessibilityLabel={`Delete ${group.displayName} (${group.members.length} items)`}
-          >
-            <Text style={styles.deleteText}>Delete</Text>
-          </Pressable>
+          <>
+            {onSaveAsTemplate && (
+              <Pressable
+                onPress={onSaveAsTemplate}
+                style={styles.saveTemplateAction}
+                accessibilityRole="button"
+                accessibilityLabel={`Save ${group.displayName} as a template`}
+              >
+                <Text style={styles.saveTemplateText}>Save</Text>
+              </Pressable>
+            )}
+            <Pressable
+              onPress={onDeleteGroup}
+              style={styles.deleteAction}
+              accessibilityRole="button"
+              accessibilityLabel={`Delete ${group.displayName} (${group.members.length} items)`}
+            >
+              <Text style={styles.deleteText}>Delete</Text>
+            </Pressable>
+          </>
         )}
       >
         <Pressable
@@ -252,6 +305,7 @@ function GroupedRow({
           accessibilityLabel={`${group.displayName}, ${Math.round(group.totals.kcal)} calories, ${group.members.length} items, ${expanded ? 'expanded' : 'collapsed'}`}
           accessibilityHint="Long press to change meal"
         >
+          <ConfidenceStripe confidence={worstConfidence(group.members)} />
           <View style={styles.groupIconStack}>
             <Text style={styles.groupChevron}>{expanded ? '⌄' : '›'}</Text>
           </View>
@@ -277,6 +331,7 @@ function GroupedRow({
               style={({ pressed }) => [styles.componentRow, pressed && styles.rowPressed]}
               accessibilityRole="button"
             >
+              <ConfidenceStripe confidence={member.confidence} />
               <SourceIcon source={member.source} confidence={member.confidence} />
               <View style={styles.rowMiddle}>
                 <Text style={styles.rowName} numberOfLines={1}>
@@ -379,6 +434,21 @@ const styles = StyleSheet.create({
   deleteText: {
     ...type.body,
     color: colors.text,
+  },
+  // Same neutral chrome as deleteAction — this is a save, not a warning,
+  // so it gets no accent/color treatment distinguishing it; the label
+  // alone (and its position ahead of Delete) is enough.
+  saveTemplateAction: {
+    backgroundColor: colors.surfaceAlt,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: spacing.lg,
+    borderRadius: radii.sm,
+    marginRight: spacing.xs,
+  },
+  saveTemplateText: {
+    ...type.body,
+    color: colors.textSecondary,
   },
   groupIconStack: {
     alignItems: 'center',

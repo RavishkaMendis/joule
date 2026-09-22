@@ -201,7 +201,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
   },
   hintPill: {
-    backgroundColor: 'rgba(0,0,0,0.6)',
+    backgroundColor: colors.overlay,
     borderRadius: radii.pill,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,

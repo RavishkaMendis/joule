@@ -148,6 +148,32 @@ export type SavedFoodRow = {
   confidence: EntryConfidence | null;
 };
 
+/** Row shape for `meal_template` (schema v8). See schema.ts's v8 header for the full modelling rationale. */
+export type MealTemplateRow = {
+  id: string;
+  name: string;
+  created_at: number;
+  use_count: number;
+  last_used: number | null;
+};
+
+/** Row shape for `template_item` (schema v8) — a per-100g macro snapshot, same idea as `saved_food`, scoped to one template. */
+export type TemplateItemRow = {
+  id: string;
+  meal_template_id: string;
+  order_index: number;
+  name: string;
+  grams: number;
+  kcal_per_100g: number;
+  protein_per_100g: number;
+  carbs_per_100g: number;
+  fat_per_100g: number;
+  /** Reference only — carried over so replay doesn't launder a low-confidence estimate into `exact` (PRD §10). */
+  confidence: EntryConfidence | null;
+  /** Reference only — the entry source this item was originally logged from. */
+  source: FoodEntrySource | null;
+};
+
 /** Row shape for `pot` (PRD §3). */
 export type PotRow = {
   id: string;

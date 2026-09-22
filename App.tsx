@@ -57,6 +57,9 @@ import { OnboardingScreen } from './src/screens/OnboardingScreen';
 import { RestoreOfferScreen } from './src/screens/RestoreOfferScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { DataHealthScreen } from './src/screens/DataHealthScreen';
+import { TdeeExplainerScreen } from './src/screens/TdeeExplainerScreen';
+import { TargetsScreen } from './src/screens/TargetsScreen';
+import { PotImportScreen } from './src/screens/PotImportScreen';
 import { PotCreateScreen } from './src/screens/PotCreateScreen';
 import { PotLogServingScreen } from './src/screens/PotLogServingScreen';
 import { PotIngredientsPhotoScreen } from './src/screens/PotIngredientsPhotoScreen';
@@ -251,6 +254,9 @@ export default function App() {
             <Stack.Screen name="RestoreOffer" component={RestoreOfferScreen} options={{ headerShown: false, gestureEnabled: false }} />
             <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings' }} />
             <Stack.Screen name="DataHealth" component={DataHealthScreen} options={{ title: 'Data health' }} />
+            <Stack.Screen name="TdeeExplainer" component={TdeeExplainerScreen} options={{ title: 'How TDEE works' }} />
+            {/* The user's own hand-set targets (src/lib/targetOverrideStore.ts) — separate from WeeklyCheckIn, which reviews the app's measured one. */}
+            <Stack.Screen name="Targets" component={TargetsScreen} options={{ title: 'Daily targets' }} />
             <Stack.Screen
               name="PotCreate"
               component={PotCreateScreen}
@@ -263,6 +269,7 @@ export default function App() {
             <Stack.Screen name="PotIngredientsPhoto" component={PotIngredientsPhotoScreen} options={{ presentation: 'modal', headerShown: false }} />
             <Stack.Screen name="PotBarcodeAdd" component={PotBarcodeAddScreen} options={{ presentation: 'modal', headerShown: false }} />
             <Stack.Screen name="PotQuickAccess" component={PotQuickAccessScreen} options={{ presentation: 'modal', headerShown: false }} />
+            <Stack.Screen name="PotImport" component={PotImportScreen} options={{ presentation: 'modal', title: 'Import pot' }} />
             <Stack.Screen name="Supplements" component={SupplementsScreen} options={{ title: 'Supplements' }} />
             <Stack.Screen name="SupplementForm" component={SupplementFormScreen} options={{ presentation: 'modal', title: 'Supplement' }} />
             <Stack.Screen name="ZeppImport" component={ZeppImportScreen} options={{ title: 'Import Zepp data' }} />

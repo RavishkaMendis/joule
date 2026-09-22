@@ -145,6 +145,20 @@ export type RootStackParamList = {
    * extra tap versus already knowing which screen you wanted.
    */
   PotQuickAccess: undefined;
+  /**
+   * Paste a pot share code sent from another phone -> preview what it
+   * would create -> import it (src/lib/potShare.ts owns the code format).
+   * Entry point lives on FoodsScreen's Pots tab, next to "+ New pot".
+   */
+  PotImport: undefined;
+  /**
+   * The user's own daily calorie/macro targets, editable any time
+   * (src/lib/targetOverrideStore.ts). Entry point lives on SettingsScreen.
+   * Distinct from WeeklyCheckIn, which is where the app's own MEASURED
+   * target is reviewed and accepted — this screen is for the numbers the
+   * user sets by hand instead.
+   */
+  Targets: undefined;
   /** Supplements (vitamins/peptides) — due-today checklist + manage list (task brief "Feature 1 — Supplements"). Entry point lives on SettingsScreen. */
   Supplements: undefined;
   /** Create (no id) or edit (id set) a single supplement's regimen. */
@@ -153,6 +167,8 @@ export type RootStackParamList = {
   ZeppImport: undefined;
   /** Scans logged food_entry rows for arithmetic/unit-conversion damage (e.g. the OFF kJ/4.184 bug) and lets the user apply macro-derived fixes, per-entry or in bulk — never automatically. Entry point lives on SettingsScreen. */
   DataHealth: undefined;
+  /** Static "why does my number differ from a formula / from my watch" reference (R4) — reachable from SettingsScreen and the Trends TDEE chart. No params: pure copy, loads nothing. */
+  TdeeExplainer: undefined;
   // ─── Capture routes (PRD §7) ───
   // The remaining input paths converge on the one shared ConfirmSheet
   // (see src/lib/pendingEntry.ts), so none of these carry entry params —

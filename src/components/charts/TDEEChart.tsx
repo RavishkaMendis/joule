@@ -19,7 +19,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { View, Text, StyleSheet } from 'react-native';
-import Svg, { Polygon, Polyline } from 'react-native-svg';
+import Svg, { Line, Polygon, Polyline } from 'react-native-svg';
 import { colors, numeric, spacing, type } from '../../lib/theme';
 import { chartCard } from './chartCard';
 import { linearScale, numericExtent, padDomain } from '../../lib/chartScale';
@@ -122,7 +122,11 @@ export function TDEEChart({ series, latest, zeppSeries = [], strapBias, height =
         </Text>
       </View>
       <Svg width={width} height={height}>
-        <Polygon points={bandPoints} fill={colors.accent} opacity={0.15} />
+        {/* Confidence band (design/Trends.dc.html): a solid surfaceAlt
+            wedge, not an accent tint — accent stays reserved for the FAB/
+            links/active-tab per theme.ts, and the band's own narrowing
+            shape (not a colour) is what carries "always report a range". */}
+        <Polygon points={bandPoints} fill={colors.surfaceAlt} />
         {/* Zepp reference line: dashed, grey, thinner — visually subordinate
             to the measured line below. Reference-only (PRD §11); never
             drawn with the accent colour so it can't be mistaken for the
@@ -137,9 +141,19 @@ export function TDEEChart({ series, latest, zeppSeries = [], strapBias, height =
             opacity={0.8}
           />
         )}
-        <Polyline points={linePoints} fill="none" stroke={colors.accent} strokeWidth={2} />
+        {/* Measured centerline: full-brightness text colour, matching the
+            mock — the band shape is the confidence signal, so the line
+            itself needn't also claim the app's one accent colour. */}
+        <Polyline points={linePoints} fill="none" stroke={colors.text} strokeWidth={2} />
+        <Line x1={0} y1={height - 1} x2={width} y2={height - 1} stroke={colors.border} strokeWidth={1} />
       </Svg>
       <Text style={styles.qualityLabel}>{qualityLabel(latest.dataQuality)}</Text>
+      {latest.dataQuality === 'seeding' && (
+        <Text style={styles.footnote}>
+          The band narrows as data accumulates. Estimated from height, weight and age until roughly two weeks of
+          logging exist.
+        </Text>
+      )}
       {biasLabel && <Text style={styles.biasLabel}>{biasLabel}</Text>}
     </View>
   );
@@ -156,5 +170,11 @@ const styles = StyleSheet.create({
     ...numeric,
     color: colors.textTertiary,
     marginTop: spacing.xs,
+  },
+  footnote: {
+    ...type.small,
+    color: colors.textTertiary,
+    marginTop: spacing.xs,
+    lineHeight: 15,
   },
 });

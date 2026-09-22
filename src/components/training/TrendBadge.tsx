@@ -39,10 +39,14 @@ export function TrendBadge({ progression }: { progression: ExerciseProgression }
   }
 
   const label = progression.confidence === 'comparison' ? 'since last time' : 'vs last session';
+  // Two points is a comparison, not a trend, so it doesn't earn the same
+  // visual weight — reuse the same confidence ladder food entries use
+  // (PRD §10) rather than inventing a second dimming scheme.
+  const percentColor = progression.confidence === 'comparison' ? colors.confidence.low : colors.confidence.medium;
 
   return (
     <View style={styles.container}>
-      <Text style={styles.percent}>{formatPercent(progression.percentChangeVsPrevious)}</Text>
+      <Text style={[styles.percent, { color: percentColor }]}>{formatPercent(progression.percentChangeVsPrevious)}</Text>
       <Text style={styles.label}>{label}</Text>
     </View>
   );
@@ -57,7 +61,6 @@ const styles = StyleSheet.create({
   percent: {
     ...type.bodyStrong,
     ...numeric,
-    color: colors.text,
   },
   label: {
     ...type.caption,

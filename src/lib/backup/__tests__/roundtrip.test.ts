@@ -20,10 +20,12 @@ import * as intakeRepo from '../../../db/repositories/intakeRepo';
 import * as workoutRepo from '../../../db/repositories/workoutRepo';
 import * as workoutExerciseRepo from '../../../db/repositories/workoutExerciseRepo';
 import * as supplementRepo from '../../../db/repositories/supplementRepo';
+import * as mealTemplateRepo from '../../../db/repositories/mealTemplateRepo';
 import { saveAcceptedTargets, getAcceptedTargets, resetTargetsStoreForTesting } from '../../targetsStore';
 import { completeOnboarding, getHouseholdPrefs, resetOnboardingStoreForTesting } from '../../onboardingActions';
 import { recordCheckIn, getLastCheckIn, resetCheckInHistoryForTesting } from '../../checkInHistory';
 import { resetNotificationSettingsStoreForTesting } from '../../notifications/settingsStore';
+import { setTargetOverride, resetTargetOverrideForTesting } from '../../targetOverrideStore';
 import { buildBackupSnapshot, parseSnapshot, serializeSnapshot } from '../snapshot';
 import { restoreFromSnapshot } from '../restore';
 import type { TDEEResult } from '../../../engine/types';
@@ -48,9 +50,12 @@ async function getAllTables(db: Database) {
     supplement: await db.getAllAsync('SELECT * FROM supplement ORDER BY id'),
     supplement_log: await db.getAllAsync('SELECT * FROM supplement_log ORDER BY id'),
     user_profile: await db.getAllAsync('SELECT * FROM user_profile ORDER BY id'),
+    meal_template: await db.getAllAsync('SELECT * FROM meal_template ORDER BY id'),
+    template_item: await db.getAllAsync('SELECT * FROM template_item ORDER BY id'),
     app_target_snapshot: await db.getAllAsync('SELECT * FROM app_target_snapshot'),
     app_household_prefs: await db.getAllAsync('SELECT * FROM app_household_prefs'),
     app_checkin_history: await db.getAllAsync('SELECT * FROM app_checkin_history'),
+    app_target_override: await db.getAllAsync('SELECT * FROM app_target_override'),
   };
 }
 
@@ -59,7 +64,8 @@ async function populate(db: Database): Promise<void> {
   resetTargetsStoreForTesting();
   resetOnboardingStoreForTesting();
   resetCheckInHistoryForTesting();
-  resetNotificationSettingsStoreForTesting();
+    resetNotificationSettingsStoreForTesting();
+    resetTargetOverrideForTesting();
 
   await completeOnboarding(
     db,
@@ -196,6 +202,42 @@ async function populate(db: Database): Promise<void> {
   });
   await supplementRepo.logDose(db, 'suplog1', 'sup1', '2026-07-05', 6900);
 
+  // Meal templates (schema v8): a saved multi-item meal with a low-
+  // confidence item, proving that tier survives the round-trip unpromoted.
+  await mealTemplateRepo.createTemplate(
+    db,
+    {
+      id: 'template1',
+      name: 'Chicken and rice',
+      items: [
+        {
+          id: 'titem1',
+          name: 'Chicken breast',
+          grams: 200,
+          kcal_per_100g: 165,
+          protein_per_100g: 31,
+          carbs_per_100g: 0,
+          fat_per_100g: 3.6,
+          confidence: 'high',
+          source: 'manual',
+        },
+        {
+          id: 'titem2',
+          name: 'Rice',
+          grams: 150,
+          kcal_per_100g: 130,
+          protein_per_100g: 2.7,
+          carbs_per_100g: 28,
+          fat_per_100g: 0.3,
+          confidence: 'low',
+          source: 'meal_photo',
+        },
+      ],
+    },
+    7000
+  );
+  await mealTemplateRepo.recordUse(db, 'template1', 7100);
+
   // Accepted targets — the weekly check-in's write path.
   await saveAcceptedTargets(
     db,
@@ -214,6 +256,11 @@ async function populate(db: Database): Promise<void> {
     loggedDaysInWindow: 30,
   };
   await recordCheckIn(db, tdee, 0.5, 9000);
+
+  // Hand-set targets (src/lib/targetOverrideStore.ts) — deliberately
+  // DIFFERENT numbers from the accepted snapshot above, so a restore that
+  // restored only one of the two layers cannot pass this test by accident.
+  await setTargetOverride(db, { targetKcal: 1850, proteinG: 200, fatG: 55, carbsG: 150 }, 9500);
 }
 
 describe('backup round-trip', () => {
@@ -227,7 +274,8 @@ describe('backup round-trip', () => {
     resetTargetsStoreForTesting();
     resetOnboardingStoreForTesting();
     resetCheckInHistoryForTesting();
-  resetNotificationSettingsStoreForTesting();
+    resetNotificationSettingsStoreForTesting();
+    resetTargetOverrideForTesting();
   });
 
   test('snapshot -> wipe -> restore reproduces every table exactly, and day_intake rollups stay correct', async () => {
@@ -252,7 +300,8 @@ describe('backup round-trip', () => {
     resetTargetsStoreForTesting();
     resetOnboardingStoreForTesting();
     resetCheckInHistoryForTesting();
-  resetNotificationSettingsStoreForTesting();
+    resetNotificationSettingsStoreForTesting();
+    resetTargetOverrideForTesting();
 
     const result = await restoreFromSnapshot(dest, reparsed);
     expect(result.tablesRestored).toEqual(
@@ -268,6 +317,8 @@ describe('backup round-trip', () => {
         'supplement',
         'supplement_log',
         'user_profile',
+        'meal_template',
+        'template_item',
       ])
     );
 
@@ -288,6 +339,9 @@ describe('backup round-trip', () => {
     expect(afterTables.app_target_snapshot).toEqual(beforeTables.app_target_snapshot);
     expect(afterTables.app_household_prefs).toEqual(beforeTables.app_household_prefs);
     expect(afterTables.app_checkin_history).toEqual(beforeTables.app_checkin_history);
+    expect(afterTables.app_target_override).toEqual(beforeTables.app_target_override);
+    expect(afterTables.meal_template).toEqual(beforeTables.meal_template);
+    expect(afterTables.template_item).toEqual(beforeTables.template_item);
 
     // Explicit "tied to the right session/exercise" check, independent of
     // the generic table-equality assertions above: both sets must still
@@ -298,6 +352,15 @@ describe('backup round-trip', () => {
     expect(restoredSets.find((s) => s.id === 'set1')?.exercise_id).toBe('seed_back_squat');
     expect(restoredSets.find((s) => s.id === 'set2')?.exercise_id).toBe('custom_sissy_squat');
     expect(await workoutExerciseRepo.getExercise(dest, 'custom_sissy_squat')).not.toBeNull();
+
+    // Meal template survived with its use bookkeeping and items intact,
+    // and the low-confidence item's tier was carried over rather than
+    // silently promoted (PRD §10).
+    const restoredTemplate = await mealTemplateRepo.getTemplate(dest, 'template1');
+    expect(restoredTemplate).toMatchObject({ name: 'Chicken and rice', use_count: 1 });
+    const restoredItems = await mealTemplateRepo.getTemplateItems(dest, 'template1');
+    expect(restoredItems).toHaveLength(2);
+    expect(restoredItems.find((i) => i.id === 'titem2')?.confidence).toBe('low');
 
     // Supplement adherence log survived and still points at the right supplement.
     const restoredLog = await supplementRepo.getLog(dest, 'sup1', '2026-07-05');
@@ -381,6 +444,21 @@ describe('backup round-trip', () => {
       created_at: 1,
     });
     await supplementRepo.logDose(dest, 'stale-suplog', 'stale-supplement', '2099-01-01', 1);
+    await mealTemplateRepo.createTemplate(dest, {
+      id: 'stale-template',
+      name: 'Should be wiped',
+      items: [
+        {
+          id: 'stale-titem',
+          name: 'Stale item',
+          grams: 100,
+          kcal_per_100g: 100,
+          protein_per_100g: 10,
+          carbs_per_100g: 10,
+          fat_per_100g: 10,
+        },
+      ],
+    });
 
     await restoreFromSnapshot(dest, snapshot);
 
@@ -390,10 +468,12 @@ describe('backup round-trip', () => {
     expect(await workoutRepo.getSetsForSession(dest, 'stale-session')).toHaveLength(0);
     expect(await supplementRepo.getSupplement(dest, 'stale-supplement')).toBeNull();
     expect(await supplementRepo.getLog(dest, 'stale-supplement', '2099-01-01')).toBeNull();
+    expect(await mealTemplateRepo.getTemplate(dest, 'stale-template')).toBeNull();
     // But the snapshot's own data is present.
     expect(await weightRepo.getByDate(dest, '2026-07-02')).not.toBeNull();
     expect(await workoutRepo.getSession(dest, 'session1')).not.toBeNull();
     expect(await supplementRepo.getSupplement(dest, 'sup1')).not.toBeNull();
+    expect(await mealTemplateRepo.getTemplate(dest, 'template1')).not.toBeNull();
   });
 
   test('restore rolls back cleanly on failure, leaving the destination DB untouched', async () => {
@@ -462,7 +542,8 @@ describe('backup round-trip', () => {
     resetTargetsStoreForTesting();
     resetOnboardingStoreForTesting();
     resetCheckInHistoryForTesting();
-  resetNotificationSettingsStoreForTesting();
+    resetNotificationSettingsStoreForTesting();
+    resetTargetOverrideForTesting();
 
     const oldSnapshotJson = {
       exported_at: '2026-06-01T00:00:00.000Z',
@@ -550,7 +631,8 @@ describe('backup round-trip', () => {
     resetTargetsStoreForTesting();
     resetOnboardingStoreForTesting();
     resetCheckInHistoryForTesting();
-  resetNotificationSettingsStoreForTesting();
+    resetNotificationSettingsStoreForTesting();
+    resetTargetOverrideForTesting();
 
     const oldSnapshotJson = {
       exported_at: '2026-07-01T00:00:00.000Z',
@@ -605,6 +687,7 @@ describe('backup round-trip', () => {
     resetOnboardingStoreForTesting();
     resetCheckInHistoryForTesting();
     resetNotificationSettingsStoreForTesting();
+    resetTargetOverrideForTesting();
 
     const oldSnapshotJson = {
       exported_at: '2026-05-01T00:00:00.000Z',
@@ -643,6 +726,10 @@ describe('backup round-trip', () => {
     expect(result.rowCounts.workout_set).toBe(0);
     expect(result.rowCounts.supplement_log).toBe(0);
     expect(result.rowCounts.supplement).toBe(1);
+    // NOTE: no meal_template / template_item keys either — schema v8
+    // postdates this fixture too, same defensive `?? []` path.
+    expect(result.rowCounts.meal_template).toBe(0);
+    expect(result.rowCounts.template_item).toBe(0);
 
     const restoredSupplement = await supplementRepo.getSupplement(dest, 'old-sup-1');
     expect(restoredSupplement).not.toBeNull();
@@ -671,7 +758,8 @@ describe('backup round-trip', () => {
     resetTargetsStoreForTesting();
     resetOnboardingStoreForTesting();
     resetCheckInHistoryForTesting();
-  resetNotificationSettingsStoreForTesting();
+    resetNotificationSettingsStoreForTesting();
+    resetTargetOverrideForTesting();
 
     const snapshot = await buildBackupSnapshot(source);
     expect(snapshot.app_target_snapshot).toBeNull();
@@ -682,7 +770,8 @@ describe('backup round-trip', () => {
     resetTargetsStoreForTesting();
     resetOnboardingStoreForTesting();
     resetCheckInHistoryForTesting();
-  resetNotificationSettingsStoreForTesting();
+    resetNotificationSettingsStoreForTesting();
+    resetTargetOverrideForTesting();
 
     await expect(restoreFromSnapshot(dest, snapshot)).resolves.toBeDefined();
     expect(await getAcceptedTargets(dest)).toBeNull();

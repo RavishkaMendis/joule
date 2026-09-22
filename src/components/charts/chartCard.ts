@@ -19,17 +19,14 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { StyleSheet } from 'react-native';
-import { colors, numeric, radii, spacing, type } from '../../lib/theme';
+import { colors, numeric, spacing, type } from '../../lib/theme';
+import { surfaceCard } from '../../lib/cardStyle';
 
 export const chartCard = StyleSheet.create({
   container: {
-    backgroundColor: colors.surface,
-    borderRadius: radii.md,
-    padding: spacing.md,
+    ...surfaceCard,
     marginHorizontal: spacing.lg,
     marginBottom: spacing.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
   },
   headerRow: {
     flexDirection: 'row',

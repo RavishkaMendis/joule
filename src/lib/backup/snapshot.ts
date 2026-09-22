@@ -29,6 +29,7 @@ import type { Database } from '../../db/database';
 import { exportFullJson, type FullExport } from '../../db/export';
 import { LATEST_SCHEMA_VERSION } from '../../db/migrations';
 import { getAcceptedTargets } from '../targetsStore';
+import { getTargetOverride } from '../targetOverrideStore';
 import { getHouseholdPrefs } from '../onboardingActions';
 import { getLastCheckIn } from '../checkInHistory';
 import { getNotificationPrefs } from '../notifications/settingsStore';
@@ -43,6 +44,22 @@ export type AppTargetSnapshotRow = {
   rail_reason_json: string | null;
   accepted_at: number;
   week_label: string | null;
+};
+
+/**
+ * The user's hand-set targets (src/lib/targetOverrideStore.ts). Travels in
+ * the backup for the same reason `app_target_snapshot` does: without it a
+ * restore silently puts the app back on the measured target and the number
+ * the user deliberately chose is gone with no trace. `null` means they had
+ * no override — the normal state, not an error.
+ */
+export type AppTargetOverrideRow = {
+  id: 1;
+  target_kcal: number;
+  protein_g: number;
+  fat_g: number;
+  carbs_g: number;
+  updated_at: number;
 };
 
 export type AppHouseholdPrefsRow = {
@@ -96,15 +113,18 @@ export type BackupSnapshot = FullExport & {
   app_checkin_history: AppCheckinHistoryRow | null;
   /** Absent in snapshots taken before reminders existed — restore must tolerate undefined. */
   app_notification_prefs?: AppNotificationPrefsBackup | null;
+  /** Absent in snapshots taken before hand-set targets existed — same tolerance as app_notification_prefs, and no format bump. */
+  app_target_override?: AppTargetOverrideRow | null;
 };
 
 export const BACKUP_FORMAT_VERSION = 1;
 
 /** Build a complete backup snapshot: every table this app owns, in one JSON-serializable object. */
 export async function buildBackupSnapshot(db: Database): Promise<BackupSnapshot> {
-  const [core, targets, household, checkin, notifications] = await Promise.all([
+  const [core, targets, override, household, checkin, notifications] = await Promise.all([
     exportFullJson(db, LATEST_SCHEMA_VERSION),
     getAcceptedTargets(db),
+    getTargetOverride(db),
     getHouseholdPrefs(db),
     getLastCheckIn(db),
     getNotificationPrefs(db),
@@ -123,6 +143,21 @@ export async function buildBackupSnapshot(db: Database): Promise<BackupSnapshot>
           rail_reason_json: targets.railReason ? JSON.stringify(targets.railReason) : null,
           accepted_at: targets.acceptedAt,
           week_label: targets.weekLabel,
+        }
+      : null,
+    // The hand-set layer, if the user has one. Note this is stored
+    // ALONGSIDE app_target_snapshot rather than instead of it: the
+    // snapshot is what the weekly check-in measured and must keep
+    // travelling, because restoring only the override would leave the
+    // check-in with nothing to compare against or offer back.
+    app_target_override: override
+      ? {
+          id: 1,
+          target_kcal: override.targetKcal,
+          protein_g: override.proteinG,
+          fat_g: override.fatG,
+          carbs_g: override.carbsG,
+          updated_at: override.updatedAt,
         }
       : null,
     app_household_prefs: household

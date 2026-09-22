@@ -68,6 +68,10 @@ describe('schema v7 migration — additive, non-destructive upgrade', () => {
         'exercise',
         'external_estimate',
         'food_entry',
+        // meal_template / template_item: schema v8 (meal templates),
+        // added after this test — runMigrations always runs to the
+        // latest schema, so a fresh DB has them too.
+        'meal_template',
         'pot',
         'pot_container',
         'program',
@@ -77,6 +81,7 @@ describe('schema v7 migration — additive, non-destructive upgrade', () => {
         'saved_food',
         'supplement',
         'supplement_log',
+        'template_item',
         'user_profile',
         'weight_log',
         'workout_session',

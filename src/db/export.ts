@@ -33,6 +33,8 @@ import type {
   ProgramExerciseRow,
   ProgramSubstitutionRow,
   UserProfileRow,
+  MealTemplateRow,
+  TemplateItemRow,
 } from './types';
 
 export type FullExport = {
@@ -70,6 +72,11 @@ export type FullExport = {
   // Schema v5 addition — adherence history. Never read by src/engine.
   supplement_log: SupplementLogRow[];
   user_profile: UserProfileRow[];
+  // Schema v8 (meal templates) — see schema.ts's v8 header. Never read by
+  // src/engine; included so a restore doesn't silently lose saved
+  // templates, matching every prior post-launch table addition above.
+  meal_template: MealTemplateRow[];
+  template_item: TemplateItemRow[];
 };
 
 const TABLE_COLUMNS = {
@@ -167,6 +174,20 @@ const TABLE_COLUMNS = {
     'protein_override',
     'units',
   ],
+  meal_template: ['id', 'name', 'created_at', 'use_count', 'last_used'],
+  template_item: [
+    'id',
+    'meal_template_id',
+    'order_index',
+    'name',
+    'grams',
+    'kcal_per_100g',
+    'protein_per_100g',
+    'carbs_per_100g',
+    'fat_per_100g',
+    'confidence',
+    'source',
+  ],
 } as const satisfies Record<keyof Omit<FullExport, 'exported_at' | 'schema_version'>, readonly string[]>;
 
 type TableName = keyof typeof TABLE_COLUMNS;
@@ -196,6 +217,8 @@ export async function exportFullJson(db: Database, schemaVersion: number): Promi
     supplement,
     supplement_log,
     user_profile,
+    meal_template,
+    template_item,
   ] = await Promise.all([
     fetchAll<DayIntakeRow>(db, 'day_intake'),
     fetchAll<WeightLogRow>(db, 'weight_log'),
@@ -215,6 +238,8 @@ export async function exportFullJson(db: Database, schemaVersion: number): Promi
     fetchAll<SupplementRow>(db, 'supplement'),
     fetchAll<SupplementLogRow>(db, 'supplement_log'),
     fetchAll<UserProfileRow>(db, 'user_profile'),
+    fetchAll<MealTemplateRow>(db, 'meal_template'),
+    fetchAll<TemplateItemRow>(db, 'template_item'),
   ]);
 
   return {
@@ -238,6 +263,8 @@ export async function exportFullJson(db: Database, schemaVersion: number): Promi
     supplement,
     supplement_log,
     user_profile,
+    meal_template,
+    template_item,
   };
 }
 

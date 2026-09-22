@@ -54,21 +54,20 @@ export function ExerciseProgressCard({ exerciseName, progression }: Props) {
       {hasComparison ? (
         <View style={styles.barsBlock}>
           {[
-            { label: 'First', point: first },
-            { label: 'Latest', point: latest },
-          ].map(({ label, point }) => (
+            { label: first.date, point: first, fillColor: colors.textTertiary, valueColor: colors.textTertiary },
+            { label: latest.date, point: latest, fillColor: colors.text, valueColor: colors.text },
+          ].map(({ label, point, fillColor, valueColor }) => (
             <View key={label} style={styles.barRow}>
               <Text style={styles.barRowLabel}>{label}</Text>
               <View style={styles.barTrack}>
-                <View style={[styles.barFill, { flex: Math.max(point.weightKg / maxWeight, 0.02) }]} />
+                <View
+                  style={[styles.barFill, { flex: Math.max(point.weightKg / maxWeight, 0.02), backgroundColor: fillColor }]}
+                />
                 <View style={{ flex: Math.max(1 - point.weightKg / maxWeight, 0.001) }} />
               </View>
-              <Text style={styles.barRowValue}>{fmtSet(point.weightKg, point.reps)}</Text>
+              <Text style={[styles.barRowValue, { color: valueColor }]}>{fmtSet(point.weightKg, point.reps)}</Text>
             </View>
           ))}
-          <Text style={styles.dateRange}>
-            {first.date} → {latest.date}
-          </Text>
         </View>
       ) : (
         <Text style={styles.single}>
@@ -125,7 +124,7 @@ const styles = StyleSheet.create({
   barRowLabel: {
     ...type.small,
     color: colors.textTertiary,
-    width: 34,
+    width: 44,
   },
   barTrack: {
     flex: 1,
@@ -133,24 +132,16 @@ const styles = StyleSheet.create({
     height: 8,
     borderRadius: 4,
     overflow: 'hidden',
-    backgroundColor: colors.surface,
+    backgroundColor: colors.surfaceAlt,
   },
   barFill: {
-    backgroundColor: colors.neutral,
-    opacity: 0.85,
     borderRadius: 4,
   },
   barRowValue: {
     ...type.small,
     ...numeric,
-    color: colors.textSecondary,
     width: 74,
     textAlign: 'right',
-  },
-  dateRange: {
-    ...type.small,
-    color: colors.textTertiary,
-    marginTop: 2,
   },
   badgeRow: {
     marginTop: 2,

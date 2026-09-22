@@ -19,6 +19,7 @@
 
 import { useCallback, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -99,10 +100,18 @@ export function WorkoutHomeScreen() {
     <View style={[styles.screen, { paddingTop: insets.top + spacing.md }]}>
       <View style={styles.header}>
         <Text style={styles.title}>Train</Text>
-        <Pressable onPress={() => void handleStart()} disabled={starting} style={styles.startButton} accessibilityRole="button">
-          <Text style={styles.startButtonText}>{starting ? 'Starting…' : 'Start workout'}</Text>
+        <Pressable onPress={() => navigation.navigate('WorkoutDashboard')} accessibilityRole="button">
+          <Text style={styles.headerLink}>Progress</Text>
         </Pressable>
       </View>
+
+      {/* Primary action stays the first thing on the screen
+          (design/Train.dc.html) — analytics live one tap away via the
+          "Progress" link above, not stacked above this button. */}
+      <Pressable onPress={() => void handleStart()} disabled={starting} style={styles.startBar} accessibilityRole="button">
+        <Ionicons name="add" size={20} color={colors.background} />
+        <Text style={styles.startBarText}>{starting ? 'Starting…' : 'Start a session'}</Text>
+      </Pressable>
 
       <View style={styles.linkRow}>
         <Pressable
@@ -111,13 +120,6 @@ export function WorkoutHomeScreen() {
           accessibilityRole="button"
         >
           <Text style={styles.progressLinkText}>Programs →</Text>
-        </Pressable>
-        <Pressable
-          onPress={() => navigation.navigate('WorkoutDashboard')}
-          style={styles.progressLink}
-          accessibilityRole="button"
-        >
-          <Text style={styles.progressLinkText}>View progress →</Text>
         </Pressable>
       </View>
 
@@ -170,15 +172,22 @@ const styles = StyleSheet.create({
     ...type.h1,
     color: colors.text,
   },
-  startButton: {
-    backgroundColor: colors.accent,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: radii.sm,
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
+  headerLink: {
+    ...type.body,
+    color: colors.accent,
   },
-  startButtonText: {
+  startBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.sm,
+    backgroundColor: colors.accent,
+    borderRadius: radii.md,
+    paddingVertical: spacing.md,
+    minHeight: minTouchTarget,
+    marginBottom: spacing.lg,
+  },
+  startBarText: {
     ...type.bodyStrong,
     color: colors.background,
   },

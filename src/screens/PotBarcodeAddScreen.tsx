@@ -492,7 +492,7 @@ const styles = StyleSheet.create({
   },
   upgradeBanner: {
     marginTop: spacing.sm,
-    backgroundColor: 'rgba(0,0,0,0.6)',
+    backgroundColor: colors.overlay,
     borderRadius: radii.pill,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.xs,
@@ -503,7 +503,7 @@ const styles = StyleSheet.create({
   },
   hintPill: {
     marginTop: spacing.md,
-    backgroundColor: 'rgba(0,0,0,0.6)',
+    backgroundColor: colors.overlay,
     borderRadius: radii.pill,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,

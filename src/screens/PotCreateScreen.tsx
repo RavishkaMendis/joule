@@ -45,6 +45,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import type { PotIngredientDraftParam, RootStackParamList } from '../lib/navigation';
 import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
+import { accentBorderedCard } from '../lib/cardStyle';
 import { getDatabase } from '../lib/db';
 import {
   createPot,
@@ -511,6 +512,14 @@ export function PotCreateScreen() {
             rather than guessing at the dish from its name. */}
         {fatCheck.flagged && <Text style={styles.fatNote}>{FAT_PLAUSIBILITY_NOTE}</Text>}
 
+        {/* design/MealPrep.dc.html: the raw-weight rule stated once at
+            section level rather than repeated on every card — one honest
+            reminder reads clearer than five identical ones. */}
+        <View style={styles.ingredientsSectionHeader}>
+          <Text style={styles.ingredientsSectionLabel}>Ingredients</Text>
+          <Text style={styles.rawWeightNote}>RAW weight, before cooking</Text>
+        </View>
+
         {ingredients.map((ing, i) => {
           const parsedRowGrams = parseRequiredNumber(ing.gramsRaw);
           const canScanThisRow = parsedRowGrams.valid && parsedRowGrams.value !== null && parsedRowGrams.value > 0;
@@ -527,12 +536,12 @@ export function PotCreateScreen() {
                 {/* Per-row confidence (task brief, PRD §10): at a glance, which
                     rows are panel-accurate and which are guesses — 'exact' rows
                     read distinctly so scanning the rest reads as an option, not
-                    an obligation. */}
-                <Text style={[styles.confidenceBadge, ing.confidence === 'exact' && styles.confidenceBadgeExact]}>
+                    an obligation. Outline pill (design/Confirm.dc.html's badge
+                    pattern) — neutral border, text weighted by confidence tier. */}
+                <Text style={[styles.confidenceBadge, { color: colors.confidence[ing.confidence] }]}>
                   {confidenceLabel(ing.confidence)}
                 </Text>
               </View>
-              <Text style={styles.hintSmall}>RAW weight, before cooking (reference only — not divided by this)</Text>
               {/* Editing grams here rescales all four macros from this
                   row's per-100g basis (applyIngredientGramsEdit) rather
                   than leaving them stale — see the header note on Bug 1. */}
@@ -567,6 +576,19 @@ export function PotCreateScreen() {
                   </View>
                 );
               })()}
+              {/* design/MealPrep.dc.html: a low-confidence row gets the
+                  prominent upgrade CTA inline (not just the quiet footer
+                  link every row gets) — scanning is presented as the
+                  obvious next step specifically where it matters most. */}
+              {ing.confidence === 'low' && canScanThisRow && (
+                <Pressable
+                  onPress={() => scanBarcodeForRow(i)}
+                  accessibilityRole="button"
+                  style={({ pressed }) => [styles.upgradeCta, pressed && styles.rowFooterActionPressed]}
+                >
+                  <Text style={styles.upgradeCtaText}>▮ Scan this label for exact values</Text>
+                </Pressable>
+              )}
               <View style={styles.rowFooter}>
                 {/* Per-ingredient barcode upgrade (task brief headline
                     feature): scanning replaces this row's macros with an
@@ -574,17 +596,23 @@ export function PotCreateScreen() {
                     confidence — grams stays exactly what's typed above,
                     never overwritten by a scanned serving size. Disabled
                     until a positive raw grams is entered, since the
-                    upgrade scales the panel to THIS row's grams. */}
-                <Pressable
-                  onPress={() => scanBarcodeForRow(i)}
-                  disabled={!canScanThisRow}
-                  accessibilityRole="button"
-                  style={({ pressed }) => [pressed && canScanThisRow && styles.rowFooterActionPressed]}
-                >
-                  <Text style={[styles.scanRowText, !canScanThisRow && styles.scanRowTextDisabled]}>
-                    ▮ Scan barcode{!canScanThisRow ? ' (enter grams first)' : ''}
-                  </Text>
-                </Pressable>
+                    upgrade scales the panel to THIS row's grams. Hidden
+                    when the prominent low-confidence CTA above already
+                    covers the same action, so the row never offers it twice. */}
+                {ing.confidence === 'low' && canScanThisRow ? (
+                  <View />
+                ) : (
+                  <Pressable
+                    onPress={() => scanBarcodeForRow(i)}
+                    disabled={!canScanThisRow}
+                    accessibilityRole="button"
+                    style={({ pressed }) => [pressed && canScanThisRow && styles.rowFooterActionPressed]}
+                  >
+                    <Text style={[styles.scanRowText, !canScanThisRow && styles.scanRowTextDisabled]}>
+                      ▮ Scan barcode{!canScanThisRow ? ' (enter grams first)' : ''}
+                    </Text>
+                  </Pressable>
+                )}
                 {ingredients.length > 1 && (
                   <Pressable onPress={() => removeIngredientRow(i)} accessibilityRole="button">
                     <Text style={styles.removeText}>Remove</Text>
@@ -609,8 +637,24 @@ export function PotCreateScreen() {
             of this pot's calories are backed by an exact scan/database
             match, not a fabricated single score — see
             potActions.computePotConfidenceSummary's doc for why energy
-            share, not mass share, and why 'exact' only. */}
-        {confidenceSummary.totalKcal > 0 && <Text style={styles.confidenceSummary}>{formatPotConfidence(confidenceSummary)}</Text>}
+            share, not mass share, and why 'exact' only. design/MealPrep.dc.html's
+            closing summary row (bold kcal/g left, total kcal right, hairline
+            divider above) — kcal/g only renders once there's a cooked weight
+            to divide by; otherwise this still shows the honest total alone
+            rather than fabricating a per-gram figure. */}
+        {confidenceSummary.totalKcal > 0 && (
+          <View style={styles.closingSummary}>
+            <View style={styles.closingSummaryRow}>
+              {previewKcalPerG !== null ? (
+                <Text style={styles.closingKcalPerG}>{previewKcalPerG.toFixed(2)} kcal/g</Text>
+              ) : (
+                <Text style={styles.closingKcalPerG}>Not yet weighed</Text>
+              )}
+              <Text style={styles.closingTotalKcal}>{Math.round(confidenceSummary.totalKcal).toLocaleString()} kcal total</Text>
+            </View>
+            <Text style={styles.confidenceSummary}>{formatPotConfidence(confidenceSummary)}</Text>
+          </View>
+        )}
 
         {/* Task brief #4: "Decide and clearly state whether future
             servings use the new figure (they should) and how the user is
@@ -698,6 +742,21 @@ const styles = StyleSheet.create({
     marginTop: spacing.lg,
     marginBottom: spacing.sm,
   },
+  ingredientsSectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    marginTop: spacing.lg,
+    marginBottom: spacing.sm,
+  },
+  ingredientsSectionLabel: {
+    ...type.sectionLabel,
+    color: colors.textTertiary,
+  },
+  rawWeightNote: {
+    ...type.small,
+    color: colors.textTertiary,
+  },
   label: {
     ...type.sectionLabel,
     color: colors.textTertiary,
@@ -753,14 +812,13 @@ const styles = StyleSheet.create({
   },
   // The one field the whole pot's math is based on — visually set apart
   // with a border and its own tinted title so raw-vs-cooked cannot be
-  // confused with "just another field" (PRD §7.5).
+  // confused with "just another field" (PRD §7.5). design/MealPrep.dc.html's
+  // "Finished / cooked weight" card is the one place any mock uses the
+  // accent colour as a border rather than an active-state fill —
+  // `accentBorderedCard` (src/lib/cardStyle.ts) is that exact primitive.
   cookedWeightCallout: {
+    ...accentBorderedCard,
     marginTop: spacing.md,
-    padding: spacing.md,
-    borderRadius: radii.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.accent,
-    backgroundColor: colors.surfaceAlt,
   },
   cookedWeightTitle: {
     ...type.sectionLabel,
@@ -860,13 +918,16 @@ const styles = StyleSheet.create({
   ingredientNameInput: {
     flex: 1,
   },
+  // Outline pill (design/Confirm.dc.html's badge pattern): neutral border,
+  // text weighted by confidence tier via the inline color override above.
   confidenceBadge: {
     ...type.small,
-    color: colors.textTertiary,
-  },
-  confidenceBadgeExact: {
-    color: colors.accent,
-    fontWeight: '600',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    borderRadius: radii.pill,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 2,
+    overflow: 'hidden',
   },
   rowFooter: {
     flexDirection: 'row',
@@ -885,6 +946,20 @@ const styles = StyleSheet.create({
   scanRowTextDisabled: {
     color: colors.textTertiary,
   },
+  // The prominent low-confidence upgrade CTA (design/MealPrep.dc.html) —
+  // distinct from the quiet scanRowText every row gets, since this one row
+  // is being told the upgrade is worth doing, not just available.
+  upgradeCta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    marginTop: spacing.sm,
+    minHeight: minTouchTarget,
+  },
+  upgradeCtaText: {
+    ...type.caption,
+    color: colors.accent,
+  },
   removeText: {
     ...type.caption,
     color: colors.textSecondary,
@@ -896,11 +971,35 @@ const styles = StyleSheet.create({
     ...type.body,
     color: colors.accent,
   },
-  confidenceSummary: {
+  // Closing honesty summary (design/MealPrep.dc.html): a hairline divider
+  // sets it apart as the batch's final word, kcal/g bold-left vs total
+  // kcal secondary-right, then the mixed-confidence sentence beneath.
+  closingSummary: {
+    marginTop: spacing.md,
+    paddingTop: spacing.md,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+  },
+  closingSummaryRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+  },
+  closingKcalPerG: {
+    ...type.bodyStrong,
+    ...numeric,
+    color: colors.text,
+  },
+  closingTotalKcal: {
     ...type.caption,
     ...numeric,
     color: colors.textSecondary,
-    marginTop: spacing.sm,
+  },
+  confidenceSummary: {
+    ...type.caption,
+    ...numeric,
+    color: colors.textTertiary,
+    marginTop: spacing.xs,
   },
   totalsLine: {
     ...type.caption,

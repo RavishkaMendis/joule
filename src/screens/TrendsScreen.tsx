@@ -34,9 +34,11 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useState } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useFocusEffect } from '@react-navigation/native';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import type { RootStackParamList } from '../lib/navigation';
 import { colors, radii, spacing, type } from '../lib/theme';
 import { useTrendsData } from '../lib/useTrendsData';
 import { TDEEChart } from '../components/charts/TDEEChart';
@@ -48,9 +50,12 @@ import { DayOfWeekChart } from '../components/charts/DayOfWeekChart';
 import { ProteinConsistencyChart } from '../components/charts/ProteinConsistencyChart';
 import { DataQualityChart } from '../components/charts/DataQualityChart';
 
+type Nav = NativeStackNavigationProp<RootStackParamList>;
+
 export function TrendsScreen() {
   const trends = useTrendsData();
   const insets = useSafeAreaInsets();
+  const navigation = useNavigation<Nav>();
   const [refreshing, setRefreshing] = useState(false);
 
   // adherenceSeries always spans the full trends window with gap entries
@@ -101,6 +106,9 @@ export function TrendsScreen() {
               zeppSeries={trends.zeppSeries}
               strapBias={trends.strapBias}
             />
+            <Pressable onPress={() => navigation.navigate('TdeeExplainer')} hitSlop={8}>
+              <Text style={styles.tdeeExplainerLink}>How this number works →</Text>
+            </Pressable>
             <WeightChart series={trends.weightSeries} />
             <EnergyBalanceChart series={trends.energyBalanceSeries} />
             <WeeklyRollupTable rows={trends.weeklyRollup} />
@@ -171,6 +179,13 @@ const styles = StyleSheet.create({
     color: colors.textTertiary,
     paddingHorizontal: spacing.lg,
     marginTop: spacing.sm,
+  },
+  tdeeExplainerLink: {
+    ...type.caption,
+    color: colors.accent,
+    paddingHorizontal: spacing.lg,
+    marginTop: -spacing.xs,
+    marginBottom: spacing.sm,
   },
   bottomPadding: {
     height: 48,

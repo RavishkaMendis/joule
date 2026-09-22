@@ -610,9 +610,7 @@ function EntryRow({
           placeholderTextColor={colors.textTertiary}
         />
         <View style={styles.confidenceBadge} accessibilityLabel={`${CONFIDENCE_LABEL[row.confidence]}`}>
-          <Text style={[styles.confidenceText, { color: tint, borderColor: tint }]}>
-            {CONFIDENCE_LABEL[row.confidence]}
-          </Text>
+          <Text style={[styles.confidenceText, { color: tint }]}>{CONFIDENCE_LABEL[row.confidence]}</Text>
         </View>
       </View>
 
@@ -711,7 +709,7 @@ function EntryRow({
 
       <View style={styles.fieldRow}>
         <Field label="Grams" value={Number.isFinite(row.grams) ? String(row.grams) : ''} onChange={onChangeGrams} />
-        <Field label="kcal" value={Number.isFinite(row.kcal) ? String(Math.round(row.kcal)) : ''} onChange={(v) => onChangeField('kcal', v)} />
+        <Field label="kcal" value={Number.isFinite(row.kcal) ? String(Math.round(row.kcal)) : ''} onChange={(v) => onChangeField('kcal', v)} last />
       </View>
       <View style={styles.fieldRow}>
         <Field
@@ -728,6 +726,7 @@ function EntryRow({
           label="Fat g"
           value={Number.isFinite(row.fat_g) ? String(Math.round(row.fat_g)) : ''}
           onChange={(v) => onChangeField('fat_g', v)}
+          last
         />
       </View>
 
@@ -754,9 +753,20 @@ function EntryRow({
   );
 }
 
-function Field({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+function Field({
+  label,
+  value,
+  onChange,
+  last,
+}: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  /** Suppresses the internal divider on the grid's rightmost cell. */
+  last?: boolean;
+}) {
   return (
-    <View style={styles.field}>
+    <View style={[styles.field, !last && styles.fieldDivider]}>
       <Text style={styles.fieldLabel}>{label}</Text>
       <TextInput
         style={styles.fieldInput}
@@ -970,11 +980,15 @@ const styles = StyleSheet.create({
   confidenceBadge: {
     alignItems: 'flex-end',
   },
+  // Outline pill: a neutral (non-tinted) border always, text colour carries
+  // the confidence tier — so a low-confidence badge is never mistaken for
+  // an alert (a coloured border would read as a status light).
   confidenceText: {
     ...type.small,
     borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 4,
-    paddingHorizontal: 6,
+    borderColor: colors.border,
+    borderRadius: radii.pill,
+    paddingHorizontal: spacing.sm,
     paddingVertical: 2,
     overflow: 'hidden',
   },
@@ -1070,13 +1084,27 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     marginLeft: spacing.xs,
   },
+  // "Mini stat grid" (Confirm.dc.html): the row reads as one grouped card
+  // with internal hairline dividers between cells, not floating chips —
+  // the grouping is what signals "these numbers are derived from the same
+  // item," matching the mock.
   fieldRow: {
     flexDirection: 'row',
-    gap: spacing.sm,
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radii.btn,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
     marginTop: spacing.sm,
+    overflow: 'hidden',
   },
   field: {
     flex: 1,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+  },
+  fieldDivider: {
+    borderRightWidth: StyleSheet.hairlineWidth,
+    borderRightColor: colors.border,
   },
   fieldLabel: {
     ...type.sectionLabel,
@@ -1087,10 +1115,7 @@ const styles = StyleSheet.create({
     ...type.body,
     ...numeric,
     color: colors.text,
-    backgroundColor: colors.surfaceAlt,
-    borderRadius: radii.sm,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.xs,
+    padding: 0,
   },
   saveRow: {
     flexDirection: 'row',

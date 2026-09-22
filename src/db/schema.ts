@@ -937,3 +937,67 @@ INSERT OR IGNORE INTO program_substitution (id, program_exercise_id, exercise_id
   ('seed_sub_hit_4', 'seed_pe_hit_shoulders_1', 'seed_db_shoulder_press', 'No barbell available'),
   ('seed_sub_hit_5', 'seed_pe_hit_legs_1',      'seed_leg_press',         'No squat rack available');
 `;
+
+// ═══════════════════════════════════════════════════════════════════════
+// SCHEMA V8 — meal templates: `meal_template` + `template_item`.
+//
+// Competitive gap (MacroFactor/Cronometer both ship this): "save this meal
+// as a template, log the whole thing again in one tap." Modelled on
+// `saved_food`'s existing shape (use_count/last_used frequency ranking,
+// idx_saved_food_frequency's precedent), NOT as a foreign-key bundle of
+// saved_food ids — each `template_item` snapshots its own per-100g macros
+// at save time, the same way `saved_food` snapshots a food's macros
+// independent of any barcode/label source it came from. This is
+// deliberate: a template must keep working (and keep meaning what it
+// meant when saved) even if the saved_food row it was built from is later
+// edited or deleted. `template_item.grams` is the exact amount from the
+// meal that was saved — same starting-point convention as
+// `saved_food.default_grams` — and is rescaled live via the existing
+// `scaleFromPer100g`/`PendingEntry.per100g` mechanism once the item is
+// loaded into the shared ConfirmSheet, exactly like any other food source.
+//
+// `template_item.confidence`/`source` are carried over for reference only
+// (mirrors `saved_food.confidence`, schema v3's PRD §10 fix) — logging a
+// template item builds a `PendingEntry` the same way `pendingEntryFromSavedFood`
+// does, so a template built from a low-confidence photo estimate stays
+// tagged `low` rather than silently promoted to `exact` on replay.
+//
+// ON DELETE CASCADE from meal_template -> template_item: deleting a
+// template removes its items in the same statement, no orphaned rows,
+// same idiom as workout_session -> workout_set and program -> program_day.
+//
+// Does not touch food_entry, day_intake, or the TDEE engine's input wall —
+// a template is purely a batch of PendingEntry starting points; nothing is
+// written to food_entry until the shared ConfirmSheet's own addEntry call
+// runs, exactly as every other input path already works.
+// ═══════════════════════════════════════════════════════════════════════
+export const SCHEMA_V8_SQL = `
+CREATE TABLE IF NOT EXISTS meal_template (
+  id          TEXT PRIMARY KEY,
+  name        TEXT NOT NULL,
+  created_at  INTEGER NOT NULL,
+  use_count   INTEGER DEFAULT 0,
+  last_used   INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS template_item (
+  id                TEXT NOT NULL PRIMARY KEY,
+  meal_template_id  TEXT NOT NULL REFERENCES meal_template(id) ON DELETE CASCADE,
+  order_index        INTEGER NOT NULL,
+  name              TEXT NOT NULL,
+  grams             REAL NOT NULL,
+  kcal_per_100g     REAL NOT NULL,
+  protein_per_100g  REAL NOT NULL,
+  carbs_per_100g    REAL NOT NULL,
+  fat_per_100g      REAL NOT NULL,
+  confidence        TEXT,               -- exact | high | medium | low, reference only — see file header
+  source            TEXT                -- original FoodEntrySource, reference only — see file header
+);
+
+-- Template picker screen -> most-used-first, same ranking shape as
+-- idx_saved_food_frequency.
+CREATE INDEX IF NOT EXISTS idx_meal_template_frequency ON meal_template (use_count DESC, last_used DESC);
+
+-- "Log this template" -> its items in save order.
+CREATE INDEX IF NOT EXISTS idx_template_item_template ON template_item (meal_template_id, order_index);
+`;

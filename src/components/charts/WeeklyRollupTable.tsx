@@ -91,8 +91,8 @@ export function WeeklyRollupTable({ rows }: Props) {
         <Text style={[styles.headerCell, styles.numCol]}>Δ Weight</Text>
         <Text style={[styles.headerCell, styles.daysCol]}>Logged</Text>
       </View>
-      {displayRows.map((row) => (
-        <View key={row.weekStart} style={styles.dataRow}>
+      {displayRows.map((row, i) => (
+        <View key={row.weekStart} style={[styles.dataRow, i === displayRows.length - 1 && styles.dataRowLast]}>
           <Text style={[styles.cell, styles.weekCol]}>{row.label}</Text>
           <Text style={[styles.cell, styles.numCol]}>{fmtKcal(row.avgIntakeKcal)}</Text>
           <Text style={[styles.cell, styles.numCol, { color: expenditureColor(row.expenditureQuality) }]}>
@@ -136,11 +136,17 @@ const styles = StyleSheet.create({
     ...type.sectionLabel,
     color: colors.textTertiary,
   },
+  // Lighter than headerRow's divider (colors.border) — a nested,
+  // subtler separator between data rows, matching design/Trends.dc.html's
+  // #1f1f1f (surfaceAlt) row rule vs. its #2c2c2e (border) header rule.
   dataRow: {
     flexDirection: 'row',
     paddingVertical: spacing.xs,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
+    borderBottomColor: colors.surfaceAlt,
+  },
+  dataRowLast: {
+    borderBottomWidth: 0,
   },
   cell: {
     ...type.caption,

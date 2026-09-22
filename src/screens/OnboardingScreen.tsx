@@ -21,6 +21,7 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, numeric, radii, spacing, type, minTouchTarget } from '../lib/theme';
+import { surfaceCard } from '../lib/cardStyle';
 import { getDatabase } from '../lib/db';
 import { todayLocalISO } from '../lib/localDate';
 import { completeOnboarding, type WhoCooks } from '../lib/onboardingActions';
@@ -558,12 +559,8 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
   },
   expectationBox: {
+    ...surfaceCard,
     marginTop: spacing.xl,
-    padding: spacing.md,
-    backgroundColor: colors.surface,
-    borderRadius: radii.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
   },
   expectationText: {
     ...type.body,

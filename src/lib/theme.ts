@@ -48,6 +48,9 @@ export const colors = {
 
   /** Neutral tone for remaining/over-target numbers — same tone either side of zero. */
   neutral: '#f2f2f2',
+
+  /** Modal/sheet backdrop scrim. Was duplicated as a raw rgba() literal in DateHeader/InputMethodMenu — tokenized so any future scrim matches. */
+  overlay: 'rgba(0,0,0,0.6)',
 } as const;
 
 export const spacing = {
@@ -61,6 +64,8 @@ export const spacing = {
 
 export const radii = {
   sm: 6,
+  /** Buttons, chips, mini-cells (portion multiplier buttons, mini-stat cells) — between sm (hairline chips) and md (cards). */
+  btn: 8,
   md: 10,
   lg: 16,
   pill: 999,

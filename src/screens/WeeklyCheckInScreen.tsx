@@ -3,7 +3,7 @@
 // event. Layout follows the PRD nearly verbatim:
 //
 //   Week 6
-//   Measured TDEE   2,510  (was 2,470)
+//   Measured TDEE   2,510 ±190  (was 2,470)
 //   Weight trend    −0.42 kg/wk  (target −0.5)
 //   Logged          6/7 days
 //
@@ -22,6 +22,10 @@
 //  - Always explain why the number moved, in one sentence
 //    (src/lib/checkInLogic.ts's explainTargetChange — generated from the
 //    real before/after numbers, not a canned string).
+//  - The measured estimate is shown as a RANGE (± half-width), never a
+//    bare point value — this is the screen the target decision is made
+//    on, so CLAUDE.md's "always report TDEE as a range" applies here most
+//    of all. Same half-width formula as StatusBlock's TDEE row.
 //  - No auto-accept after N days of being ignored (PRD §14 open question)
 //    — deliberately NOT implemented; noted in the UI copy below.
 //
@@ -61,6 +65,7 @@ import { computeTDEE } from '../engine/tdee';
 import type { DayIntake, TDEEResult, UserProfile, WeightLog } from '../engine/types';
 import { computeTargets, type TargetResult } from '../engine/targets';
 import { getAcceptedTargets, saveAcceptedTargets, type StoredTargets } from '../lib/targetsStore';
+import { clearTargetOverride, getTargetOverride, type TargetOverride } from '../lib/targetOverrideStore';
 import { getLastCheckIn, recordCheckIn, type CheckInHistoryEntry } from '../lib/checkInHistory';
 import { explainTargetChange, adherenceLabel, weekLabelFromDaysOfData } from '../lib/checkInLogic';
 import { parseRequiredNumber } from '../lib/numericInput';
@@ -122,6 +127,14 @@ type LoadedState = {
   newTargets: TargetResult;
   profile: UserProfile;
   loggedDaysInLast7: number;
+  /**
+   * The user's hand-set targets, when they have some (targetOverrideStore.ts).
+   * A check-in measures and records regardless, but an active override
+   * means the number accepted here is not the number Joule will actually
+   * use — which this screen has to say out loud rather than let the user
+   * believe they just changed their target.
+   */
+  override: TargetOverride | null;
 };
 
 export function WeeklyCheckInScreen() {
@@ -139,13 +152,14 @@ export function WeeklyCheckInScreen() {
     const startDate = addDaysISO(today, -HISTORY_WINDOW_DAYS);
     const weekStartDate = addDaysISO(today, -(ADHERENCE_WINDOW_DAYS - 1));
 
-    const [intakeRows, weightRows, profileRow, previousTargets, previousCheckIn, weekIntakeRows] = await Promise.all([
+    const [intakeRows, weightRows, profileRow, previousTargets, previousCheckIn, weekIntakeRows, override] = await Promise.all([
       intakeRepo.getRange(db, startDate, today),
       weightRepo.getRange(db, startDate, today),
       profileRepo.getProfile(db),
       getAcceptedTargets(db),
       getLastCheckIn(db),
       intakeRepo.getRange(db, weekStartDate, today),
+      getTargetOverride(db),
     ]);
 
     const profile: UserProfile = profileRow
@@ -171,7 +185,7 @@ export function WeeklyCheckInScreen() {
     const newTargets = computeTargets(tdee, profile);
     const loggedDaysInLast7 = weekIntakeRows.filter((r) => (r.kcal ?? 0) > 0 || r.is_complete === 0).length;
 
-    setState({ tdee, previousTargets, previousCheckIn, newTargets, profile, loggedDaysInLast7 });
+    setState({ tdee, previousTargets, previousCheckIn, newTargets, profile, loggedDaysInLast7, override });
     setRateText(String(profile.rate_kg_per_week));
     setLoading(false);
   }, []);
@@ -262,6 +276,28 @@ export function WeeklyCheckInScreen() {
     }
   }, [state, rateText, navigation]);
 
+  // "Hand control back to the measured number": drops the override AND
+  // accepts this check-in in one action, which is the only sequence that
+  // leaves the number on screen actually in effect. Deliberately never
+  // automatic — Accept/Keep current below leave a manual override exactly
+  // where the user put it, because silently discarding a number someone
+  // chose on purpose is the failure this whole layer exists to avoid.
+  const handleUseMeasured = useCallback(async () => {
+    if (!state) return;
+    setSaving(true);
+    try {
+      const db = await getDatabase();
+      await clearTargetOverride(db);
+      await saveAcceptedTargets(db, state.newTargets, {
+        weekLabel: weekLabelFromDaysOfData(state.tdee.daysOfData),
+      });
+      await recordCheckIn(db, state.tdee, state.profile.rate_kg_per_week);
+      navigation.goBack();
+    } finally {
+      setSaving(false);
+    }
+  }, [state, navigation]);
+
   if (loading || !state) {
     return (
       <View style={styles.screen}>
@@ -270,7 +306,7 @@ export function WeeklyCheckInScreen() {
     );
   }
 
-  const { tdee, previousTargets, previousCheckIn, newTargets, loggedDaysInLast7, profile } = state;
+  const { tdee, previousTargets, previousCheckIn, newTargets, loggedDaysInLast7, profile, override } = state;
   const targetDelta = previousTargets ? newTargets.targetKcal - previousTargets.targetKcal : null;
 
   const explanation = explainTargetChange({
@@ -297,7 +333,7 @@ export function WeeklyCheckInScreen() {
 
           <Row
             label="Measured TDEE"
-            value={`${Math.round(tdee.tdee).toLocaleString()}`}
+            value={`${Math.round(tdee.tdee).toLocaleString()} ±${Math.round((tdee.confidenceHigh - tdee.confidenceLow) / 2)}`}
             sub={previousCheckIn ? `was ${Math.round(previousCheckIn.tdee.tdee).toLocaleString()}` : undefined}
           />
           <Row
@@ -328,6 +364,25 @@ export function WeeklyCheckInScreen() {
             <Text style={styles.railNote}>
               A safety rail capped this number — see the explanation above for why.
             </Text>
+          )}
+
+          {override && (
+            <View style={styles.overrideBlock}>
+              <Text style={styles.overrideNote}>
+                You&apos;ve set your targets by hand ({Math.round(override.targetKcal).toLocaleString()} kcal,{' '}
+                {Math.round(override.proteinG)}P / {Math.round(override.carbsG)}C / {Math.round(override.fatG)}F), so those
+                are the numbers Joule is using — whichever option you choose below, the target measured here stays on
+                record without taking over.
+              </Text>
+              <Pressable
+                onPress={() => void handleUseMeasured()}
+                disabled={saving}
+                style={styles.overrideButton}
+                accessibilityRole="button"
+              >
+                <Text style={styles.overrideButtonText}>Use the measured target instead</Text>
+              </Pressable>
+            </View>
           )}
 
           {!adjusting ? (
@@ -390,8 +445,9 @@ export function WeeklyCheckInScreen() {
           )}
 
           <Text style={styles.footnote}>
-            This check-in doesn&apos;t auto-accept if you skip it — targets only change here, and only when you
-            choose one of the options above.
+            This check-in doesn&apos;t auto-accept if you skip it — Joule&apos;s measured target changes here, and
+            only when you choose one of the options above. Your own hand-set targets, if you have any, are changed only
+            from Settings → Daily targets.
           </Text>
         </View>
       </ScrollView>
@@ -428,7 +484,7 @@ const styles = StyleSheet.create({
   },
   card: {
     backgroundColor: colors.surface,
-    borderRadius: 20,
+    borderRadius: radii.lg,
     padding: spacing.xl,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
@@ -500,6 +556,24 @@ const styles = StyleSheet.create({
     ...type.caption,
     color: colors.textTertiary,
     marginTop: spacing.sm,
+  },
+  overrideBlock: {
+    marginTop: spacing.lg,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+    paddingTop: spacing.md,
+  },
+  overrideNote: {
+    ...type.caption,
+    color: colors.textSecondary,
+  },
+  overrideButton: {
+    marginTop: spacing.sm,
+    paddingVertical: spacing.sm,
+  },
+  overrideButtonText: {
+    ...type.body,
+    color: colors.accent,
   },
   actions: {
     marginTop: spacing.xl,

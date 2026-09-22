@@ -24,6 +24,7 @@ import {
   SCHEMA_V5_SQL,
   SCHEMA_V6_SQL,
   SCHEMA_V7_SQL,
+  SCHEMA_V8_SQL,
 } from './schema';
 
 export type Migration = {
@@ -72,6 +73,11 @@ export const MIGRATIONS: Migration[] = [
     version: 7,
     name: 'training programs/templates: program / program_day / program_exercise / program_substitution + workout_session.program_day_id (nullable — ad-hoc sessions unaffected; never fed to the TDEE engine)',
     sql: SCHEMA_V7_SQL,
+  },
+  {
+    version: 8,
+    name: 'meal templates: meal_template / template_item (per-100g snapshot, mirrors saved_food — never fed to the TDEE engine directly, only via the shared ConfirmSheet)',
+    sql: SCHEMA_V8_SQL,
   },
 ];
 

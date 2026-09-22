@@ -48,7 +48,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
@@ -85,6 +85,7 @@ import {
   type ServingWeighMode,
 } from '../lib/potActions';
 import { parseRequiredNumber } from '../lib/numericInput';
+import { encodePotCode } from '../lib/potShare';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'PotLogServing'>;
 type Route = RouteProp<RootStackParamList, 'PotLogServing'>;
@@ -138,6 +139,13 @@ export function PotLogServingScreen() {
   // behind a "Manage" toggle so the common case (just pick a container
   // and log) stays exactly as uncluttered as before.
   const [managingContainers, setManagingContainers] = useState(false);
+
+  // Share-a-pot (src/lib/potShare.ts): the code while the sheet is open,
+  // and its own error slot — an encode failure ("this pot has no
+  // ingredients") is about the pot, not about the serving this screen is
+  // mostly for, so it must not land in the screen's shared errorMessage.
+  const [shareCode, setShareCode] = useState<string | null>(null);
+  const [shareError, setShareError] = useState<string | null>(null);
   const [renamingContainerId, setRenamingContainerId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
 
@@ -403,6 +411,101 @@ export function PotLogServingScreen() {
     </Pressable>
   );
 
+  // Share (src/lib/potShare.ts): encodes the recipe — name, cooked
+  // weight, ingredients — so the same batch doesn't have to be typed in
+  // twice on a second phone. Offered on every branch below, including a
+  // FINISHED pot: this app already treats an archived pot as a recipe
+  // worth cooking again (see potRepo.ts's header), and handing that
+  // recipe to the person you cook it with is exactly the same intent.
+  const shareLink = (
+    <Pressable
+      onPress={() => {
+        try {
+          setShareCode(encodePotCode(pot));
+          setShareError(null);
+        } catch (e) {
+          setShareCode(null);
+          setShareError(e instanceof Error ? e.message : String(e));
+        }
+      }}
+      accessibilityRole="button"
+      hitSlop={8}
+    >
+      <Text style={styles.editLink}>Share</Text>
+    </Pressable>
+  );
+
+  // The share sheet itself — the code, plainly selectable, plus the OS
+  // share sheet. React Native's built-in `Share` is deliberate: it needs no
+  // new dependency (`expo-clipboard` isn't installed, and `expo-sharing` is
+  // file-based), and it reaches WhatsApp/Messages/SMS — whichever app the
+  // two of them actually use — in one tap. The code is also rendered as
+  // selectable text so it can be copied by hand if the share sheet offers
+  // nothing useful.
+  //
+  // An encode failure lands in shareError, NOT in the screen's shared
+  // errorMessage: "this pot has no ingredients to share" is a fact about
+  // the pot, not about the serving this screen is mostly for, and it must
+  // not look like the serving form rejected something.
+  const shareModal = (
+    <Modal
+      visible={shareCode !== null || shareError !== null}
+      animationType="fade"
+      transparent
+      onRequestClose={() => {
+        setShareCode(null);
+        setShareError(null);
+      }}
+    >
+      <View style={styles.shareOverlay}>
+        <View style={styles.shareCard}>
+          <Text style={styles.shareTitle}>Share “{pot.name}”</Text>
+          {shareError ? (
+            <Text style={styles.shareError}>{shareError}</Text>
+          ) : (
+            <>
+              <Text style={styles.shareHint}>
+                Send this to the other phone. They open Foods → Import pot and paste it in.
+              </Text>
+              <ScrollView style={styles.shareCodeBox} nestedScrollEnabled>
+                <Text style={styles.shareCode} selectable>
+                  {shareCode}
+                </Text>
+              </ScrollView>
+            </>
+          )}
+          <View style={styles.shareActions}>
+            {!shareError && (
+              <Pressable
+                onPress={() => {
+                  if (shareCode) {
+                    // Fire-and-forget: the share sheet resolving to
+                    // "dismissed" is not an error worth surfacing.
+                    void Share.share({ message: shareCode });
+                  }
+                }}
+                style={styles.sharePrimaryButton}
+                accessibilityRole="button"
+              >
+                <Text style={styles.sharePrimaryButtonText}>Send</Text>
+              </Pressable>
+            )}
+            <Pressable
+              onPress={() => {
+                setShareCode(null);
+                setShareError(null);
+              }}
+              style={styles.shareSecondaryButton}
+              accessibilityRole="button"
+            >
+              <Text style={styles.shareSecondaryButtonText}>Close</Text>
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+
   // "Delete pot" (task brief: "make sure I have the option to remove
   // pots") — available regardless of active/finished state, same as Edit.
   // Quiet, full-width, bottom-of-screen text link, matching
@@ -429,8 +532,12 @@ export function PotLogServingScreen() {
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
           <View style={styles.titleRow}>
             <Text style={styles.title}>{pot.name}</Text>
-            {editLink}
+            <View style={styles.titleLinks}>
+              {editLink}
+              {shareLink}
+            </View>
           </View>
+          {shareModal}
           <Text style={styles.subtitle}>
             Finished{pot.remaining_g !== null ? ` · ${remaining.label} when it was finished` : ''}
             {pot.kcal_per_g !== null ? ` · ${pot.kcal_per_g.toFixed(2)} kcal/g` : ''}
@@ -515,10 +622,12 @@ export function PotLogServingScreen() {
             <Text style={styles.title}>{pot.name}</Text>
             <View style={styles.titleLinks}>
               {editLink}
+              {shareLink}
               {finishLink}
               {dismissTodayLink}
             </View>
           </View>
+          {shareModal}
           {totals.kcal > 0 && (
             <Text style={styles.subtitle}>
               Batch total: {Math.round(totals.kcal)} kcal · P{Math.round(totals.protein_g)} C{Math.round(totals.carbs_g)} F
@@ -577,10 +686,12 @@ export function PotLogServingScreen() {
           <Text style={styles.title}>{pot.name}</Text>
           <View style={styles.titleLinks}>
             {editLink}
+            {shareLink}
             {finishLink}
             {dismissTodayLink}
           </View>
         </View>
+          {shareModal}
         {/* Honest remaining status (task brief: "running low is a state,
             not a cliff" / "show remaining honestly, including 'about
             empty'") — never a bare, precise-looking "0g remaining" for a
@@ -957,7 +1068,7 @@ const styles = StyleSheet.create({
   confidenceSummary: {
     ...type.caption,
     ...numeric,
-    color: colors.textSecondary,
+    color: colors.textTertiary,
     marginTop: spacing.xs,
   },
   label: {
@@ -1080,5 +1191,78 @@ const styles = StyleSheet.create({
   deletePotText: {
     ...type.caption,
     color: colors.textTertiary,
+  },
+  // Share-a-pot sheet (src/lib/potShare.ts). Deliberately plain: no accent
+  // colour on the code itself, no "success" green, nothing that reads as a
+  // reward — this is a utility, not a milestone (PRD §10).
+  shareOverlay: {
+    flex: 1,
+    backgroundColor: colors.overlay,
+    justifyContent: 'center',
+    padding: spacing.lg,
+  },
+  shareCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radii.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    padding: spacing.lg,
+  },
+  shareTitle: {
+    ...type.h2,
+    color: colors.text,
+    marginBottom: spacing.sm,
+  },
+  shareHint: {
+    ...type.small,
+    color: colors.textSecondary,
+    marginBottom: spacing.md,
+  },
+  shareError: {
+    ...type.small,
+    color: colors.textSecondary,
+  },
+  // Bounded height so a long ingredient list can never push the Send/Close
+  // buttons off the bottom of the screen — the code scrolls inside its own
+  // box instead (nestedScrollEnabled, since this sits in a Modal above an
+  // already-scrollable screen).
+  shareCodeBox: {
+    maxHeight: 160,
+    backgroundColor: colors.background,
+    borderRadius: radii.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    padding: spacing.sm,
+  },
+  shareCode: {
+    ...type.small,
+    ...numeric,
+    color: colors.textSecondary,
+  },
+  shareActions: {
+    marginTop: spacing.lg,
+    gap: spacing.sm,
+  },
+  sharePrimaryButton: {
+    minHeight: minTouchTarget,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.accent,
+    borderRadius: radii.sm,
+  },
+  sharePrimaryButtonText: {
+    ...type.bodyStrong,
+    color: colors.background,
+  },
+  shareSecondaryButton: {
+    minHeight: minTouchTarget,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radii.sm,
+  },
+  shareSecondaryButtonText: {
+    ...type.bodyStrong,
+    color: colors.text,
   },
 });
