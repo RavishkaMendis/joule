@@ -453,6 +453,17 @@ describe('the inverted stat card is a composition change, not a colour change', 
     expect(paletteValues).toContain(colors.background);
   });
 
+  it('the nested tile steps up one surface, and no further', () => {
+    // `variant="tile"` is for a stat INSIDE another card (the Train grid).
+    // It must be `surfaceAlt` — one step above the `surface` card it sits
+    // in. At `surface` it would be invisible; at anything brighter it would
+    // compete with the inverted card, which is the one thing allowed to be
+    // the brightest object on a screen.
+    expect(colors.surfaceAlt).not.toBe(colors.surface);
+    expect(luminance(colors.surfaceAlt)).toBeGreaterThan(luminance(colors.surface));
+    expect(luminance(colors.surfaceAlt)).toBeLessThan(luminance(colors.text));
+  });
+
   it('is the same two members as the normal card, swapped — no third tone', () => {
     // Inversion must be pure contrast. A tinted inverted card (a green
     // "target down" card) is exactly the banned verdict — a cut and a

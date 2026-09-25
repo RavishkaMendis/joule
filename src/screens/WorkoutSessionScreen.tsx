@@ -41,7 +41,8 @@ import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/nativ
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
-import { colors, numeric, radii, spacing, type } from '../lib/theme';
+import { colors, radii, spacing, type } from '../lib/theme';
+import { StatCard } from '../components/StatCard';
 import { getDatabase } from '../lib/db';
 import * as workoutRepo from '../db/repositories/workoutRepo';
 import * as workoutExerciseRepo from '../db/repositories/workoutExerciseRepo';
@@ -422,11 +423,37 @@ export function WorkoutSessionScreen() {
 
         {summary && summary.workingSetCount > 0 && (
           <View style={styles.summaryBlock}>
-            <Text style={styles.summaryTitle}>Session summary</Text>
-            <Text style={styles.summaryText}>
-              {Math.round(summary.totalVolume).toLocaleString()} kg total volume · {summary.workingSetCount} working sets
-              {summary.warmupSetCount > 0 ? ` · ${summary.warmupSetCount} warm-up` : ''} · {summary.exerciseCount} exercises
-            </Text>
+            {/* The inverted card — one of only two in the app, and the only
+                place the inversion is not about the engine.
+
+                This is the app's one true MOMENT: a finished session. It
+                used to be a single prose line ("12,340 kg total volume ·
+                8 working sets · 1 warm-up · 5 exercises"), which read as a
+                status readout rather than as the result of an hour's work.
+                The volume is now the figure, and the counts that were
+                strung out along that sentence are supporting figures.
+
+                Inversion is emphasis by contrast, never by colour: the card
+                swaps `colors.text` and `colors.background` between the
+                surface and ink slots. No tint, so a light session and a
+                heavy one render identically — PRD §10's ban on the UI
+                implying a verdict applies to training exactly as much as
+                to intake. */}
+            <StatCard
+              inverted
+              label="Session summary"
+              labelPosition="above"
+              value={Math.round(summary.totalVolume).toLocaleString()}
+              unit="kg total volume"
+              scale="display"
+              supports={[
+                { value: summary.workingSetCount.toLocaleString(), label: 'Working sets' },
+                ...(summary.warmupSetCount > 0
+                  ? [{ value: summary.warmupSetCount.toLocaleString(), label: 'Warm-up' }]
+                  : []),
+                { value: summary.exerciseCount.toLocaleString(), label: 'Exercises' },
+              ]}
+            />
           </View>
         )}
 
@@ -479,20 +506,12 @@ const styles = StyleSheet.create({
     ...type.bodyStrong,
     color: colors.accent,
   },
+  // No borderTop any more: the inverted card is the brightest object on the
+  // screen and separates itself. A hairline above it was doing a job the
+  // card now does on its own.
   summaryBlock: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
-    paddingTop: spacing.md,
-  },
-  summaryTitle: {
-    ...type.caption,
-    color: colors.textSecondary,
-    marginBottom: spacing.xs,
-  },
-  summaryText: {
-    ...type.body,
-    ...numeric,
-    color: colors.text,
+    marginTop: spacing.lg,
+    marginBottom: spacing.md,
   },
   notesInput: {
     ...type.body,

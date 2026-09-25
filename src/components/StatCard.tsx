@@ -28,7 +28,7 @@
 
 import type { ReactNode } from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
-import { radii, spacing } from '../lib/theme';
+import { colors, radii, spacing } from '../lib/theme';
 import { statCardInverted, surfaceCard } from '../lib/cardStyle';
 import { StatFigure, type StatScale } from './StatFigure';
 
@@ -47,6 +47,18 @@ export type StatCardProps = {
   scale?: StatScale;
   /** Inverted surface. At most once per screen; never inside a list. */
   inverted?: boolean;
+  /**
+   * `tile` is for a stat that sits INSIDE another card — the Train
+   * dashboard's 2-up grid, where `surfaceCard` would be the same
+   * `colors.surface` as its own parent and the tiles would vanish into it.
+   * One step lighter (`surfaceAlt`) with the tighter `sm` padding, which is
+   * the nested-surface convention the tiles already used.
+   *
+   * A variant rather than a `style` override because the surface step is
+   * the whole difference: passing chrome in through `style` would let a
+   * call site land a tile on the wrong step and leave no trace of why.
+   */
+  variant?: 'card' | 'tile';
   /**
    * `radii.lg` instead of the default `radii.md`. For sheet-level moments
    * rather than inline panels — currently the weekly check-in, which the
@@ -74,6 +86,7 @@ export function StatCard({
   scale = 'figure',
   inverted = false,
   prominent = false,
+  variant = 'card',
   align = 'left',
   supports,
   style,
@@ -82,7 +95,7 @@ export function StatCard({
   return (
     <View
       style={[
-        inverted ? statCardInverted : surfaceCard,
+        inverted ? statCardInverted : variant === 'tile' ? styles.tile : surfaceCard,
         prominent && styles.prominent,
         style,
       ]}
@@ -117,6 +130,14 @@ export function StatCard({
 }
 
 const styles = StyleSheet.create({
+  // The nested-tile surface (see `variant`). Deliberately NOT composed from
+  // `surfaceCard`: that would be `colors.surface` inside a `colors.surface`
+  // parent, and the hairline border on both would double up into a seam.
+  tile: {
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radii.md,
+    padding: spacing.sm,
+  },
   prominent: {
     borderRadius: radii.lg,
   },

@@ -10,18 +10,15 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { StyleSheet, Text, View } from 'react-native';
-import { colors, numeric, radii, spacing, type } from '../../lib/theme';
+import { colors, spacing, type } from '../../lib/theme';
 import { chartCard } from '../charts/chartCard';
+import { StatCard } from '../StatCard';
 import type { HeadlineStats } from '../../lib/training/dashboardStats';
 
 type Props = {
   stats: HeadlineStats;
   windowLabel: string;
 };
-
-function fmtVolume(v: number): string {
-  return `${Math.round(v).toLocaleString()} kg`;
-}
 
 export function DashboardHeadlineStats({ stats, windowLabel }: Props) {
   if (stats.sessionCount === 0) {
@@ -36,13 +33,17 @@ export function DashboardHeadlineStats({ stats, windowLabel }: Props) {
     );
   }
 
-  const tiles: { label: string; value: string }[] = [
-    { label: 'Total volume', value: fmtVolume(stats.totalVolume) },
-    { label: 'Working sets', value: stats.workingSetCount.toLocaleString() },
-    { label: 'Sessions', value: stats.sessionCount.toLocaleString() },
+  // `kg` is split out of the value into the unit, so the figure is the
+  // number and the unit is what it means — the same split every other
+  // figure in the app now uses.
+  const tiles: { label: string; value: string; unit: string }[] = [
+    { label: 'Total volume', value: Math.round(stats.totalVolume).toLocaleString(), unit: 'kg' },
+    { label: 'Working sets', value: stats.workingSetCount.toLocaleString(), unit: 'sets' },
+    { label: 'Sessions', value: stats.sessionCount.toLocaleString(), unit: 'logged' },
     {
       label: 'Avg volume/session',
-      value: stats.avgVolumePerSession !== null ? fmtVolume(stats.avgVolumePerSession) : '—',
+      value: stats.avgVolumePerSession !== null ? Math.round(stats.avgVolumePerSession).toLocaleString() : '—',
+      unit: 'kg avg',
     },
   ];
 
@@ -54,10 +55,12 @@ export function DashboardHeadlineStats({ stats, windowLabel }: Props) {
       </View>
       <View style={styles.grid}>
         {tiles.map((tile) => (
-          <View key={tile.label} style={styles.tile}>
-            <Text style={styles.tileValue}>{tile.value}</Text>
-            <Text style={styles.tileLabel}>{tile.label}</Text>
-          </View>
+          // `figure` (20px), not `display` (40px). These tiles are ~135px of
+          // usable content in a 2-up grid on a phone, and total volume over
+          // an all-time window reaches six figures — "123,456" at 40px is
+          // ~145px and would overflow. The lift here is structural (a real
+          // StatFigure with a real unit and label) rather than a size jump.
+          <StatCard key={tile.label} variant="tile" style={styles.tile} value={tile.value} unit={tile.unit} label={tile.label} />
         ))}
       </View>
       {stats.warmupSetCount > 0 && (
@@ -104,24 +107,12 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: spacing.sm,
   },
+  // Layout only — the surface, radius and padding come from StatCard's
+  // `variant="tile"`, so a Train tile and any future nested tile cannot
+  // drift apart.
   tile: {
     flexBasis: '47%',
     flexGrow: 1,
-    backgroundColor: colors.surfaceAlt,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    borderRadius: radii.md,
-    padding: spacing.sm,
-  },
-  tileValue: {
-    ...type.h2,
-    ...numeric,
-    color: colors.text,
-  },
-  tileLabel: {
-    ...type.small,
-    color: colors.textTertiary,
-    marginTop: 2,
   },
   footnote: {
     ...type.small,

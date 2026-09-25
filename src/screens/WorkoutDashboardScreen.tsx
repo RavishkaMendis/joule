@@ -65,7 +65,7 @@ import { buildSessionVolumeSeries } from '../lib/training/sessionVolumeSeries';
 import { computeMuscleGroupBalance } from '../lib/training/muscleGroupBalance';
 import { selectTopExercises } from '../lib/training/exerciseSelection';
 import { computeExerciseProgression } from '../lib/training/progression';
-import { WindowSelector } from '../components/training/WindowSelector';
+import { SegmentedControl } from '../components/SegmentedControl';
 import { DashboardHeadlineStats } from '../components/training/DashboardHeadlineStats';
 import { SessionVolumeChart } from '../components/training/SessionVolumeChart';
 import { MuscleGroupBalanceChart } from '../components/training/MuscleGroupBalanceChart';
@@ -195,7 +195,12 @@ export function WorkoutDashboardScreen() {
           <Text style={styles.loading}>Loading…</Text>
         ) : (
           <>
-            <WindowSelector value={selectedWindow} onChange={setSelectedWindow} />
+            <SegmentedControl
+              options={DASHBOARD_WINDOW_OPTIONS}
+              value={selectedWindow}
+              onChange={setSelectedWindow}
+              style={styles.windowSelector}
+            />
             <DashboardHeadlineStats stats={derived.headlineStats} windowLabel={windowLabel} />
             <SessionVolumeChart series={derived.volumeSeries} />
             <ExerciseProgressionPanel items={derived.progressionItems} />
@@ -229,6 +234,15 @@ const styles = StyleSheet.create({
     ...type.h1,
     color: colors.text,
     paddingHorizontal: spacing.lg,
+    marginBottom: spacing.md,
+  },
+  // The control's own layout was `marginHorizontal: lg, marginBottom: md`
+  // when it was WindowSelector; it now lives at the call site, where the
+  // screen's rhythm belongs. `minHeight` is intentionally NOT carried over:
+  // the old pill was `minTouchTarget * 0.6` (26.4dp) with no hitSlop, under
+  // the 44dp floor theme.ts documents. It is 44 now.
+  windowSelector: {
+    marginHorizontal: spacing.lg,
     marginBottom: spacing.md,
   },
   loading: {
