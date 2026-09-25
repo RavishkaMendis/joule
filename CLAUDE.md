@@ -87,6 +87,21 @@ Two devices, one update stream. `eas.json` has a `preview` profile (Android APK,
 
 Android updates install **over the top** (same keystore) and preserve the database. Only uninstalling wipes it. Most changes here are JS, so `eas update` reaches the phone with no APK at all; a new build is only needed when native modules change.
 
+**`eas update` must be run once per platform, and `--environment` is mandatory.** Two separate gotchas, both hit on 2026-09-25:
+
+- The default `--platform all` bundles **web**, which fails — `expo-sqlite`'s web worker imports `./wa-sqlite/wa-sqlite.wasm`, and Metro cannot resolve it. This app has no web target, so that bundle was never meaningful. `--platform` accepts a single value in the current CLI, so publish twice:
+
+  ```bash
+  npx eas-cli@latest update --branch preview --environment preview --platform android --message "…"
+  npx eas-cli@latest update --branch preview --environment preview --platform ios --message "…"
+  ```
+
+  That produces two update groups rather than one combined group (see `update:list`). It is functionally equivalent: Expo resolves each device to the newest update containing a bundle for its platform.
+
+- Without `--environment`, a non-interactive shell fails with *"The `--environment` flag must be set when running in `--non-interactive` mode."*
+
+`--branch preview` names the EAS branch, **not** the git branch. Publishing from a feature branch is correct and expected; publishing to `--branch <git-branch-name>` would reach no device.
+
 ## Secrets
 
 The Gemini key may live in `.env` with an `EXPO_PUBLIC_` prefix **only** for a personally sideloaded APK. Before any build leaves the owner's device, a Cloudflare Worker proxy must hold the key instead (PRD §8, and item 17 in the build order is marked mandatory for this reason).
