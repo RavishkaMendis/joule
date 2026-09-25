@@ -21,6 +21,27 @@
 //   - It does not silently drop the override at the next check-in — see
 //     WeeklyCheckInScreen, which surfaces the choice instead.
 //
+// ── CALORIES ANCHOR, CARBS ABSORB (the owner's report) ─────────────────
+//
+// This screen used to offer FOUR independent number fields and would
+// happily save 2,000 kcal alongside 400 g of protein. The owner's words:
+// "right now I can add what ever calories I want in settings and then add
+// what ever macros I want. that's not the science based method yea?"
+//
+// They were right, and it is not the app's own method either —
+// `computeTargets` (src/engine/targets.ts) has always allocated in a
+// fixed order (protein from body weight → fat floor → carbs as the
+// remainder). So the screen now does the same thing and shows its work:
+// THREE editable numbers, with carbohydrate rendered as a read-only
+// figure derived by src/lib/targetMath.ts. Change calories and only carbs
+// move; that is what "the remainder" means.
+//
+// Protein and fat remain editable because they genuinely are independent
+// requirements — protein is a per-kilogram-of-bodyweight figure and fat
+// has a hormonal floor — so overriding either is a real decision rather
+// than an arithmetic one. Each says whether it is still the formula's
+// number, and offers a one-tap way back.
+//
 // The one thing it does say out loud is where a hand-set calorie target
 // sits relative to the two rails `computeTargets` applies to its own
 // output (PRD §5's absolute floor and 25%-of-TDEE deficit cap). Those
@@ -30,7 +51,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../lib/navigation';
@@ -39,24 +60,18 @@ import { getDatabase } from '../lib/db';
 import { useEngine } from '../lib/useEngine';
 import { getAcceptedTargets, type StoredTargets } from '../lib/targetsStore';
 import { clearTargetOverride, setTargetOverride } from '../lib/targetOverrideStore';
-import { absoluteCalorieFloor, MAX_DEFICIT_FRACTION } from '../engine/targets';
+import { setProteinOverride } from '../lib/profileActions';
+import {
+  absoluteCalorieFloor,
+  derivedProteinAndFat,
+  FAT_FLOOR_G_PER_KG,
+  MAX_DEFICIT_FRACTION,
+  PROTEIN_G_PER_KG,
+} from '../engine/targets';
+import { deriveCarbsG, fatGToFit, isOverFunded, kcalToFit, overFundedKcal } from '../lib/targetMath';
 import { parseRequiredNumber } from '../lib/numericInput';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'Targets'>;
-
-/** kcal per gram, for the "P+C+F works out to…" arithmetic check below. */
-const KCAL_PER_G_PROTEIN = 4;
-const KCAL_PER_G_CARB = 4;
-const KCAL_PER_G_FAT = 9;
-
-/**
- * How far the stated calories may sit from what the three macros actually
- * add up to before it's worth mentioning. Real targets routinely differ a
- * little (the app's own computed targets are macro-first, with carbs
- * filling the remainder, so they can land a few kcal off), and a note
- * that fires on a 20 kcal rounding gap would be noise.
- */
-const MACRO_KCAL_TOLERANCE = 100;
 
 function round(n: number): number {
   return Math.round(n);
@@ -70,10 +85,13 @@ export function TargetsScreen() {
   const [measured, setMeasured] = useState<StoredTargets | null>(null);
   const [kcalText, setKcalText] = useState('');
   const [proteinText, setProteinText] = useState('');
-  const [carbsText, setCarbsText] = useState('');
   const [fatText, setFatText] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Whether the user's protein figure is also fed into Joule's OWN recommendations (`user_profile.protein_override`). */
+  const [proteinOverrideOn, setProteinOverrideOn] = useState(false);
+  const [proteinOverrideBusy, setProteinOverrideBusy] = useState(false);
+  const [proteinOverrideError, setProteinOverrideError] = useState<string | null>(null);
 
   const loadMeasured = useCallback(async () => {
     const db = await getDatabase();
@@ -87,6 +105,9 @@ export function TargetsScreen() {
   // Seed the fields from whatever is live, exactly once. Guarded by a ref
   // rather than depending on the field state itself, so refreshing the
   // engine (after a save) can never clobber what the user is mid-typing.
+  //
+  // Carbs are not seeded: they are derived from the other three on every
+  // render, so there is no fourth field that could go stale.
   const seeded = useRef(false);
   useEffect(() => {
     if (seeded.current || engine.loading) return;
@@ -94,27 +115,54 @@ export function TargetsScreen() {
     if (live) {
       setKcalText(String(round(live.targetKcal)));
       setProteinText(String(round(live.proteinG)));
-      setCarbsText(String(round(live.carbsG)));
       setFatText(String(round(live.fatG)));
     }
+    // Deliberately seeded from the PROFILE, not from the fields: this is
+    // the column `computeTargets` reads as `protein_override`, and it is
+    // genuinely null for anyone who never turned it on.
+    setProteinOverrideOn(engine.profile?.protein_override != null);
     seeded.current = true;
-  }, [engine.loading, engine.targets]);
+  }, [engine.loading, engine.targets, engine.profile]);
 
   const parsedKcal = parseRequiredNumber(kcalText);
   const parsedProtein = parseRequiredNumber(proteinText);
-  const parsedCarbs = parseRequiredNumber(carbsText);
   const parsedFat = parseRequiredNumber(fatText);
 
   // `parseRequiredNumber` rejects blank/invalid text but accepts a
-  // negative number, which is meaningless for all four of these — a
-  // negative target would render as a nonsense "remaining" figure on
-  // Today and a negative macro bar. Macros may legitimately be 0 (a
-  // zero-fat day is a real thing); calories may not.
+  // negative number, which is meaningless for these — a negative target
+  // would render as a nonsense "remaining" figure on Today and a negative
+  // macro bar. Protein and fat may legitimately be 0; calories may not.
   const kcalOk = parsedKcal.valid && parsedKcal.value > 0;
   const proteinOk = parsedProtein.valid && parsedProtein.value >= 0;
-  const carbsOk = parsedCarbs.valid && parsedCarbs.value >= 0;
   const fatOk = parsedFat.valid && parsedFat.value >= 0;
-  const canSave = kcalOk && proteinOk && carbsOk && fatOk && !busy;
+  const macrosOk = kcalOk && proteinOk && fatOk;
+  const canSave = macrosOk && !busy;
+
+  const kcalValue = kcalOk ? (parsedKcal.value as number) : 0;
+  const proteinValue = proteinOk ? (parsedProtein.value as number) : 0;
+  const fatValue = fatOk ? (parsedFat.value as number) : 0;
+
+  // ─── The derived figure: this screen's whole point ───
+  const carbsG = macrosOk ? deriveCarbsG(kcalValue, proteinValue, fatValue) : null;
+  const overFunded = macrosOk && isOverFunded(kcalValue, proteinValue, fatValue);
+  const shortfallKcal = overFunded ? overFundedKcal(kcalValue, proteinValue, fatValue) : 0;
+  const offeredFatG = overFunded ? fatGToFit(kcalValue, proteinValue) : 0;
+  const offeredKcal = overFunded ? kcalToFit(proteinValue, fatValue) : 0;
+  // A target that over-funds on protein ALONE cannot be repaired by
+  // lowering fat — `fatGToFit` returns 0 and the problem survives it. The
+  // offer is only worth showing when it would actually fix something;
+  // otherwise the honest fix is the calorie one.
+  const fatOfferWorks = overFunded && !isOverFunded(kcalValue, proteinValue, offeredFatG);
+
+  // ─── The formula's own numbers, for the "is this still the formula?" captions ───
+  const smoothedWeightKg = engine.tdee?.smoothedWeightKg ?? null;
+  const goal = engine.profile?.goal ?? null;
+  const formula =
+    smoothedWeightKg !== null && goal !== null ? derivedProteinAndFat(smoothedWeightKg, goal) : null;
+  const formulaProteinG = formula ? round(formula.proteinG) : null;
+  const formulaFatG = formula ? round(formula.fatG) : null;
+  const proteinIsFormula = formulaProteinG !== null && proteinOk && round(proteinValue) === formulaProteinG;
+  const fatIsFormula = formulaFatG !== null && fatOk && round(fatValue) === formulaFatG;
 
   const handleSave = useCallback(async () => {
     if (!canSave) return;
@@ -123,10 +171,13 @@ export function TargetsScreen() {
     try {
       const db = await getDatabase();
       await setTargetOverride(db, {
-        targetKcal: parsedKcal.value as number,
-        proteinG: parsedProtein.value as number,
-        carbsG: parsedCarbs.value as number,
-        fatG: parsedFat.value as number,
+        targetKcal: kcalValue,
+        proteinG: proteinValue,
+        // Carbs are saved as the DERIVED figure, never a typed one — the
+        // stored override must always be internally consistent, since
+        // every other screen reads it as a plain set of four numbers.
+        carbsG: deriveCarbsG(kcalValue, proteinValue, fatValue),
+        fatG: fatValue,
       });
       await engine.refresh();
       navigation.goBack();
@@ -135,7 +186,7 @@ export function TargetsScreen() {
     } finally {
       setBusy(false);
     }
-  }, [canSave, parsedKcal, parsedProtein, parsedCarbs, parsedFat, engine, navigation]);
+  }, [canSave, kcalValue, proteinValue, fatValue, engine, navigation]);
 
   const handleReset = useCallback(async () => {
     setBusy(true);
@@ -147,7 +198,6 @@ export function TargetsScreen() {
       if (restored) {
         setKcalText(String(round(restored.targetKcal)));
         setProteinText(String(round(restored.proteinG)));
-        setCarbsText(String(round(restored.carbsG)));
         setFatText(String(round(restored.fatG)));
       }
       setMeasured(restored);
@@ -159,39 +209,63 @@ export function TargetsScreen() {
     }
   }, [engine]);
 
+  // ─── `protein_override`: a PROFILE write, not a targets write ───
+  //
+  // Applied immediately rather than folded into "Save these targets",
+  // because the two layers are genuinely different things: the override
+  // layer is "what Joule uses today", this column is "what Joule will
+  // RECOMMEND at the next check-in". Folding them together would mean
+  // anyone who only wanted the second one would silently freeze all four
+  // of their numbers as a manual override on the way past.
+  const handleToggleProteinOverride = useCallback(
+    async (next: boolean) => {
+      if (next && !proteinOk) {
+        setProteinOverrideError('Enter a protein target above first — that is the number that would be used.');
+        return;
+      }
+
+      setProteinOverrideBusy(true);
+      setProteinOverrideError(null);
+      try {
+        const db = await getDatabase();
+        // Read-modify-write lives in profileActions, not here — see that
+        // module's header for why a partial write to this row is a trap.
+        await setProteinOverride(db, next ? proteinValue : null);
+        setProteinOverrideOn(next);
+        await engine.refresh();
+      } catch (e) {
+        setProteinOverrideError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setProteinOverrideBusy(false);
+      }
+    },
+    [proteinOk, proteinValue, engine]
+  );
+
   // ─── The honest notes. None of these blocks a save. ───
   const notes: string[] = [];
 
   if (kcalOk) {
     const sex = engine.profile?.sex ?? 'male';
     const floor = absoluteCalorieFloor(sex);
-    if ((parsedKcal.value as number) < floor) {
+    if (kcalValue < floor) {
       notes.push(
         `That's below the ${floor.toLocaleString()} kcal floor Joule applies to its own computed targets. Saved exactly as you set it — just worth knowing.`
       );
     }
     const tdee = engine.tdee?.tdee ?? null;
-    if (tdee !== null && (parsedKcal.value as number) < tdee * (1 - MAX_DEFICIT_FRACTION)) {
+    if (tdee !== null && kcalValue < tdee * (1 - MAX_DEFICIT_FRACTION)) {
       notes.push(
         `That's a deficit of more than ${Math.round(MAX_DEFICIT_FRACTION * 100)}% from your measured TDEE of ${round(tdee).toLocaleString()} kcal — the cap Joule applies to its own targets. Saved as you set it.`
       );
     }
   }
 
-  const macroKcal =
-    proteinOk && carbsOk && fatOk
-      ? (parsedProtein.value as number) * KCAL_PER_G_PROTEIN +
-        (parsedCarbs.value as number) * KCAL_PER_G_CARB +
-        (parsedFat.value as number) * KCAL_PER_G_FAT
-      : null;
-
-  if (macroKcal !== null && kcalOk && Math.abs(macroKcal - (parsedKcal.value as number)) > MACRO_KCAL_TOLERANCE) {
-    notes.push(
-      `Your macros add up to about ${round(macroKcal).toLocaleString()} kcal, which is ${round(
-        Math.abs(macroKcal - (parsedKcal.value as number))
-      ).toLocaleString()} kcal ${macroKcal > (parsedKcal.value as number) ? 'more' : 'less'} than the calorie target above. Both are saved as you typed them.`
-    );
-  }
+  // The old "your macros add up to a different number" note is gone, and
+  // cannot come back: with carbs derived from the calorie anchor, the
+  // three macros sum to the target exactly, by construction. The only
+  // case where that stops being true is the over-funded one below, which
+  // gets its own block precisely because it is the sole exception.
 
   const measuredLine = measured
     ? `Joule's measured target is ${round(measured.targetKcal).toLocaleString()} kcal — ${round(measured.proteinG)}P / ${round(
@@ -224,10 +298,59 @@ export function TargetsScreen() {
 
         <Text style={styles.sectionTitle}>Macros</Text>
         <View style={styles.macroRow}>
-          <Field label="Protein (g)" value={proteinText} onChange={setProteinText} valid={proteinOk} />
-          <Field label="Carbs (g)" value={carbsText} onChange={setCarbsText} valid={carbsOk} />
-          <Field label="Fat (g)" value={fatText} onChange={setFatText} valid={fatOk} />
+          <Field
+            label="Protein (g)"
+            value={proteinText}
+            onChange={setProteinText}
+            valid={proteinOk}
+            caption={proteinCaption({ formulaProteinG, proteinIsFormula, goal, proteinOk })}
+            onUseFormula={
+              formulaProteinG !== null && proteinOk && !proteinIsFormula
+                ? () => setProteinText(String(formulaProteinG))
+                : undefined
+            }
+          />
+          <Field
+            label="Fat (g)"
+            value={fatText}
+            onChange={setFatText}
+            valid={fatOk}
+            caption={fatCaption({ formulaFatG, fatIsFormula, fatOk })}
+            onUseFormula={
+              formulaFatG !== null && fatOk && !fatIsFormula ? () => setFatText(String(formulaFatG)) : undefined
+            }
+          />
+          <DerivedCarbsField carbsG={carbsG} overFunded={overFunded} />
         </View>
+
+        {overFunded && (
+          <View style={styles.overFundedBlock}>
+            <Text style={styles.overFundedTitle}>
+              Protein and fat alone come to {round(kcalValue + shortfallKcal).toLocaleString()} kcal —{' '}
+              {round(shortfallKcal).toLocaleString()} kcal more than your target.
+            </Text>
+            <Text style={styles.overFundedBody}>
+              Carbs are held at 0, so these three macros add up to more than the calories above. Joule won&apos;t move a
+              number you typed — pick a fix, or save it as it is.
+            </Text>
+            {fatOfferWorks && (
+              <Pressable
+                onPress={() => setFatText(String(round(offeredFatG)))}
+                style={styles.fixButton}
+                accessibilityRole="button"
+              >
+                <Text style={styles.fixText}>Lower fat to {round(offeredFatG)} g</Text>
+              </Pressable>
+            )}
+            <Pressable
+              onPress={() => setKcalText(String(round(offeredKcal)))}
+              style={styles.fixButton}
+              accessibilityRole="button"
+            >
+              <Text style={styles.fixText}>Raise calories to {round(offeredKcal).toLocaleString()}</Text>
+            </Pressable>
+          </View>
+        )}
 
         {notes.map((note, i) => (
           <Text key={i} style={styles.note}>
@@ -239,7 +362,7 @@ export function TargetsScreen() {
 
         {!canSave && !busy && (
           <Text style={styles.validationHint}>
-            Every field needs a number — calories above zero, macros zero or more.
+            Calories need a number above zero; protein and fat need zero or more. Carbs are worked out for you.
           </Text>
         )}
 
@@ -270,8 +393,83 @@ export function TargetsScreen() {
             </Text>
           </View>
         )}
+
+        <View style={styles.overrideBlock}>
+          <View style={styles.overrideRow}>
+            <View style={styles.overrideLabelCol}>
+              <Text style={styles.overrideTitle}>Use this protein target in Joule&apos;s own recommendations too</Text>
+              <Text style={styles.overrideHint}>
+                Without this, the protein above only applies to the target you set here — Joule&apos;s own weekly
+                recommendation keeps deriving protein from your body weight and goal.
+              </Text>
+            </View>
+            <Switch
+              value={proteinOverrideOn}
+              onValueChange={(next) => void handleToggleProteinOverride(next)}
+              disabled={proteinOverrideBusy}
+              trackColor={{ false: colors.surfaceAlt, true: colors.accent }}
+              thumbColor={colors.text}
+            />
+          </View>
+          {proteinOverrideError && <Text style={styles.note}>{proteinOverrideError}</Text>}
+        </View>
       </ScrollView>
     </KeyboardAvoidingView>
+  );
+}
+
+function proteinCaption({
+  formulaProteinG,
+  proteinIsFormula,
+  goal,
+  proteinOk,
+}: {
+  formulaProteinG: number | null;
+  proteinIsFormula: boolean;
+  goal: 'cut' | 'maintain' | 'gain' | null;
+  proteinOk: boolean;
+}): string | undefined {
+  if (!proteinOk) return undefined;
+  if (formulaProteinG === null || goal === null) return undefined;
+  if (proteinIsFormula) {
+    return `The formula · ${PROTEIN_G_PER_KG[goal]} g/kg.`;
+  }
+  return `Your own number. The formula says ${formulaProteinG} g.`;
+}
+
+function fatCaption({
+  formulaFatG,
+  fatIsFormula,
+  fatOk,
+}: {
+  formulaFatG: number | null;
+  fatIsFormula: boolean;
+  fatOk: boolean;
+}): string | undefined {
+  if (!fatOk) return undefined;
+  if (formulaFatG === null) return undefined;
+  if (fatIsFormula) {
+    return `The floor · ${FAT_FLOOR_G_PER_KG} g/kg.`;
+  }
+  return `Your own number. The floor is ${formulaFatG} g.`;
+}
+
+/**
+ * The read-only carbohydrate figure. Deliberately NOT styled as a disabled
+ * input: it is not a field the user is being prevented from editing, it is
+ * a result. Hence the flat `surfaceAlt` fill with no border (every real
+ * input has one) and the "Worked out for you" subtext, so the difference
+ * is legible before the user taps it and finds it inert.
+ */
+function DerivedCarbsField({ carbsG, overFunded }: { carbsG: number | null; overFunded: boolean }) {
+  return (
+    <View style={styles.field}>
+      <Text style={styles.label}>Carbs (g)</Text>
+      <View style={styles.derivedBox}>
+        <Text style={styles.derivedValue}>{carbsG === null ? '—' : String(round(carbsG))}</Text>
+      </View>
+      <Text style={styles.derivedCaption}>{overFunded ? 'Held at 0' : 'Worked out for you'}</Text>
+    </View>
   );
 }
 
@@ -280,11 +478,15 @@ function Field({
   value,
   onChange,
   valid,
+  caption,
+  onUseFormula,
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
   valid: boolean;
+  caption?: string;
+  onUseFormula?: () => void;
 }) {
   return (
     <View style={styles.field}>
@@ -297,6 +499,12 @@ function Field({
         placeholder="0"
         placeholderTextColor={colors.textTertiary}
       />
+      {caption !== undefined && <Text style={styles.fieldCaption}>{caption}</Text>}
+      {onUseFormula && (
+        <Pressable onPress={onUseFormula} accessibilityRole="button" hitSlop={8}>
+          <Text style={styles.fieldLink}>Use the formula</Text>
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -337,6 +545,9 @@ const styles = StyleSheet.create({
   macroRow: {
     flexDirection: 'row',
     gap: spacing.sm,
+    // The captions under each field are different lengths, so the three
+    // columns are top-aligned rather than stretched to a shared height.
+    alignItems: 'flex-start',
   },
   field: {
     flex: 1,
@@ -361,6 +572,60 @@ const styles = StyleSheet.create({
     // not a mistake to be scolded for (PRD §10: no red, no guilt). The
     // border simply goes brighter than the resting state.
     borderColor: colors.textSecondary,
+  },
+  fieldCaption: {
+    ...type.caption,
+    color: colors.textTertiary,
+    marginTop: spacing.xs,
+  },
+  fieldLink: {
+    ...type.caption,
+    color: colors.accent,
+    marginTop: spacing.xs,
+  },
+  derivedBox: {
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    // Matches the inputs' height so the row reads as one line of controls,
+    // without a border that would imply it is editable.
+    borderWidth: 1,
+    borderColor: 'transparent',
+  },
+  derivedValue: {
+    ...type.body,
+    color: colors.text,
+  },
+  derivedCaption: {
+    ...type.caption,
+    color: colors.textTertiary,
+    marginTop: spacing.xs,
+  },
+  overFundedBlock: {
+    marginTop: spacing.lg,
+    backgroundColor: colors.surface,
+    borderRadius: radii.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    padding: spacing.md,
+  },
+  overFundedTitle: {
+    ...type.bodyStrong,
+    color: colors.text,
+    marginBottom: spacing.xs,
+  },
+  overFundedBody: {
+    ...type.caption,
+    color: colors.textSecondary,
+    marginBottom: spacing.sm,
+  },
+  fixButton: {
+    paddingVertical: spacing.sm,
+  },
+  fixText: {
+    ...type.body,
+    color: colors.accent,
   },
   note: {
     ...type.caption,
@@ -404,6 +669,29 @@ const styles = StyleSheet.create({
     color: colors.accent,
   },
   resetHint: {
+    ...type.caption,
+    color: colors.textTertiary,
+    marginTop: spacing.xs,
+  },
+  overrideBlock: {
+    marginTop: spacing.xl,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    paddingTop: spacing.lg,
+  },
+  overrideRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.md,
+  },
+  overrideLabelCol: {
+    flex: 1,
+  },
+  overrideTitle: {
+    ...type.body,
+    color: colors.text,
+  },
+  overrideHint: {
     ...type.caption,
     color: colors.textTertiary,
     marginTop: spacing.xs,

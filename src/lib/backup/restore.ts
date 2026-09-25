@@ -129,6 +129,11 @@ async function deleteAll(db: Database, table: string): Promise<void> {
   await db.runAsync(`DELETE FROM ${table}`);
 }
 
+/** A JSON snapshot's number, or null if it is missing/not a finite number. Strict on purpose — a backup is machine-written, so anything else is a foreign or hand-edited file and should not be guessed at. */
+function finiteOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
 // Each app_* table below is normally created lazily by its owning
 // module's own ensureTable() (targetsStore.ts / onboardingActions.ts /
 // checkInHistory.ts) the first time that module touches its DB
@@ -199,6 +204,8 @@ CREATE TABLE IF NOT EXISTS app_target_override (
  */
 export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot): Promise<RestoreResult> {
   const rowCounts: Record<string, number> = {};
+  /** food_entry rows dropped by the numeric guard below rather than imported with an invented zero-calorie figure. */
+  let foodEntrySkipped = 0;
 
   // Guarantee the three app_* tables exist (idempotent — see
   // ENSURE_APP_TABLES_SQL's comment above for why this duplicates rather
@@ -314,6 +321,44 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
       // rows simply don't have this key at all.
       const tareG = row.tare_g ?? null;
 
+      // Numeric normalization (audit finding). `FoodEntryRow`
+      // (src/db/types.ts) declares kcal/grams and the four macro columns as
+      // non-null `number`, and every write this app makes honours that —
+      // but a snapshot is a FILE, and this loop is the one place a file
+      // meets this schema. Without the checks below, a row missing `kcal`
+      // binds as NULL: SQLite accepts NULL in all of these columns, so the
+      // restore appears to succeed while leaving a row that makes the
+      // declared type a lie — and because JS turns `null` into 0 the moment
+      // it does arithmetic, that row then reads downstream as a
+      // zero-calorie entry nothing can distinguish from a real one.
+      //
+      // A row with no usable kcal is therefore SKIPPED rather than
+      // repaired, exactly the rule `importDayIntakeCsv` (src/db/export.ts)
+      // applies to the identical hazard on the CSV path: zero is a real
+      // energy figure this app must be able to store (diet drinks, black
+      // coffee), so inventing one to paper over a missing figure poisons
+      // the engine's daily intake axis undetectably. The count is reported
+      // back via `rowCounts.food_entry_skipped` so a restore can say it
+      // dropped something rather than quietly returning a smaller number.
+      //
+      // Macros and grams default to 0 instead — the same asymmetry, for the
+      // same reason, as that CSV importer: a macro reading of 0 is
+      // unremarkable and does not create the phantom-calorie-day problem,
+      // so it is not worth refusing an otherwise-good entry over.
+      //
+      // `logged_at` is deliberately left alone: it is not an engine input,
+      // and a NULL there sorts deterministically rather than corrupting
+      // anything.
+      const kcal = finiteOrNull(row.kcal);
+      if (kcal === null) {
+        foodEntrySkipped += 1;
+        continue;
+      }
+      const grams = finiteOrNull(row.grams) ?? 0;
+      const proteinG = finiteOrNull(row.protein_g) ?? 0;
+      const carbsG = finiteOrNull(row.carbs_g) ?? 0;
+      const fatG = finiteOrNull(row.fat_g) ?? 0;
+
       await db.runAsync(
         `INSERT INTO food_entry
            (id, date, logged_at, name, grams, kcal, protein_g, carbs_g, fat_g, source, confidence, pot_id, raw_input, meal_type, meal_group_id, meal_name, tare_g)
@@ -323,11 +368,11 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
           row.date,
           row.logged_at,
           row.name,
-          row.grams,
-          row.kcal,
-          row.protein_g,
-          row.carbs_g,
-          row.fat_g,
+          grams,
+          kcal,
+          proteinG,
+          carbsG,
+          fatG,
           row.source,
           row.confidence,
           row.pot_id,
@@ -339,7 +384,8 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
         ]
       );
     }
-    rowCounts.food_entry = snapshot.food_entry.length;
+    rowCounts.food_entry = snapshot.food_entry.length - foodEntrySkipped;
+    if (foodEntrySkipped > 0) rowCounts.food_entry_skipped = foodEntrySkipped;
 
     for (const row of snapshot.saved_food) {
       // Schema v3 addition: saved_food.confidence. An OLD (pre-v3) backup
@@ -634,14 +680,33 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
     rowCounts.template_item = (snapshot.template_item ?? []).length;
 
     // ─── day_intake: recompute from food_entry rather than trust the
-    // snapshot's rollup verbatim (see file header). Union of dates from
-    // both food_entry and the snapshot's own day_intake rows, so a date
-    // with zero itemized entries (e.g. CSV-imported day_intake with no
-    // food_entry rows behind it) still gets restored via the fallback
-    // path recomputeDay already has (SUM over zero rows -> 0, then
-    // is_complete is taken from the pre-existing day_intake row — but
-    // since we just wiped day_intake, we insert the snapshot's row
-    // directly first so recomputeDay can preserve its is_complete flag).
+    // snapshot's rollup verbatim (see file header), EXCEPT where there is
+    // nothing to recompute from.
+    //
+    // ⚠️ THE SAFETY NET USED TO BE INERT, and this is the fix. The prior
+    // comment claimed a date with zero itemized entries "still gets
+    // restored via the fallback path recomputeDay already has (SUM over
+    // zero rows -> 0...)". recomputeDay has no such fallback: it computes
+    // `sums?.kcal ?? 0` and writes those four columns unconditionally on
+    // conflict (src/db/repositories/intakeRepo.ts). Over zero food_entry
+    // rows that is a literal 0, so calling it for an entry-less date
+    // immediately overwrote the rollup the INSERT above had just restored
+    // — leaving the day at 0 kcal / 0 macros with only `is_complete`
+    // surviving. Silent: the restore still counted the date in
+    // rowCounts.day_intake, so the totals looked right.
+    //
+    // The shape that hits this is not hypothetical — a `day_intake` row
+    // with real intake and no backing `food_entry` rows is exactly what
+    // this app's own CSV import used to write, so every backup taken
+    // before that fix carries days that would come back zeroed. The
+    // engine was never corrupted by it (engineInput drops all-four-zero
+    // rows rather than believing them) but the logged intake was gone
+    // with no way back short of re-importing the CSV.
+    //
+    // So: the snapshot's rows are inserted first and stand as the answer
+    // for any date the snapshot has no entries for; recomputeDay then
+    // runs only where it has entries to sum, which is also the only place
+    // it can disagree with the snapshot.
     for (const row of snapshot.day_intake) {
       await db.runAsync(
         `INSERT INTO day_intake (date, kcal, protein_g, carbs_g, fat_g, is_complete)
@@ -650,14 +715,17 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
         [row.date, row.kcal, row.protein_g, row.carbs_g, row.fat_g, row.is_complete]
       );
     }
-    const affectedDates = new Set<string>([
-      ...snapshot.day_intake.map((r) => r.date),
-      ...snapshot.food_entry.map((r) => r.date),
-    ]);
-    for (const date of affectedDates) {
+
+    const entryDates = new Set<string>(snapshot.food_entry.map((r) => r.date));
+    const snapshotDates = new Set<string>(snapshot.day_intake.map((r) => r.date));
+
+    for (const date of entryDates) {
       await intakeRepo.recomputeDay(db, date);
     }
-    rowCounts.day_intake = affectedDates.size;
+
+    // Reported as the union, which is what the restore actually produced:
+    // dates rebuilt from entries, plus dates carried through verbatim.
+    rowCounts.day_intake = new Set([...snapshotDates, ...entryDates]).size;
 
     // ─── App-level tables (src/lib/*, not src/db/schema.ts) ───
     await deleteAll(db, 'app_target_snapshot');

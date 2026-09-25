@@ -39,7 +39,7 @@ import { MEAL_TYPES, MEAL_TYPE_LABEL } from './mealType';
 /** A section's key: a real MealType, or null for the "Unsorted" bucket. */
 export type MealSectionKey = MealType | null;
 
-export const UNSORTED_LABEL = 'Unsorted';
+const UNSORTED_LABEL = 'Unsorted';
 
 export type MealSection = {
   mealType: MealSectionKey;

@@ -6,7 +6,8 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { StyleSheet, Text, View } from 'react-native';
-import { colors, radii, spacing, type } from '../../lib/theme';
+import { colors, spacing, type } from '../../lib/theme';
+import { chartCard } from '../charts/chartCard';
 import type { ExerciseProgression } from '../../lib/training/progression';
 import { ExerciseProgressCard } from './ExerciseProgressCard';
 
@@ -57,18 +58,22 @@ export function ExerciseProgressionPanel({ items }: Props) {
 }
 
 const styles = StyleSheet.create({
+  // One card chrome for every panel in the app — `chartCard` exists for
+  // exactly this and its own header records that eight Trends panels were
+  // collapsed onto it. These three were missed: hand-rolled copies at
+  // `radii.lg`/16px instead of `radii.md`/32px, so Train's analytics panels
+  // rendered as a slightly different kind of object from Trends'. They now
+  // spread the same primitive, which is what stops the drift recurring.
   container: {
-    backgroundColor: colors.surface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    borderRadius: radii.lg,
-    padding: spacing.md,
-    marginHorizontal: spacing.lg,
-    marginBottom: spacing.md,
+    ...chartCard.container,
   },
+  // `chartCard.title` carries no bottom margin (the Trends panels use
+  // `headerRow` for that). These two have no header row and stack the
+  // title straight onto the list/empty text, so they restore the 8px
+  // the hand-rolled style had — without it the heading sits flush
+  // against the paragraph in the empty state.
   title: {
-    ...type.bodyStrong,
-    color: colors.text,
+    ...chartCard.title,
     marginBottom: spacing.sm,
   },
   empty: {

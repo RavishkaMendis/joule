@@ -1,9 +1,9 @@
 // ═══════════════════════════════════════════════════════════════════════
 // RepeatYesterdayRow — R2 (competitive gap): "repeat yesterday's [meal]"
 // in one tap. Renders one pill per meal type that had entries yesterday
-// but has none logged yet today — same horizontal-pill shape as
-// QuickAddChips/TemplateChips, so it reads as one family of quick actions
-// rather than a fourth, differently-styled affordance.
+// but has none logged yet today — the same horizontal-pill shape as
+// TemplateChips, so the two read as one family of quick actions rather
+// than two differently-styled affordances.
 //
 // Deliberately never says "you haven't logged lunch yet" — PRD §10 bans
 // guilt/nagging copy. The row simply doesn't exist once every meal type

@@ -17,6 +17,15 @@
 // rather than forking it.
 // ═══════════════════════════════════════════════════════════════════════
 
+/**
+ * A per-100g macro basis — the rate macros scale from when a quantity
+ * changes. Named (rather than inlined into `PendingEntry.per100g`) so the
+ * codebase's other scaling paths — FoodEntryScreen's form
+ * (src/lib/foodFormRecalc.ts), pot ingredients, saved foods — can all
+ * declare the same type instead of each restating the four fields.
+ */
+export type Per100g = { kcal: number; protein_g: number; carbs_g: number; fat_g: number };
+
 /** Mirrors food_entry.source in PRD §3's schema. */
 export type EntrySource =
   | 'barcode'
@@ -48,12 +57,7 @@ export type PendingEntry = {
    * the sheet can re-derive macros live as the user edits grams instead
    * of scaling stale absolute numbers.
    */
-  per100g?: {
-    kcal: number;
-    protein_g: number;
-    carbs_g: number;
-    fat_g: number;
-  };
+  per100g?: Per100g;
   /**
    * Model's stated assumptions, surfaced verbatim in the sheet. PRD §8:
    * "Assumed 1 tbsp oil ≈ 14g" builds trust and catches errors."
@@ -150,9 +154,76 @@ export function kjToKcal(kj: number): number {
 /**
  * PRD §6 sanity rail: reject implausible per-100g energy before saving.
  * Catches unit-detection failures (kJ read as kcal) and OCR garbage.
+ *
+ * ⚠️ The lower bound is `>= 0`, deliberately, and CLAUDE.md's "falls
+ * between 0 and 900" is ambiguous on exactly this point. A zero-calorie
+ * product is real — water, black coffee, diet drinks, most spices — and a
+ * panel that declares 0 must resolve to a real 0. Zero as *missing data*
+ * is a different thing entirely, and the place that used to confuse the
+ * two was `openFoodFacts.ts`'s `kcal ?? 0`, which turned an unresolvable
+ * energy figure into a declared zero; that path now returns a typed
+ * `energy_unknown` miss instead. Keep the distinction where it belongs —
+ * at the point where unknown is converted, never by making 0 illegal
+ * here, which would break every diet drink.
  */
 export function isPlausibleKcalPer100g(kcal: number): boolean {
   return Number.isFinite(kcal) && kcal >= 0 && kcal <= 900;
+}
+
+/**
+ * An entry's energy density, once converted to a per-100g basis.
+ *
+ * Note there is no "too low" counterpart to this. With the rail's lower
+ * bound at 0 and both inputs non-negative (every caller rejects a negative
+ * kcal before asking), a low density is just a low-calorie food —
+ * cucumber is 15 kcal/100g and needs no complaint. Only the high side is
+ * reachable, so only the high side exists here; adding a direction field
+ * with one live value would be pretending to a generality that isn't
+ * there.
+ */
+export type EnergyDensityProblem = {
+  /** What the entry claims per 100 g, once converted. */
+  kcalPer100g: number;
+};
+
+/**
+ * The same rail as `isPlausibleKcalPer100g`, applied to an ABSOLUTE
+ * calorie figure for a known weight — which is the shape three entry
+ * surfaces actually have (manual entry, a pot ingredient, a saved food).
+ * Those three used to validate only "is this a non-negative number", so a
+ * panel read in kJ and typed into the kcal field saved clean: 1,500 kcal
+ * for 100 g of basmati is ~4x the truth and nothing compared it to the
+ * grams sitting right beside it.
+ *
+ * Returns null when the pair is fine. `grams <= 0` also returns null —
+ * that is a separate error the caller already owns (`canSave` requires
+ * grams > 0), and reporting a density for zero grams would be inventing
+ * an answer rather than withholding one.
+ */
+export function checkEnergyDensity(kcal: number, grams: number): EnergyDensityProblem | null {
+  if (!Number.isFinite(kcal) || !Number.isFinite(grams) || grams <= 0) return null;
+
+  const kcalPer100g = (kcal / grams) * 100;
+  if (isPlausibleKcalPer100g(kcalPer100g)) return null;
+
+  return { kcalPer100g };
+}
+
+/**
+ * One sentence for a `checkEnergyDensity` problem, worded for all three
+ * surfaces that can produce one. Kept here rather than at each call site
+ * because three copies of the same explanation is how one of them ends up
+ * silently showing the wrong reason (the pattern `describeCascadeMiss`
+ * was extracted for).
+ *
+ * `grams` is passed through so the message can name the actual figures —
+ * "1,500 kcal for 100 g" is checkable by the user against the panel in
+ * front of them; "implausible energy density" is not.
+ */
+export function formatEnergyDensityProblem(problem: EnergyDensityProblem, grams: number, kcal: number): string {
+  return `${Math.round(kcal)} kcal for ${Math.round(grams)} g is ${Math.round(
+    problem.kcalPer100g
+  )} kcal per 100 g. Nothing edible exceeds 900 — that is pure oil — so this is almost always a kilojoule panel read as kilocalories. Divide by 4.184, or check the grams.`;
 }
 
 /** Scale a per-100g basis to an absolute gram amount. */

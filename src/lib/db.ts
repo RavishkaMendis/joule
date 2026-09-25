@@ -57,9 +57,3 @@ export function getDatabase(): Promise<Database> {
   }
   return openPromise;
 }
-
-/** Test/dev escape hatch: forget the cached connection so the next getDatabase() call reopens. */
-export function resetDatabaseForTesting(): void {
-  cachedDb = null;
-  openPromise = null;
-}

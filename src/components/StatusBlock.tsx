@@ -1,10 +1,22 @@
 // ═══════════════════════════════════════════════════════════════════════
-// StatusBlock — Today's headline numbers (PRD §9.1), rendered from the
-// PRD's layout:
+// StatusBlock — Today's headline numbers (PRD §9.1), rendered in the
+// shape the design/ Main artboard specifies:
 //
-//   1,847 / 2,240              remaining 393
-//   P 142/165   C 180/220   F 58/62
-//   TDEE 2,510 ±90    ·    trend −0.42 kg/wk
+//   1,847 / 2,240
+//   393 left
+//   Protein                    142 / 165 g
+//   [━━━━━━━━━━━━━━━━━━━━━ ]        (4px, protein only)
+//   Carbs 180 / 220     Fat 58 / 62 (13px, 3px bars)
+//   ───────────────────────────────
+//   Weight              82.4 kg  >
+//   Expenditure     2,510 ± 90 · −0.42 kg/wk
+//
+// The three figures that used to share the hero row are now deliberately
+// split: the consumed/target pair stays on one baseline as a single
+// fraction, and "393 left" drops to its own line as the answer to it.
+// "left"/"over" rather than the artboard's "left today" because this
+// block follows the screen's date navigator — while Today is browsing a
+// past day, "today" would be a plain factual error.
 //
 // Plain large numbers, no decorative rings (PRD §9.1 explicitly rejects
 // rings on this block). Protein listed first AND visually weighted (PRD
@@ -31,7 +43,7 @@
 // the permanent second door: always rendered regardless of whether a
 // reading exists, so a past reading can always be corrected too (PRD
 // §10 "everything editable forever"). It shares the bottom bordered
-// section with the TDEE/trend line rather than opening a new one, since
+// section with the expenditure/trend line rather than opening a new one, since
 // both read off the same weight_log history and existing spacing tokens
 // (spacing.lg/md/sm, the hairline border) are reused as-is rather than
 // introducing new values.
@@ -88,6 +100,11 @@ export function StatusBlock({ totals, targets, targetsAreManual = false, tdee, w
 
   return (
     <View style={styles.container}>
+      {/* HERO. One number, one relationship (Main artboard: "No ring, no
+          decoration"). The target sits on the same baseline at h2 so the
+          pair reads as a single fraction, and the remaining figure drops to
+          its own line below rather than competing for the same row — it is
+          the answer to the hero, not a second headline. */}
       <View style={styles.headlineRow}>
         <Text style={styles.headlineNumber}>
           {round(totals.kcal).toLocaleString()}
@@ -95,12 +112,15 @@ export function StatusBlock({ totals, targets, targetsAreManual = false, tdee, w
             <Text style={styles.headlineTarget}> / {round(targetKcal).toLocaleString()}</Text>
           )}
         </Text>
-        {remaining !== null && (
-          <Text style={styles.remaining}>
-            remaining {remaining >= 0 ? round(remaining).toLocaleString() : `${round(Math.abs(remaining)).toLocaleString()} over`}
-          </Text>
-        )}
       </View>
+
+      {remaining !== null && (
+        <Text style={styles.remaining}>
+          {remaining >= 0
+            ? `${round(remaining).toLocaleString()} left`
+            : `${round(Math.abs(remaining)).toLocaleString()} over`}
+        </Text>
+      )}
 
       {!targets && (
         <Text style={styles.noTargetsHint}>
@@ -143,12 +163,21 @@ export function StatusBlock({ totals, targets, targetsAreManual = false, tdee, w
 
         {tdee && (
           <View style={styles.tdeeRow}>
-            <Text style={styles.tdeeText}>
-              TDEE {round(tdee.tdee).toLocaleString()} ±{round((tdee.confidenceHigh - tdee.confidenceLow) / 2)}
-              <Text style={styles.tdeeSeparator}>    ·    </Text>
-              trend {tdee.trendKgPerWeek >= 0 ? '+' : '−'}
-              {Math.abs(tdee.trendKgPerWeek).toFixed(2)} kg/wk
-            </Text>
+            {/* Label left / figures right, per the Main artboard's
+                "Expenditure  2,510 ± 90 · −0.42 kg/wk" row. The figures stay
+                a single right-aligned run: they are one reading of one
+                quantity (the estimate, its band, and the direction it
+                implies), and splitting them across columns would invite the
+                band to be read as a separate number. */}
+            <View style={styles.tdeeLine}>
+              <Text style={styles.tdeeLabel}>Expenditure</Text>
+              <Text style={styles.tdeeText}>
+                {round(tdee.tdee).toLocaleString()} ±{round((tdee.confidenceHigh - tdee.confidenceLow) / 2)}
+                <Text style={styles.tdeeSeparator}>{'  ·  '}</Text>
+                {tdee.trendKgPerWeek >= 0 ? '+' : '−'}
+                {Math.abs(tdee.trendKgPerWeek).toFixed(2)} kg/wk
+              </Text>
+            </View>
             {tdeeQualityLabel(tdee.dataQuality) && (
               <Text style={styles.tdeeQuality}>{tdeeQualityLabel(tdee.dataQuality)}</Text>
             )}
@@ -205,30 +234,37 @@ function MacroStat({ label, value, target }: { label: string; value: number; tar
 }
 
 const styles = StyleSheet.create({
+  // `paddingTop` is deliberately 0: TodayScreen's sectionSpacer already
+  // supplies the 32px that separates this block from the date header
+  // above it (Main artboard: hero sits 32px under the date bar). Carrying
+  // its own top padding here as well double-counted it, which is exactly
+  // the "16px everywhere" flattening the redesign brief calls out.
   container: {
     paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.lg,
+    paddingBottom: spacing.lg,
   },
   headlineRow: {
     flexDirection: 'row',
     alignItems: 'baseline',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
   },
   headlineNumber: {
     ...type.hero,
     ...numeric,
     color: colors.text,
   },
+  // h2, not h1: the artboard pairs the consumed figure with its target at
+  // 20px so the two read as one fraction. At 28px the target became a
+  // second headline competing with the number it qualifies.
   headlineTarget: {
-    ...type.h1,
+    ...type.h2,
     ...numeric,
-    color: colors.textSecondary,
+    color: colors.textTertiary,
   },
   remaining: {
     ...type.body,
     ...numeric,
     color: colors.textSecondary,
+    marginTop: spacing.sm,
   },
   noTargetsHint: {
     ...type.caption,
@@ -241,29 +277,33 @@ const styles = StyleSheet.create({
     marginTop: spacing.xs,
   },
   macroBlock: {
-    marginTop: spacing.lg,
+    marginTop: spacing.xl,
   },
   proteinStat: {
-    marginBottom: spacing.sm,
+    marginBottom: spacing.md,
   },
   proteinTextRow: {
     flexDirection: 'row',
     alignItems: 'baseline',
     justifyContent: 'space-between',
   },
+  // Weighted by size and brightness, never by hue (PRD §10). Protein's
+  // label is full-brightness bodyStrong where carbs/fat get 13px
+  // textSecondary — that gap is the whole "protein first" signal, and it
+  // is why the label could not simply be left at caption weight.
   proteinLabel: {
-    ...type.caption,
-    color: colors.textSecondary,
+    ...type.bodyStrong,
+    color: colors.text,
   },
   proteinValue: {
-    ...type.h2,
+    ...type.body,
     ...numeric,
     color: colors.text,
   },
   proteinTarget: {
     ...type.body,
     ...numeric,
-    color: colors.textSecondary,
+    color: colors.textTertiary,
   },
   secondaryMacroRow: {
     flexDirection: 'row',
@@ -275,7 +315,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   macroText: {
-    ...type.body,
+    ...type.caption,
     ...numeric,
     color: colors.textSecondary,
   },
@@ -349,6 +389,16 @@ const styles = StyleSheet.create({
   },
   tdeeRow: {
     marginTop: spacing.sm,
+  },
+  tdeeLine: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    gap: spacing.md,
+  },
+  tdeeLabel: {
+    ...type.caption,
+    color: colors.textTertiary,
   },
   tdeeText: {
     ...type.caption,

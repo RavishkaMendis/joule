@@ -38,7 +38,7 @@ import * as foodRepo from '../db/repositories/foodRepo';
 import * as externalEstimateRepo from '../db/repositories/externalEstimateRepo';
 import { computeTDEE } from '../engine/tdee';
 import { runKalmanFilter } from '../engine/kalman';
-import type { DataQuality, DayIntake, TDEEResult, UserProfile, WeightLog } from '../engine/types';
+import type { DataQuality, TDEEResult, UserProfile } from '../engine/types';
 import { addDaysISO, buildDailyAxis, dayOffset } from '../engine/date';
 import { getEffectiveTargets, type StoredTargets } from './targetsStore';
 import { buildAdherenceSeries, type AdherenceDay } from './adherenceSeries';
@@ -56,7 +56,7 @@ import { buildDayOfWeekPattern, type DayOfWeekPoint } from './analytics/dayOfWee
 import { summarizeProteinConsistency, type ProteinConsistencySummary } from './analytics/proteinConsistency';
 import { summarizeSourceBreakdown, type SourceBreakdownSummary } from './analytics/sourceBreakdown';
 import { computeStrapBias, type StrapBiasResult } from './analytics/strapBias';
-import { filterIntakeForEngine } from './engineInput';
+import { filterIntakeForEngine, toDayIntake, toUserProfile, toWeightLog } from './engineInput';
 
 const TRENDS_WINDOW_DAYS = 60;
 
@@ -71,49 +71,8 @@ const DEFAULT_PROFILE: UserProfile = {
   units: 'metric',
 };
 
-function toDayIntake(row: {
-  date: string;
-  kcal: number | null;
-  protein_g: number | null;
-  carbs_g: number | null;
-  fat_g: number | null;
-  is_complete: number;
-}): DayIntake {
-  return {
-    date: row.date,
-    kcal: row.kcal ?? 0,
-    protein_g: row.protein_g ?? 0,
-    carbs_g: row.carbs_g ?? 0,
-    fat_g: row.fat_g ?? 0,
-    is_complete: row.is_complete !== 0,
-  };
-}
 
-function toWeightLog(row: { date: string; weight_kg: number; confounder: WeightLog['confounder'] }): WeightLog {
-  return { date: row.date, weight_kg: row.weight_kg, confounder: row.confounder };
-}
 
-function toUserProfile(row: {
-  height_cm: number;
-  birth_year: number;
-  sex: string;
-  goal: string;
-  rate_kg_per_week: number;
-  activity_seed: string;
-  protein_override: number | null;
-  units: string;
-}): UserProfile {
-  return {
-    height_cm: row.height_cm,
-    birth_year: row.birth_year,
-    sex: row.sex as UserProfile['sex'],
-    goal: row.goal as UserProfile['goal'],
-    rate_kg_per_week: row.rate_kg_per_week,
-    activity_seed: row.activity_seed as UserProfile['activity_seed'],
-    protein_override: row.protein_override,
-    units: row.units as UserProfile['units'],
-  };
-}
 
 export type WeightChartPoint = {
   date: string;

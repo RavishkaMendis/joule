@@ -18,7 +18,7 @@
 // not UTC.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { toLocalISO, todayLocalISO } from './localDate';
+import { isValidLocalISO, toLocalISO, todayLocalISO } from './localDate';
 
 /** Add `days` (may be negative) to an ISO local date, in local calendar time. */
 export function addLocalDaysISO(dateISO: string, days: number): string {
@@ -70,10 +70,28 @@ export function isNextDayDisabled(dateISO: string): boolean {
  *
  * Also runs the result through `clampToToday` — the one choke point every
  * date-nav interaction must pass through (see this module's header) —
- * so a malformed/future param can never bypass the "no logging into the
- * future" guardrail just because it arrived via a route param instead of
+ * so a future param can never bypass the "no logging into the future"
+ * guardrail just because it arrived via a route param instead of
  * DateHeader's own controls.
+ *
+ * ⚠️ The paragraph above used to promise this for a "malformed/future"
+ * param, and only the future half was ever true. `clampToToday` is a
+ * *string comparison* (`dateISO > today`), which is a correct ordering
+ * test between two well-formed ISO dates and says nothing at all about
+ * anything else: `''` and `'!x'` sort below every `'2'-prefixed` date and
+ * so passed through untouched, reaching `food_entry.date` /
+ * `weight_log.date` as-is. `'garbage'` happened to clamp — but only
+ * because `'g'` sorts above `'2'`, which is luck, not a check. So the
+ * shape is now validated rather than assumed, and anything that isn't a
+ * real calendar day is treated exactly like an absent param.
+ *
+ * Falling back to today (rather than throwing) is the same safe default
+ * the absent-param case already uses, and today is always a legal capture
+ * date. TodayScreen only ever threads a date it produced itself, so this
+ * branch fires solely for a genuinely broken caller — which is precisely
+ * the case that must not be allowed to guess.
  */
 export function resolveCaptureDate(paramDate: string | undefined): string {
-  return clampToToday(paramDate ?? todayLocalISO());
+  if (paramDate === undefined || !isValidLocalISO(paramDate)) return todayLocalISO();
+  return clampToToday(paramDate);
 }

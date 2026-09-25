@@ -93,9 +93,15 @@ describe('resolveKcalPer100g', () => {
       expect(kcal === null || Math.abs(kcal - 26.8 / 4.184) > 1).toBe(true);
     });
 
-    it('the full 1000g/67C entry must not read 64 kcal', () => {
+    it('the full 1000g/67C entry is REFUSED, not logged as a fabricated zero', () => {
       // Reproduces the exact reported bug end-to-end through
-      // mapOffResponse + scaling to the logged 1000g quantity.
+      // mapOffResponse. Two wrong answers were possible here and both are
+      // now excluded: the original ~64 kcal (a bad unit guess), and the
+      // `kcal ?? 0` that replaced it — a real 0 kcal entry carrying 67 g
+      // of carbohydrate, i.e. 268 kcal's worth of food declared to contain
+      // no energy. `engineInput`'s empty-rollup rule only drops a day
+      // whose four columns are all zero, so that entry survived into
+      // computeTDEE as a genuine measured observation.
       const result = mapOffResponse('9300000000001', {
         status: 1,
         product: {
@@ -108,15 +114,27 @@ describe('resolveKcalPer100g', () => {
           },
         },
       });
+      // Not "not_found" — OFF has the product. The energy is what's
+      // missing, and the UI says so and offers label OCR.
+      expect(result).toEqual({ ok: false, reason: 'energy_unknown' });
+    });
+
+    it('a genuinely zero-calorie product still resolves — unknown is refused, zero is not', () => {
+      // The guard above must not become "reject 0". Diet drinks, water and
+      // black coffee are real foods with a real declared energy of 0, and
+      // OFF declares them by writing an explicit 0 — which is exactly the
+      // distinction `resolveKcalPer100g`'s null is there to preserve.
+      const result = mapOffResponse('5449000131805', {
+        status: 1,
+        product: {
+          product_name: 'Diet Cola',
+          nutriments: { 'energy-kcal_100g': 0, proteins_100g: 0, carbohydrates_100g: 0, fat_100g: 0 },
+        },
+      });
       expect(result.ok).toBe(true);
       if (!result.ok) return;
-      // Energy unknown -> per100g.kcal is 0 for display, never the wrong
-      // "64" a bad unit guess would produce, and confidence reflects that
-      // the energy figure is NOT known.
       expect(result.entry.per100g?.kcal).toBe(0);
-      expect(result.entry.confidence).toBe('low');
-      const scaled = result.entry.kcal * 10; // 100g -> 1000g, same math ConfirmSheet's grams edit uses
-      expect(scaled).not.toBeCloseTo(64, 0);
+      expect(result.entry.kcal).toBe(0);
     });
 
     it('honours an explicit energy_unit of kcal on the generic field (not everything defaults away)', () => {
@@ -200,7 +218,13 @@ describe('mapOffResponse', () => {
     expect(result.entry.carbs_g).toBe(0);
   });
 
-  it('downgrades confidence to low when energy itself is missing', () => {
+  it('reports energy_unknown when the panel has macros but no energy figure', () => {
+    // This test previously asserted `result.entry.kcal === 0` with
+    // confidence 'low', i.e. it pinned the fabrication rather than
+    // catching it — a low-confidence number that is nevertheless a real
+    // row in day_intake, feeding the TDEE engine. Macros without energy
+    // are not a loggable food, so the lookup misses and the flow routes
+    // to label OCR (PRD §7.2).
     const result = mapOffResponse('123', {
       status: 1,
       product: {
@@ -208,10 +232,7 @@ describe('mapOffResponse', () => {
         nutriments: { proteins_100g: 5, carbohydrates_100g: 10, fat_100g: 2 },
       },
     });
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.entry.confidence).toBe('low');
-    expect(result.entry.kcal).toBe(0);
+    expect(result).toEqual({ ok: false, reason: 'energy_unknown' });
   });
 
   it('returns a typed not_found miss when OFF has no product for the barcode', () => {
@@ -491,12 +512,18 @@ describe('mapOffSearchResponse', () => {
     expect(results[0].name).toBe('Real Product');
   });
 
-  it('downgrades confidence exactly like barcode lookup when energy is missing', () => {
+  it('drops results with no usable energy, for the same reason it drops nameless ones', () => {
+    // A search result is a row the user taps to log. An entry with unknown
+    // energy cannot be logged (see productToPendingEntry), so offering it
+    // would be offering a row that fails on tap.
     const results = mapOffSearchResponse({
-      products: [{ code: '1', product_name: 'Mystery', nutriments: {} }],
+      products: [
+        { code: '1', product_name: 'Mystery', nutriments: {} },
+        { code: '2', product_name: 'Mystery With Energy', nutriments: { 'energy-kcal_100g': 300 } },
+      ],
     });
-    expect(results[0].confidence).toBe('low');
-    expect(results[0].kcal).toBe(0);
+    expect(results).toHaveLength(1);
+    expect(results[0].name).toBe('Mystery With Energy');
   });
 
   it('returns an empty array when OFF returns no products field', () => {

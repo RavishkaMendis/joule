@@ -9,6 +9,7 @@
 
 import type { Database } from '../database';
 import type { FoodEntryRow, SavedFoodRow } from '../types';
+import { isPlausibleKcalPer100g } from '../../lib/pendingEntry';
 import * as intakeRepo from './intakeRepo';
 
 export type NewFoodEntry = {
@@ -196,7 +197,42 @@ export type NewSavedFood = {
   confidence?: SavedFoodRow['confidence'];
 };
 
+/**
+ * PRD §6's energy rail, enforced at the one point every `saved_food` row
+ * passes through. A saved food is not a single log — it is a persistent
+ * rate that will be scaled into every future entry made from it, so a
+ * wrong `kcal_per_100g` here is multiplied by every serving anyone ever
+ * logs, permanently. Both current callers (ConfirmSheet's "save to my
+ * foods", and `logManualEntry`'s) already run the rail upstream, so this
+ * is a backstop rather than the only defence — but it is the only one a
+ * FUTURE caller cannot forget to add, which is how the manual-entry and
+ * pot-ingredient paths ended up without it in the first place.
+ *
+ * Throws rather than clamping or silently declining to write, because a
+ * repository that drops a write is indistinguishable from one that
+ * succeeded at every call site — the same failure shape as ConfirmSheet's
+ * old silent partial save. Both callers already handle a throw
+ * (ConfirmSheet wraps it in its transaction and reports it; logManualEntry
+ * propagates it), so refusing loudly is safe here and staying quiet is
+ * not.
+ *
+ * Rows written before this rail existed are not scanned by it — Data
+ * health already classifies implausible-density and zero-energy-with-
+ * macros food_entries (src/lib/dataHealth.ts), which is where an existing
+ * bad row should be found and corrected, not here.
+ */
+function assertPlausibleSavedFoodEnergy(kcalPer100g: number, name: string): void {
+  if (!isPlausibleKcalPer100g(kcalPer100g)) {
+    throw new Error(
+      `saved_food "${name}": ${Math.round(kcalPer100g)} kcal per 100 g is outside the plausible range (0-900). ` +
+        'Nothing edible exceeds 900 — that is pure oil — so this is almost always a kilojoule panel recorded as kilocalories (divide by 4.184).'
+    );
+  }
+}
+
 export async function addSavedFood(db: Database, food: NewSavedFood): Promise<SavedFoodRow> {
+  assertPlausibleSavedFoodEnergy(food.kcal_per_100g, food.name);
+
   await db.runAsync(
     `INSERT INTO saved_food
        (id, name, barcode, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g, default_grams, use_count, last_used, confidence)
@@ -236,6 +272,11 @@ export async function updateSavedFood(
     barcode: patch.barcode !== undefined ? patch.barcode : existing.barcode,
   };
 
+  // Same rail as addSavedFood, against the MERGED value (the patch may not
+  // touch kcal_per_100g at all, in which case the stored one is what
+  // survives and is what needs checking).
+  assertPlausibleSavedFoodEnergy(merged.kcal_per_100g, merged.name);
+
   await db.runAsync(
     `UPDATE saved_food SET
        name = ?, barcode = ?, kcal_per_100g = ?, protein_per_100g = ?, carbs_per_100g = ?, fat_per_100g = ?, default_grams = ?
@@ -271,17 +312,4 @@ export async function searchSavedFood(db: Database, query: string): Promise<Save
 /** Bump use_count and last_used — call whenever a saved_food is logged. */
 export async function incrementUse(db: Database, id: string, usedAtMs: number = Date.now()): Promise<void> {
   await db.runAsync('UPDATE saved_food SET use_count = use_count + 1, last_used = ? WHERE id = ?', [usedAtMs, id]);
-}
-
-/**
- * Frequency-ranked candidates for the Today screen's quick-add chips
- * (PRD §9.1: "4-6 most frequent foods ... one tap each"). Ranked by
- * use_count desc, then most-recently-used first as a tiebreak — matches
- * the `idx_saved_food_frequency` index so this is index-only, no sort.
- */
-export async function getQuickAddCandidates(db: Database, limit: number): Promise<SavedFoodRow[]> {
-  return db.getAllAsync<SavedFoodRow>(
-    'SELECT * FROM saved_food WHERE use_count > 0 ORDER BY use_count DESC, last_used DESC LIMIT ?',
-    [limit]
-  );
 }

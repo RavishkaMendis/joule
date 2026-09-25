@@ -24,31 +24,18 @@ import { colors, numeric, radii, spacing, type, minTouchTarget } from '../lib/th
 import { surfaceCard } from '../lib/cardStyle';
 import { getDatabase } from '../lib/db';
 import { todayLocalISO } from '../lib/localDate';
-import { completeOnboarding, type WhoCooks } from '../lib/onboardingActions';
+import { completeOnboarding, WHO_COOKS_OPTIONS, type WhoCooks } from '../lib/onboardingActions';
+import { ACTIVITY_OPTIONS, GOAL_OPTIONS, SEX_OPTIONS } from '../lib/profileLabels';
 import type { UserProfile } from '../engine/types';
 import { parseRequiredNumber } from '../lib/numericInput';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'Onboarding'>;
 
-const ACTIVITY_OPTIONS: { value: UserProfile['activity_seed']; label: string }[] = [
-  { value: 'sedentary', label: 'Sedentary (desk job, little exercise)' },
-  { value: 'lightly_active', label: 'Lightly active (1-3 days/wk)' },
-  { value: 'moderately_active', label: 'Moderately active (3-5 days/wk)' },
-  { value: 'very_active', label: 'Very active (6-7 days/wk, physical job)' },
-];
-
-const GOAL_OPTIONS: { value: UserProfile['goal']; label: string }[] = [
-  { value: 'cut', label: 'Lose weight' },
-  { value: 'maintain', label: 'Maintain' },
-  { value: 'gain', label: 'Gain weight' },
-];
-
-const WHO_COOKS_OPTIONS: { value: WhoCooks; label: string }[] = [
-  { value: 'me', label: 'Mostly me' },
-  { value: 'partner', label: 'Mostly my partner' },
-  { value: 'both', label: 'Both of us' },
-  { value: 'other', label: 'Someone else' },
-];
+// The option lists live in src/lib/profileLabels.ts (and, for who-cooks,
+// onboardingActions.ts) rather than here. ProfileScreen edits the same
+// fields, and profileActions renders the same values inside sentences —
+// one label list in one place is the only way those three can't end up
+// describing the same stored value three different ways.
 
 const TOTAL_STEPS = 9; // 8 data steps + 1 expectation-setting screen
 
@@ -249,7 +236,7 @@ export function OnboardingScreen() {
         {step === 2 && (
           <StepShell title="Sex">
             <Text style={styles.hint}>Used for the Mifflin-St Jeor BMR formula during cold start.</Text>
-            <ChoiceRow options={[{ value: 'male', label: 'Male' }, { value: 'female', label: 'Female' }]} selected={sex} onSelect={setSex} />
+            <ChoiceRow options={SEX_OPTIONS} selected={sex} onSelect={setSex} />
           </StepShell>
         )}
 

@@ -47,7 +47,7 @@ import type { RouteProp } from '@react-navigation/native';
 import type { PotIngredientDraftParam, RootStackParamList } from '../lib/navigation';
 import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
-import { lookupByBarcode, type CascadeMissReason } from '../lib/foodSources/lookupCascade';
+import { lookupByBarcode, describeCascadeMiss, type CascadeMissReason } from '../lib/foodSources/lookupCascade';
 import { scaleFromPer100g, type EntryConfidence, type PendingEntry } from '../lib/pendingEntry';
 import { parseRequiredNumber } from '../lib/numericInput';
 import { generateId } from '../lib/ids';
@@ -389,12 +389,7 @@ export function PotBarcodeAddScreen() {
   }
 
   if (state.phase === 'miss') {
-    const message =
-      state.reason === 'not_found'
-        ? "Couldn't find that barcode in Open Food Facts."
-        : state.reason === 'network_error'
-          ? "Couldn't reach Open Food Facts — check your connection."
-          : 'Got an unexpected response looking that up.';
+    const message = describeCascadeMiss(state.reason);
     return (
       <View style={[styles.statusScreen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
         <Text style={styles.statusTitle}>No match</Text>

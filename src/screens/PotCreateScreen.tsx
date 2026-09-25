@@ -45,7 +45,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import type { PotIngredientDraftParam, RootStackParamList } from '../lib/navigation';
 import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
-import { accentBorderedCard } from '../lib/cardStyle';
+import { accentBorderedCard, surfaceCard } from '../lib/cardStyle';
 import { getDatabase } from '../lib/db';
 import {
   createPot,
@@ -65,7 +65,15 @@ import {
 import * as potRepo from '../db/repositories/potRepo';
 import type { PotIngredient } from '../db/repositories/potRepo';
 import { parseRequiredNumber } from '../lib/numericInput';
-import { pendingEntryFromQuickAdd, QUICK_ADD_PRESETS, type EntryConfidence, type QuickAddPreset } from '../lib/pendingEntry';
+import { confidenceLabel } from '../lib/confidenceLabels';
+import {
+  checkEnergyDensity,
+  formatEnergyDensityProblem,
+  pendingEntryFromQuickAdd,
+  QUICK_ADD_PRESETS,
+  type EnergyDensityProblem,
+  type QuickAddPreset,
+} from '../lib/pendingEntry';
 import { IngredientSearchModal, type IngredientSearchResult } from '../components/pot/IngredientSearchModal';
 import { checkAtwaterConsistency, formatAtwaterNote } from '../lib/atwaterCheck';
 
@@ -100,7 +108,31 @@ export function ingredientRowIsValid(i: Pick<IngredientDraft, 'gramsRaw' | 'kcal
   if (!protein.valid || (protein.value as number) < 0) return false;
   if (!carbs.valid || (carbs.value as number) < 0) return false;
   if (!fat.valid || (fat.value as number) < 0) return false;
+  // PRD §6's energy rail. The scan/photo/search paths enforce it upstream,
+  // but every one of those lands in these same four EDITABLE text fields
+  // (see IngredientDraft's doc) — so the upstream guarantee is discarded
+  // the moment a field is touched. That matters more here than anywhere
+  // else in the app: this row's calories become `kcal_per_g` for the
+  // entire pot, so one kJ panel typed into `kcal (total)` scales the error
+  // across every serving anyone ever logs from it.
+  if (ingredientRowDensityProblem(i) !== null) return false;
   return true;
+}
+
+/**
+ * The energy-density problem for one ingredient row, or null. Split out
+ * from `ingredientRowIsValid` so the row can SAY why it's not valid —
+ * a Save button that goes disabled with no explanation is worse than no
+ * validation at all.
+ */
+export function ingredientRowDensityProblem(
+  i: Pick<IngredientDraft, 'gramsRaw' | 'kcal'>
+): EnergyDensityProblem | null {
+  const grams = parseRequiredNumber(i.gramsRaw);
+  const kcal = parseRequiredNumber(i.kcal);
+  if (!grams.valid || grams.value === null || grams.value <= 0) return null;
+  if (!kcal.valid || kcal.value === null) return null;
+  return checkEnergyDensity(kcal.value, grams.value);
 }
 
 /**
@@ -136,18 +168,10 @@ function ingredientRowAtwater(i: Pick<IngredientDraft, 'kcal' | 'protein_g' | 'c
  * emptyIngredient's doc / pendingEntryToDraftParam), so the label never
  * claims a scan happened when it didn't.
  */
-function confidenceLabel(c: EntryConfidence): string {
-  switch (c) {
-    case 'exact':
-      return 'Exact';
-    case 'high':
-      return 'High';
-    case 'medium':
-      return 'Medium';
-    case 'low':
-      return 'Low — estimate';
-  }
-}
+// Labels come from src/lib/confidenceLabels.ts (inline register) rather
+// than a local switch — there used to be two divergent vocabularies for
+// the same stored value ('low' read as "Low confidence" in the confirm
+// sheet and "Low — estimate" here). See that module's header.
 
 export function PotCreateScreen() {
   const navigation = useNavigation<Nav>();
@@ -406,7 +430,20 @@ export function PotCreateScreen() {
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
       >
-        <Text style={styles.title}>{potId ? 'Edit pot' : 'New pot'}</Text>
+        {/* design/MealPrep.dc.html opens with a 28px title + 13px
+            subtitle, but that artboard is a full-bleed phone screen.
+            This route is a native modal stack screen (App.tsx sets
+            `title: 'New pot' | 'Edit pot'` and leaves the header shown),
+            so the title is already on screen — rendering the artboard's
+            title here too would print it twice. What the artboard's
+            subtitle actually carries is the screen's one non-obvious
+            rule, so that is what stays: a pot is valued once and every
+            serving inherits it. */}
+        <Text style={styles.subtitle}>
+          {potId
+            ? 'Total kcal and macros are what every serving is valued from.'
+            : 'Log the batch once. Every serving after is just a weight.'}
+        </Text>
 
         <Text style={styles.label}>Pot name</Text>
         <TextInput
@@ -527,7 +564,7 @@ export function PotCreateScreen() {
             <View key={i} style={styles.ingredientCard}>
               <View style={styles.ingredientHeaderRow}>
                 <TextInput
-                  style={[styles.textInput, styles.ingredientNameInput]}
+                  style={[styles.textInput, styles.ingredientNameInput, styles.ingredientField]}
                   value={ing.name}
                   onChangeText={(v) => updateIngredient(i, { name: v })}
                   placeholder="Ingredient name"
@@ -539,7 +576,7 @@ export function PotCreateScreen() {
                     an obligation. Outline pill (design/Confirm.dc.html's badge
                     pattern) — neutral border, text weighted by confidence tier. */}
                 <Text style={[styles.confidenceBadge, { color: colors.confidence[ing.confidence] }]}>
-                  {confidenceLabel(ing.confidence)}
+                  {confidenceLabel(ing.confidence, 'inline')}
                 </Text>
               </View>
               {/* Editing grams here rescales all four macros from this
@@ -559,6 +596,26 @@ export function PotCreateScreen() {
                   Not yet scalable — fill in every field once; grams edits will then rescale macros automatically.
                 </Text>
               )}
+              {/* Blocking (this row fails ingredientRowIsValid), unlike the
+                  Atwater note beneath it — see the equivalent note on
+                  FoodEntryScreen for why the two differ. Surfaces the
+                  reason rather than leaving the Save button mysteriously
+                  disabled. */}
+              {(() => {
+                const density = ingredientRowDensityProblem(ing);
+                if (density === null) return null;
+                return (
+                  <View style={styles.atwaterNote}>
+                    <Text style={styles.atwaterNoteText} accessibilityLiveRegion="polite">
+                      {formatEnergyDensityProblem(
+                        density,
+                        parseRequiredNumber(ing.gramsRaw).value as number,
+                        parseRequiredNumber(ing.kcal).value as number
+                      )}
+                    </Text>
+                  </View>
+                );
+              })()}
               {(() => {
                 const atwater = ingredientRowAtwater(ing);
                 if (atwater.status !== 'mismatch') return null;
@@ -712,7 +769,7 @@ function NumField({ label, value, onChange }: { label: string; value: string; on
     <View style={styles.numField}>
       <Text style={styles.label}>{label}</Text>
       <TextInput
-        style={[styles.textInput, numeric]}
+        style={[styles.textInput, styles.ingredientField, numeric]}
         value={value}
         onChangeText={onChange}
         keyboardType="decimal-pad"
@@ -731,9 +788,13 @@ const styles = StyleSheet.create({
   content: {
     padding: spacing.lg,
   },
-  title: {
-    ...type.h2,
-    color: colors.text,
+  // design/MealPrep.dc.html's subtitle line. The title above it is the
+  // native modal header's (see the render comment), so this is the whole
+  // in-body preamble — 13px `textTertiary`, one block's worth of space
+  // before the first section (24px, the "between blocks" step).
+  subtitle: {
+    ...type.caption,
+    color: colors.textTertiary,
     marginBottom: spacing.lg,
   },
   sectionTitle: {
@@ -831,10 +892,15 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   cookedWeightInput: {
-    ...type.h2,
+    // design/MealPrep.dc.html draws the cooked weight at 28px — it is the
+    // one figure the whole pot is divided by, so it outranks every other
+    // number on the screen. The field sits ON the accent card
+    // (`surfaceCard`/`accentBorderedCard` fill = `colors.surface`), so it
+    // takes the next step up to stay a field rather than a hole.
+    ...type.h1,
     ...numeric,
     color: colors.text,
-    backgroundColor: colors.surface,
+    backgroundColor: colors.surfaceAlt,
     borderRadius: radii.sm,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
@@ -902,13 +968,21 @@ const styles = StyleSheet.create({
   numField: {
     flex: 1,
   },
+  // design/MealPrep.dc.html's ingredient row: `#161616` card + hairline on
+  // the `#000` screen — i.e. exactly `surfaceCard`, the same primitive
+  // Confirm's item cards and Trends' chart cards use. It read as
+  // `surfaceAlt` before, which put the *card* one step above the fields
+  // inside it rather than below them; on an OLED black screen that inverts
+  // the elevation ladder and makes each input look like a cut-out.
   ingredientCard: {
-    backgroundColor: colors.surfaceAlt,
-    borderRadius: radii.md,
-    padding: spacing.md,
+    ...surfaceCard,
     marginBottom: spacing.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+  },
+  // Inputs inside a card take the step above it, so the ladder reads
+  // background → card → field. Spread onto every TextInput this screen
+  // renders inside `ingredientCard`.
+  ingredientField: {
+    backgroundColor: colors.surfaceAlt,
   },
   ingredientHeaderRow: {
     flexDirection: 'row',

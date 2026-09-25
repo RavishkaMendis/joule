@@ -45,8 +45,11 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import type { Database } from '../database';
-import type { PotRow, FoodEntryRow, PotContainerRow, EntryConfidence } from '../types';
+import type { PotRow, FoodEntryRow, PotContainerRow, EntryConfidence, MealType } from '../types';
 import * as intakeRepo from './intakeRepo';
+// `transaction.ts` imports only a type from `../db/database`, so this is
+// a type-only edge in the other direction and introduces no cycle.
+import { inTransaction } from '../../lib/transaction';
 
 export type PotIngredient = {
   name: string;
@@ -337,7 +340,22 @@ export async function getArchivedPots(db: Database): Promise<PotRow[]> {
  */
 export async function logServing(
   db: Database,
-  args: { potId: string; grams: number; entryId: string; date: string; loggedAt: number; tareG?: number | null }
+  args: {
+    potId: string;
+    grams: number;
+    entryId: string;
+    date: string;
+    loggedAt: number;
+    tareG?: number | null;
+    /**
+     * Breakfast/lunch/dinner/snack, chosen on PotLogServingScreen — same
+     * column and same type every other logging path writes (ConfirmSheet
+     * via foodRepo.addEntry). `null` means the user didn't pick one, which
+     * Today renders as "Unsorted" exactly like any other untagged entry
+     * (see mealGrouping/TodayScreen) — never a silently guessed meal.
+     */
+    mealType?: MealType | null;
+  }
 ): Promise<{ entry: FoodEntryRow; pot: PotRow }> {
   const pot = await getPot(db, args.potId);
   if (!pot) throw new Error(`logServing: no pot with id ${args.potId}`);
@@ -359,29 +377,60 @@ export async function logServing(
   const newRemaining = Math.max(0, pot.remaining_g - servedGrams);
   const tareG = args.tareG ?? null;
 
-  // is_active is deliberately untouched — see this function's own doc.
-  await db.runAsync('UPDATE pot SET remaining_g = ? WHERE id = ?', [newRemaining, args.potId]);
+  // Hoisted out of `pot` because the write below now happens inside a
+  // callback: TypeScript discards property-narrowing from the null guard
+  // above once a closure is involved, since nothing stops the object being
+  // mutated in between. Binding the four non-null values once, here, is
+  // both what the compiler needs and a truer statement of intent — these
+  // are the values this serving is priced from.
+  const { kcal_per_g, protein_per_g, carbs_per_g, fat_per_g } = pot;
 
-  await db.runAsync(
-    `INSERT INTO food_entry
-       (id, date, logged_at, name, grams, kcal, protein_g, carbs_g, fat_g, source, confidence, pot_id, raw_input, tare_g)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pot', 'high', ?, NULL, ?)`,
-    [
-      args.entryId,
-      args.date,
-      args.loggedAt,
-      pot.name,
-      servedGrams,
-      servedGrams * pot.kcal_per_g,
-      servedGrams * pot.protein_per_g,
-      servedGrams * pot.carbs_per_g,
-      servedGrams * pot.fat_per_g,
-      args.potId,
-      tareG,
-    ]
-  );
+  // ── ALL THREE WRITES IN ONE TRANSACTION ──────────────────────────────
+  //
+  // Decrementing the pot and inserting the serving are one event, and
+  // they used to be two independent un-transacted awaits. The UPDATE
+  // committed first, so a failure on the INSERT — a constraint, a bad
+  // meal_type, SQLITE_FULL, or the app being killed between the two —
+  // left `remaining_g` permanently debited by a serving that was never
+  // logged, with no `food_entry` row and no rollup. The pot read lighter
+  // than it was, and the user's natural response to the error (log it
+  // again) debited it a second time, so one serving could take two
+  // servings off the pot and drive it to zero with a single entry
+  // recorded. Neither number was recoverable by hand.
+  //
+  // `recomputeDay` is inside too: it rewrites the day's rollup from
+  // `food_entry`, so running it after a commit that then failed would
+  // have left the rollup describing a set of entries the caller was told
+  // had not been written. The read-backs stay outside — they are reads.
+  //
+  // ⚠️ `inTransaction` is NOT reentrant (src/lib/transaction.ts). Nothing
+  // called from inside this block may open its own transaction.
+  await inTransaction(db, async () => {
+    // is_active is deliberately untouched — see this function's own doc.
+    await db.runAsync('UPDATE pot SET remaining_g = ? WHERE id = ?', [newRemaining, args.potId]);
 
-  await intakeRepo.recomputeDay(db, args.date);
+    await db.runAsync(
+      `INSERT INTO food_entry
+         (id, date, logged_at, name, grams, kcal, protein_g, carbs_g, fat_g, source, confidence, pot_id, raw_input, tare_g, meal_type)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pot', 'high', ?, NULL, ?, ?)`,
+      [
+        args.entryId,
+        args.date,
+        args.loggedAt,
+        pot.name,
+        servedGrams,
+        servedGrams * kcal_per_g,
+        servedGrams * protein_per_g,
+        servedGrams * carbs_per_g,
+        servedGrams * fat_per_g,
+        args.potId,
+        tareG,
+        args.mealType ?? null,
+      ]
+    );
+
+    await intakeRepo.recomputeDay(db, args.date);
+  });
 
   const entry = await db.getFirstAsync<FoodEntryRow>('SELECT * FROM food_entry WHERE id = ?', [args.entryId]);
   const updatedPot = await getPot(db, args.potId);
@@ -509,7 +558,7 @@ export async function saveContainer(
   return row;
 }
 
-/** Frequency-ranked saved containers (most-used first) — same ranking shape as foodRepo's quick-add candidates. */
+/** Frequency-ranked saved containers (most-used first) — the same ranking shape as `foodRepo.searchSavedFood`. */
 export async function getContainers(db: Database): Promise<PotContainerRow[]> {
   return db.getAllAsync<PotContainerRow>('SELECT * FROM pot_container ORDER BY use_count DESC, last_used DESC');
 }

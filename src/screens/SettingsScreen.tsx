@@ -288,8 +288,11 @@ export function SettingsScreen() {
       <ScrollView contentContainerStyle={styles.content}>
         <Text style={styles.header}>Settings</Text>
 
-        <Section title="Profile">
-          <ActionButton label="Edit profile / onboarding answers" onPress={() => navigation.navigate('Onboarding')} />
+        <Section
+          title="Profile"
+          subtitle="Your height, birth year, goal, target rate, activity level and typical meals — filled in from what you already told Joule, so you change only what's changed."
+        >
+          <ActionButton label="Edit your details" onPress={() => navigation.navigate('Profile')} />
         </Section>
 
         <Section

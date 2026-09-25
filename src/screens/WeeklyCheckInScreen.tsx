@@ -62,63 +62,27 @@ import * as intakeRepo from '../db/repositories/intakeRepo';
 import * as weightRepo from '../db/repositories/weightRepo';
 import * as profileRepo from '../db/repositories/profileRepo';
 import { computeTDEE } from '../engine/tdee';
-import type { DayIntake, TDEEResult, UserProfile, WeightLog } from '../engine/types';
+import type { TDEEResult, UserProfile } from '../engine/types';
 import { computeTargets, type TargetResult } from '../engine/targets';
 import { getAcceptedTargets, saveAcceptedTargets, type StoredTargets } from '../lib/targetsStore';
 import { clearTargetOverride, getTargetOverride, type TargetOverride } from '../lib/targetOverrideStore';
 import { getLastCheckIn, recordCheckIn, type CheckInHistoryEntry } from '../lib/checkInHistory';
 import { explainTargetChange, adherenceLabel, weekLabelFromDaysOfData } from '../lib/checkInLogic';
 import { parseRequiredNumber } from '../lib/numericInput';
-import { filterIntakeForEngine } from '../lib/engineInput';
+import {
+  ENGINE_HISTORY_WINDOW_DAYS,
+  filterIntakeForEngine,
+  toDayIntake,
+  toUserProfile,
+  toWeightLog,
+} from '../lib/engineInput';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'WeeklyCheckIn'>;
 
-const HISTORY_WINDOW_DAYS = 120;
 const ADHERENCE_WINDOW_DAYS = 7;
 
-function toDayIntake(row: {
-  date: string;
-  kcal: number | null;
-  protein_g: number | null;
-  carbs_g: number | null;
-  fat_g: number | null;
-  is_complete: number;
-}): DayIntake {
-  return {
-    date: row.date,
-    kcal: row.kcal ?? 0,
-    protein_g: row.protein_g ?? 0,
-    carbs_g: row.carbs_g ?? 0,
-    fat_g: row.fat_g ?? 0,
-    is_complete: row.is_complete !== 0,
-  };
-}
 
-function toWeightLog(row: { date: string; weight_kg: number; confounder: WeightLog['confounder'] }): WeightLog {
-  return { date: row.date, weight_kg: row.weight_kg, confounder: row.confounder };
-}
 
-function toUserProfile(row: {
-  height_cm: number;
-  birth_year: number;
-  sex: string;
-  goal: string;
-  rate_kg_per_week: number;
-  activity_seed: string;
-  protein_override: number | null;
-  units: string;
-}): UserProfile {
-  return {
-    height_cm: row.height_cm,
-    birth_year: row.birth_year,
-    sex: row.sex as UserProfile['sex'],
-    goal: row.goal as UserProfile['goal'],
-    rate_kg_per_week: row.rate_kg_per_week,
-    activity_seed: row.activity_seed as UserProfile['activity_seed'],
-    protein_override: row.protein_override,
-    units: row.units as UserProfile['units'],
-  };
-}
 
 type LoadedState = {
   tdee: TDEEResult;
@@ -149,7 +113,7 @@ export function WeeklyCheckInScreen() {
     setLoading(true);
     const db = await getDatabase();
     const today = todayLocalISO();
-    const startDate = addDaysISO(today, -HISTORY_WINDOW_DAYS);
+    const startDate = addDaysISO(today, -ENGINE_HISTORY_WINDOW_DAYS);
     const weekStartDate = addDaysISO(today, -(ADHERENCE_WINDOW_DAYS - 1));
 
     const [intakeRows, weightRows, profileRow, previousTargets, previousCheckIn, weekIntakeRows, override] = await Promise.all([

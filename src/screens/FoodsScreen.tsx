@@ -24,26 +24,26 @@
 // §7) via `pendingEntryFromSavedFood` so grams can be adjusted before
 // saving — `default_grams` is only a captured guess from whenever the
 // food was first logged — rather than committing to it blindly the way
-// the QuickAddChips one-tap path deliberately still does.
+// FoodEntryScreen's `logQuickAdd` one-tap path deliberately still does.
 //
-// WHAT DATE DOES IT LOG AGAINST? Foods is a bottom TAB (`Foods: undefined`
-// in navigation.ts's TabParamList — no params at all), a sibling of
-// Today, not a screen Today pushes with a `date` param the way FoodEntry/
-// BarcodeScan/etc. all are. Today's "day currently being viewed" is
-// `selectedDate`, plain `useState` local to TodayScreen's own component
-// instance (see that screen) — it is not threaded through navigation
-// params, a route, or any shared store, so there is no cross-screen
-// "day the app is currently showing" for this screen to read. Building
-// one would mean either adding shared state that TodayScreen writes to
-// (touching a screen outside this task's scope and risking collision
-// with the other agents working in this codebase right now) or threading
-// a param through `navigation.ts`/`App.tsx`, both explicitly off-limits
-// for this change. Given that, and given Foods itself has no day-based
-// view of its own (it's a library, not a daily log), the correct source
-// of truth reachable from here is `todayLocalISO()` — not a silent lazy
-// default, but the only "day this screen is showing" that actually
-// exists for it. If a shared "day Today is browsing" concept is added
-// later, this is the one place that would need to start reading it.
+// WHAT DATE DOES IT LOG AGAINST? This screen has its own `DateHeader`
+// (below), defaulting to today. It used to hardcode `todayLocalISO()`,
+// reasoning that Foods is a bottom TAB with no `date` param and no
+// cross-screen "day the app is showing" to read — which was true, but
+// answered the wrong question. The owner's actual report was: "I forgot
+// to log a meal yesterday and I can't log a saved meal for yesterday. Can
+// you add a date option to the saved meals?" Foods is precisely where a
+// forgotten meal gets added, so it should ask which day rather than assume
+// today. One control governs both tabs — a saved food logs against it, and
+// a pot carries it into PotLogServing — and it defaults to today so the
+// ordinary "open Foods, tap a food" flow is unchanged.
+//
+// BACKFILL IS NOT A FIXTURE OF THIS SCREEN: the date is threaded onward
+// (`PotLogServing`'s `date` param -> dateNav.resolveCaptureDate -> the
+// food_entry row) rather than re-derived downstream, and every hop runs
+// through `clampToToday`/`resolveCaptureDate`, the choke points that make
+// a future-dated row impossible (see dateNav.ts's header for why a
+// future-dated intake row would corrupt the engine's daily axis).
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useState } from 'react';
@@ -60,7 +60,9 @@ import type { SavedFoodRow, PotRow } from '../db/types';
 import { potRemainingStatus } from '../lib/potActions';
 import { pendingEntryFromSavedFood, recordSavedFoodUse } from '../lib/foodEntryActions';
 import { todayLocalISO } from '../lib/localDate';
+import { clampToToday } from '../lib/dateNav';
 import { ConfirmSheet } from '../components/ConfirmSheet';
+import { DateHeader } from '../components/DateHeader';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 type Tab = 'foods' | 'pots';
@@ -88,6 +90,29 @@ export function FoodsScreen() {
   // bump — see this file's header for why that bump can't happen inside
   // ConfirmSheet itself.
   const [confirmFood, setConfirmFood] = useState<SavedFoodRow | null>(null);
+
+  /**
+   * Which day a tap from this screen logs against (backfill fix — the
+   * owner's own report: "I forgot to log a meal yesterday and I can't log
+   * a saved meal for yesterday. Can you add a date option to the saved
+   * meals?").
+   *
+   * This used to be hardcoded to `todayLocalISO()` with a long comment
+   * explaining that no cross-screen "day the app is showing" existed to
+   * read. That reasoning was sound but the conclusion was wrong: the fix
+   * isn't to borrow Today's day, it's for this screen to have its own —
+   * Foods is where the user goes to add a thing they forgot, so it should
+   * ask which day rather than assume. `DateHeader` is reused verbatim
+   * (same arrows, same calendar grid, same future days visibly disabled),
+   * so there is one date-switching control in the app, not two.
+   *
+   * Defaults to today, so the common case — open Foods, tap a food, log it
+   * — is exactly as fast as it was before this control existed. Every
+   * write below runs through `clampToToday` (via DateHeader's own steps
+   * and `resolveCaptureDate` downstream) so a future date can never reach
+   * `food_entry` and corrupt the engine's daily axis.
+   */
+  const [date, setDate] = useState<string>(() => todayLocalISO());
 
   const loadFoods = useCallback(async (q: string) => {
     const db = await getDatabase();
@@ -148,6 +173,15 @@ export function FoodsScreen() {
     <View style={[styles.screen, { paddingTop: insets.top + spacing.md }]}>
       <Text style={styles.header}>Foods &amp; Pots</Text>
 
+      {/* Owns BOTH tabs' date: a saved food tapped on the Foods tab logs
+          against it, and a pot tapped on the Pots tab carries it into
+          PotLogServing — one control, one answer to "which day is this
+          going onto", never two. Sits above the tab row because it's a
+          property of the screen, not of either list. */}
+      <View style={styles.dateHeaderWrap}>
+        <DateHeader date={date} onChangeDate={(next) => setDate(clampToToday(next))} />
+      </View>
+
       <View style={styles.tabRow}>
         <TabButton label="Saved foods" active={tab === 'foods'} onPress={() => setTab('foods')} />
         <TabButton label="Pots" active={tab === 'pots'} onPress={() => setTab('pots')} />
@@ -207,7 +241,11 @@ export function FoodsScreen() {
             keyExtractor={(item) => item.id}
             contentContainerStyle={styles.listContent}
             renderItem={({ item }) => (
-              <PotRowItem pot={item} finished={potFilter === 'finished'} onTap={() => navigation.navigate('PotLogServing', { potId: item.id })} />
+              <PotRowItem
+                pot={item}
+                finished={potFilter === 'finished'}
+                onTap={() => navigation.navigate('PotLogServing', { potId: item.id, date })}
+              />
             )}
             ListEmptyComponent={
               <Text style={styles.emptyText}>
@@ -228,7 +266,7 @@ export function FoodsScreen() {
       {confirmFood && (
         <ConfirmSheet
           entries={[pendingEntryFromSavedFood(confirmFood)]}
-          date={todayLocalISO()}
+          date={date}
           onConfirm={handleConfirmFoodLogged}
           onCancel={() => setConfirmFood(null)}
           fallbackAction={undefined}
@@ -300,13 +338,33 @@ const styles = StyleSheet.create({
     ...type.h1,
     color: colors.text,
     paddingHorizontal: spacing.lg,
-    marginBottom: spacing.md,
+    // design/canvas.json's rhythm (8 within a group / 24 between blocks /
+    // 32 between sections) — a screen title opening onto its first block
+    // is the 24 step. This was 16, which is why the title sat closer to
+    // the date header than Trends' or Settings' titles sit to their own
+    // first block; the three screens are peers and now step alike.
+    marginBottom: spacing.lg,
+  },
+  /**
+   * DateHeader carries its own horizontal padding (spacing.lg), matching
+   * this screen's gutter — so this wrapper only adds the bottom gap.
+   *
+   * 8, not 16: the date header and the tab row below it answer the same
+   * question ("what am I looking at — which day, which list"), so they are
+   * one scope cluster and get the within-a-group step. The cluster as a
+   * whole is then separated from the list by the 24 below. Before this the
+   * screen stepped 16/16/16/8/8, which is a flat stack with no stated
+   * hierarchy — every boundary looked equally important.
+   */
+  dateHeaderWrap: {
+    marginBottom: spacing.sm,
   },
   tabRow: {
     flexDirection: 'row',
     paddingHorizontal: spacing.lg,
     gap: spacing.sm,
-    marginBottom: spacing.md,
+    // Ends the scope cluster: the list below is a new block.
+    marginBottom: spacing.lg,
   },
   tabButton: {
     paddingHorizontal: spacing.md,

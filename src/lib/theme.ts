@@ -51,6 +51,17 @@ export const colors = {
 
   /** Modal/sheet backdrop scrim. Was duplicated as a raw rgba() literal in DateHeader/InputMethodMenu — tokenized so any future scrim matches. */
   overlay: 'rgba(0,0,0,0.6)',
+
+  /**
+   * The scrim behind a small pill of text sitting on top of a LIVE CAMERA
+   * PREVIEW (CaptureHint, CaptureDateBanner, ReviewPanel's retake button,
+   * LabelScanScreen's guide legend). Deliberately its own token rather
+   * than `overlay`: this one has to guarantee contrast against whatever
+   * the camera happens to be pointing at, so it is a chip-sized backdrop,
+   * not a full-screen one — and it had already been copy-pasted as the
+   * identical literal `rgba(0,0,0,0.55)` into four files before this.
+   */
+  cameraScrim: 'rgba(0,0,0,0.55)',
 } as const;
 
 export const spacing = {
@@ -137,7 +148,3 @@ export const type = {
     textTransform: 'uppercase' as const,
   },
 };
-
-export const theme = { colors, spacing, radii, type, numeric, minTouchTarget } as const;
-
-export type Theme = typeof theme;

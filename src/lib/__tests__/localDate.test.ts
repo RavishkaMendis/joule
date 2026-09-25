@@ -1,4 +1,11 @@
-import { toLocalISO, todayLocalISO, isToday, relativeDayLabel, formatDayLabel } from '../localDate';
+import {
+  toLocalISO,
+  todayLocalISO,
+  isValidLocalISO,
+  isToday,
+  relativeDayLabel,
+  formatDayLabel,
+} from '../localDate';
 import { addLocalDaysISO } from '../dateNav';
 
 describe('toLocalISO / todayLocalISO', () => {
@@ -9,6 +16,37 @@ describe('toLocalISO / todayLocalISO', () => {
 
   it('todayLocalISO matches toLocalISO(new Date()) at call time', () => {
     expect(todayLocalISO()).toBe(toLocalISO(new Date()));
+  });
+});
+
+describe('isValidLocalISO — the inverse of toLocalISO, guarding date-typed inputs', () => {
+  it('accepts every date toLocalISO can produce', () => {
+    expect(isValidLocalISO(toLocalISO(new Date(2026, 0, 5)))).toBe(true);
+    expect(isValidLocalISO(todayLocalISO())).toBe(true);
+    expect(isValidLocalISO('2026-12-31')).toBe(true);
+    // Leap day on a leap year.
+    expect(isValidLocalISO('2028-02-29')).toBe(true);
+  });
+
+  it('rejects a string that is not the yyyy-mm-dd shape at all', () => {
+    expect(isValidLocalISO('')).toBe(false);
+    expect(isValidLocalISO('today')).toBe(false);
+    expect(isValidLocalISO('2026-9-5')).toBe(false); // unpadded
+    expect(isValidLocalISO('2026/09/05')).toBe(false);
+    expect(isValidLocalISO('2026-09-05T00:00:00Z')).toBe(false); // a full ISO timestamp
+    expect(isValidLocalISO(' 2026-09-05')).toBe(false);
+  });
+
+  it('AUDIT FIX: rejects a shape-valid but impossible day, which a regex alone accepts', () => {
+    // new Date(2026, 1, 30) rolls forward to 2 March rather than refusing,
+    // so the round-trip — not the pattern — is what catches these.
+    expect(isValidLocalISO('2026-02-30')).toBe(false);
+    expect(isValidLocalISO('2026-04-31')).toBe(false);
+    expect(isValidLocalISO('2026-13-01')).toBe(false);
+    expect(isValidLocalISO('2026-00-10')).toBe(false);
+    expect(isValidLocalISO('2026-01-00')).toBe(false);
+    // A non-leap-year 29 February.
+    expect(isValidLocalISO('2026-02-29')).toBe(false);
   });
 });
 

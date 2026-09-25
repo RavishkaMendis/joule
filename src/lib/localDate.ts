@@ -23,6 +23,28 @@ export function toLocalISO(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
+/**
+ * True if `value` is a well-formed ISO yyyy-mm-dd local date naming a real
+ * calendar day. The inverse of `toLocalISO`, deliberately placed beside it
+ * so the module that defines the format also owns the test for it.
+ *
+ * The date round-trip is what makes this more than a regex: `2026-02-30`
+ * and `2026-04-31` match the shape but are not days, and `new Date` rolls
+ * them forward to the 2nd/1st of the following month rather than
+ * rejecting them, so re-reading the fields back off the constructed Date
+ * is the only way to catch it. Years below 0100 are rejected too, because
+ * the two-digit-year constructor mapping (`new Date(26, ...)` -> 1926)
+ * means they cannot round-trip — not a loss, since no date this app can
+ * produce starts with `00`.
+ */
+export function isValidLocalISO(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split('-').map(Number);
+  if (m < 1 || m > 12 || d < 1) return false;
+  const dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+
 /** True if `dateISO` (yyyy-mm-dd) is today in local time. */
 export function isToday(dateISO: string): boolean {
   return dateISO === todayLocalISO();

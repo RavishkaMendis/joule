@@ -80,6 +80,21 @@ export type RootStackParamList = {
   Onboarding: undefined;
   /** First-run choice screen shown instead of Onboarding when no user_profile exists yet — "restore from a backup" or "start fresh" (task brief §4). */
   RestoreOffer: undefined;
+  /**
+   * Editing the details onboarding collected — PRD §9.5's "all editable
+   * later in settings". Entry point lives on SettingsScreen.
+   *
+   * ⚠️ DISTINCT FROM `Onboarding`, and the distinction is the point.
+   * Onboarding is a first-run WIZARD with no prefill: every field starts
+   * blank or at a hardcoded default, so reaching it to change one answer
+   * meant walking nine steps and silently resetting anything not retyped.
+   * ProfileScreen is a single prefilled form — it reads `user_profile` and
+   * the latest `weight_log` reading and changes only what was touched.
+   *
+   * Onboarding therefore stays reachable ONLY from RestoreOfferScreen's
+   * "start fresh" path. Nothing else in the app should navigate to it.
+   */
+  Profile: undefined;
   Settings: undefined;
   /**
    * `draftIngredients` (task brief "meal-prep workflow"): pre-filled
@@ -114,7 +129,18 @@ export type RootStackParamList = {
         upgradeKey?: string;
       }
     | undefined;
-  PotLogServing: { potId: string };
+  /**
+   * `date` (backfill fix — the owner's own report: "I forgot to log a meal
+   * yesterday and I can't log a saved meal for yesterday"): the day this
+   * serving should land on, passed by FoodsScreen from its own date
+   * switcher. Optional so every older caller (the FAB's PotQuickAccess,
+   * "Cook this again"'s `navigation.replace`) keeps working unchanged and
+   * lands on today — PotLogServingScreen resolves it through
+   * dateNav.resolveCaptureDate, the same choke point every other capture
+   * route goes through, so a malformed or future-dated param can't slip a
+   * future row into `food_entry` and corrupt the engine's daily axis.
+   */
+  PotLogServing: { potId: string; date?: string };
   /** Photo of RAW, pre-cook ingredients -> Gemini identifies them -> back to PotCreate with draft rows prefilled (PRD §7.5). No `date` param: a pot isn't logged against a day, only servings from it are. */
   PotIngredientsPhoto: undefined;
   /**
@@ -188,10 +214,22 @@ export type RootStackParamList = {
   // now threads `selectedDate` into every one of these routes, not just
   // manual entry — photographing a nutrition label for something eaten
   // yesterday is a legitimate backfill action, not a live-capture-only
-  // flow. `date` is always the ALREADY-clamped value TodayScreen is
-  // displaying (clampToToday in dateNav.ts is the one choke point that
-  // prevents a future date from ever reaching here), so these screens
-  // don't need to re-clamp it themselves.
+  // flow.
+  //
+  // ⚠️ THIS COMMENT USED TO END BY SAYING THESE SCREENS "don't need to
+  // re-clamp it themselves", on the grounds that `date` is always the
+  // already-clamped value TodayScreen is displaying. That was true of
+  // today's callers and false as a guarantee, and the difference matters:
+  // React Navigation MERGES params into an existing route instance rather
+  // than remounting it (the same behaviour `WorkoutSession.addExerciseId`
+  // below relies on), so a caller reaching an already-open screen can set
+  // this param without ever passing through TodayScreen's clamp. Every
+  // screen that reads `date` from these routes therefore runs it through
+  // `dateNav.resolveCaptureDate` itself — see FoodEntryScreen,
+  // WeightEntryScreen, and dateNav.ts. There is no DB-layer backstop
+  // either: `foodRepo.addEntry` and `potRepo.logServing` validate no date
+  // at all. Route params are an input, not a promise; validate them where
+  // they are read.
   BarcodeScan: { date?: string } | undefined;
   LabelScan: { date?: string } | undefined;
   MealPhoto: { date?: string } | undefined;

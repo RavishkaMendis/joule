@@ -143,7 +143,9 @@ const styles = StyleSheet.create({
     ...type.h1,
     color: colors.text,
     paddingHorizontal: spacing.lg,
-    marginBottom: spacing.md,
+    // design/Trends.dc.html: 28px of air between the title and the first
+    // panel, against 32px between the panels themselves.
+    marginBottom: spacing.lg,
   },
   errorText: {
     ...type.caption,

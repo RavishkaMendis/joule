@@ -319,7 +319,8 @@ export function LabelScanScreen() {
   );
 }
 
-const SCRIM_COLOR = 'rgba(0,0,0,0.55)';
+/** The guide legend's own backdrop, over the live preview — see `colors.cameraScrim`. */
+const SCRIM_COLOR = colors.cameraScrim;
 
 const styles = StyleSheet.create({
   screen: {

@@ -10,10 +10,29 @@
 //      row in StatusBlock is the second, always-there door: same
 //      selectedDate, works for both adding and correcting a reading.)
 //   3. Weight prompt (only if no reading logged yet for the SELECTED day, PRD §9.6)
-//   4. Quick-add chips (PRD §9.1's "highest value-per-line-of-code")
+//   4. Meal templates + "repeat yesterday"
 //   5. Entry list (selected day's items, tap to edit, swipe to delete)
 //   6. FAB (tap for the input-method menu — PRD §9.1 originally also
 //      specified "hold for voice"; voice logging has since been removed)
+//
+// NO SAVED-FOOD CHIPS, NO POT ROW (owner report: "Saved foods come up in
+// the dashboard as well which takes a lot of screen real-estate. Easy if
+// only saved in the saved section and I can choose a date and a meal to
+// just add it. Same with pots. If I can do that from that page rather
+// than both hanging in the dashboard would be great"). Both used to render
+// here as one-tap rows above the entry list. Both now live entirely on the
+// Foods tab, which owns its own date switcher (see FoodsScreen) — so the
+// dashboard is what it's for: the day's numbers and the day's log.
+//
+// The saved-food library is not LESS reachable for this: the FAB's manual
+// entry, a Foods-tab tap, and a barcode scan were already three separate
+// routes to the same food, and the tab is one tap from here. Pots likewise
+// keep a dedicated entry point in the FAB's "Meal prep" (PotQuickAccess).
+// Templates and "repeat yesterday" stay because they are not a library —
+// they are the specific things this user eats often and repeats, which is
+// exactly the "highest value-per-line-of-code" case PRD §9.1 describes,
+// and both already route through the one shared ConfirmSheet rather than
+// logging blind.
 //
 // Wiring constraint (task brief, the most important one): this screen
 // reads `targets` from useEngine's stored snapshot and NEVER calls
@@ -23,7 +42,7 @@
 //
 // Date navigation (task addition): `selectedDate` defaults to today and
 // is the single source of truth for every date-scoped read/write on this
-// screen (entries, quick-add logging, the weight prompt) — no
+// screen (entries, the weight prompt) — no
 // special-casing "today" vs "a past day" anywhere below; the repos
 // already thread `date` throughout. `clampToToday` (dateNav.ts) is the
 // one choke point preventing the selected date from ever crossing into
@@ -56,9 +75,10 @@ import { todayLocalISO } from '../lib/localDate';
 import { clampToToday, previousDay } from '../lib/dateNav';
 import * as foodRepo from '../db/repositories/foodRepo';
 import * as weightRepo from '../db/repositories/weightRepo';
-import type { FoodEntryRow, MealTemplateRow, MealType, SavedFoodRow } from '../db/types';
+import * as intakeRepo from '../db/repositories/intakeRepo';
+import type { FoodEntryRow, MealTemplateRow, MealType } from '../db/types';
 import { StatusBlock } from '../components/StatusBlock';
-import { QuickAddChips } from '../components/QuickAddChips';
+import { DayCompletenessNote } from '../components/DayCompletenessNote';
 import { TemplateChips } from '../components/TemplateChips';
 import { RepeatYesterdayRow } from '../components/RepeatYesterdayRow';
 import { SaveTemplateSheet } from '../components/SaveTemplateSheet';
@@ -75,7 +95,7 @@ import { DateHeader } from '../components/DateHeader';
 // entirely; rendering it is the only integration point Today needs.
 import { CaptureJobsIndicator } from '../components/capture/CaptureJobsIndicator';
 import { useCaptureJobsList } from '../lib/captureJobs';
-import { logQuickAdd, deleteFoodEntry, pendingEntriesForMealOnDate } from '../lib/foodEntryActions';
+import { deleteFoodEntry, pendingEntriesForMealOnDate } from '../lib/foodEntryActions';
 import { MEAL_TYPES } from '../lib/mealType';
 import {
   listTemplates as listMealTemplates,
@@ -83,12 +103,8 @@ import {
   recordTemplateUse,
   saveEntriesAsTemplate,
 } from '../lib/mealTemplateActions';
-// Meal-prep (pot) workflow discoverability (task brief) — self-contained,
-// fetches its own active-pots list, so this screen only ever gains one
-// import and one render line here, never any new state of its own.
-import { ActivePotsRow } from '../components/pot/ActivePotsRow';
 
-const QUICK_ADD_LIMIT = 6;
+const TEMPLATE_LIMIT = 6;
 /**
  * A check-in is "due" for the banner nudge once ~7 days have passed since
  * the last accepted snapshot (or immediately, if there has never been
@@ -121,7 +137,6 @@ export function TodayScreen() {
   const engine = useEngine();
   const jobs = useCaptureJobsList();
   const [entries, setEntries] = useState<FoodEntryRow[]>([]);
-  const [quickAdd, setQuickAdd] = useState<SavedFoodRow[]>([]);
   // The full reading (not just a boolean) so StatusBlock's permanent
   // weight control can display the actual figure, not merely whether one
   // exists. `hasWeightForSelectedDate` stays derived from this rather
@@ -130,7 +145,16 @@ export function TodayScreen() {
   const hasWeightForSelectedDate = selectedDateWeightKg !== null;
   const [refreshing, setRefreshing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  // R1 — meal templates, frequency-ranked exactly like quickAdd above.
+  // "Did I log everything on this day?" (PRD §4.4). A date with no
+  // day_intake row at all reads as complete, which is the same default
+  // recomputeDay applies on first touch — so this is simply `!== 0` on a
+  // row that may not exist yet. Owned here (not by the note component)
+  // because this is the only screen with the write path AND the engine
+  // refresh that has to follow it — the flag changes what computeTDEE
+  // sees, so a stale TDEE would be shown otherwise.
+  const [dayIsComplete, setDayIsComplete] = useState(true);
+  // R1 — meal templates, frequency-ranked exactly like the saved-food
+  // library the Foods tab ranks (see loadDayData below).
   const [templates, setTemplates] = useState<MealTemplateRow[]>([]);
   // R2 — meal types the previous day logged that today hasn't yet. Only
   // ever rendered while viewing today (see the row below) — browsing a
@@ -232,17 +256,20 @@ export function TodayScreen() {
 
   const loadDayData = useCallback(async () => {
     const db = await getDatabase();
-    const [dayEntries, candidates, weightForDay, templateCandidates, prevDayEntries] = await Promise.all([
+    const [dayEntries, weightForDay, templateCandidates, prevDayEntries, dayIntake] = await Promise.all([
       foodRepo.getEntriesForDate(db, selectedDate),
-      foodRepo.getQuickAddCandidates(db, QUICK_ADD_LIMIT),
       weightRepo.getByDate(db, selectedDate),
-      listMealTemplates(db, QUICK_ADD_LIMIT),
+      listMealTemplates(db, TEMPLATE_LIMIT),
       foodRepo.getEntriesForDate(db, previousDay(selectedDate)),
+      intakeRepo.getDay(db, selectedDate),
     ]);
     setEntries(dayEntries);
-    setQuickAdd(candidates);
     setSelectedDateWeightKg(weightForDay?.weight_kg ?? null);
     setTemplates(templateCandidates);
+    // No row = never touched = complete (matches intakeRepo's first-touch
+    // default). Read from the DB rather than mirrored from the toggle so
+    // the note can never disagree with what the engine was actually fed.
+    setDayIsComplete(dayIntake?.is_complete !== 0);
 
     // R2 — a meal type is "repeatable" once yesterday logged it and today
     // hasn't yet. Standalone/Unsorted entries (meal_type null) never
@@ -256,7 +283,7 @@ export function TodayScreen() {
     void loadDayData();
   }, [loadDayData]);
 
-  // Re-pull the selected day's entries/quick-add list and re-run the
+  // Re-pull the selected day's entries and re-run the
   // (cheap, pure) TDEE computation whenever this screen regains focus —
   // e.g. returning from the food/weight entry modals after a save.
   const { refresh: refreshEngine } = engine;
@@ -275,16 +302,6 @@ export function TodayScreen() {
       fat_g: acc.fat_g + e.fat_g,
     }),
     { kcal: 0, protein_g: 0, carbs_g: 0, fat_g: 0 }
-  );
-
-  const handleQuickAdd = useCallback(
-    async (food: SavedFoodRow) => {
-      const db = await getDatabase();
-      await logQuickAdd(db, food, selectedDate);
-      await loadDayData();
-      await refreshEngine();
-    },
-    [selectedDate, loadDayData, refreshEngine]
   );
 
   const handleDelete = useCallback(
@@ -375,6 +392,26 @@ export function TodayScreen() {
 
   // R1's write side — opens the naming sheet for a grouped row's own
   // members (EntryList's swipe action).
+  // The one writer of `is_complete` in the app (see DayCompletenessNote's
+  // header for why this is a correction the owner reaches for rather than
+  // a prompt the app raises). `setDayIsComplete` first so the tap feels
+  // instant, then the reload overwrites it with what the database actually
+  // holds — the state is never the source of truth, only a preview of it.
+  //
+  // The engine refresh is not optional: this flag changes which days
+  // computeTDEE includes, so leaving it out would leave the TDEE range on
+  // screen describing a series the user just corrected.
+  const handleSetDayComplete = useCallback(
+    async (isComplete: boolean) => {
+      setDayIsComplete(isComplete);
+      const db = await getDatabase();
+      await intakeRepo.setComplete(db, selectedDate, isComplete);
+      await loadDayData();
+      await refreshEngine();
+    },
+    [selectedDate, loadDayData, refreshEngine]
+  );
+
   const handleRequestSaveAsTemplate = useCallback((group: MealGroup) => {
     setSaveTemplateTarget(group);
   }, []);
@@ -385,7 +422,7 @@ export function TodayScreen() {
       const db = await getDatabase();
       await saveEntriesAsTemplate(db, name, saveTemplateTarget.members);
       setSaveTemplateTarget(null);
-      const refreshed = await listMealTemplates(db, QUICK_ADD_LIMIT);
+      const refreshed = await listMealTemplates(db, TEMPLATE_LIMIT);
       setTemplates(refreshed);
     },
     [saveTemplateTarget]
@@ -414,8 +451,10 @@ export function TodayScreen() {
   // the weight prompt, the check-in banner, and the first-run welcome —
   // all capable of stacking on top of each other. Only the single
   // highest-priority one renders at a time; everything else on the
-  // screen (quick-add, active pots, the entry list) stays reachable and
-  // unaffected by this.
+  // screen (the date header, the repeat-yesterday row, the entry list)
+  // stays reachable and unaffected by this. The quick-add chip row and
+  // the active-pots row this comment used to name were both removed on
+  // the owner's instruction — saved foods belong in Foods, not on Today.
   //
   // Priority, highest first:
   //   1. An in-flight capture result — a scan finished while the user was
@@ -530,25 +569,19 @@ export function TodayScreen() {
           </>
         )}
 
-        {/* Action group: quick-add is "the highest value-per-line-of-code
-            element in the app" (PRD §9.1) — a clear gap sets it apart as
-            its own group rather than a continuation of the status block. */}
+        {/* Action group: templates and "repeat yesterday" are one-tap-then-
+            review, each with a mandatory ConfirmSheet beat (either can be
+            several items at once). Only rendered once there's actually
+            something to show — see each component's own early-return. */}
         <View style={styles.sectionSpacer} />
-        <QuickAddChips candidates={quickAdd} onTap={(food) => void handleQuickAdd(food)} />
-        {/* R1/R2 — same one-tap-then-review family as quick-add above, just
-            with a mandatory ConfirmSheet beat (a template/repeat can be
-            several items at once, unlike a single quick-add chip). Only
-            rendered once there's actually something to show — see each
-            component's own early-return. */}
         <TemplateChips templates={templates} onTap={(t) => void handleTapTemplate(t)} />
         {isViewingToday && (
           <RepeatYesterdayRow mealTypes={repeatableMealTypes} onTap={(mt) => void handleTapRepeatMeal(mt)} />
         )}
-        <ActivePotsRow />
 
         {/* Log group: today's entries are a review/reference list, the
             quietest section on the screen — same large gap to read as a
-            distinct group, not fused to the quick-add chips above it. */}
+            distinct group, not fused to the row above it. */}
         <View style={styles.sectionSpacer} />
         <EntryList
           entries={entries}
@@ -556,8 +589,21 @@ export function TodayScreen() {
           onDelete={(entry) => void handleDelete(entry)}
           onDeleteGroup={(mealGroupId) => void handleDeleteGroup(mealGroupId)}
           onChangeMealType={(entryIds, mealType) => void handleChangeMealType(entryIds, mealType)}
-          hasQuickAdd={quickAdd.length > 0}
           onSaveGroupAsTemplate={handleRequestSaveAsTemplate}
+        />
+
+        {/* Foot of the log, not its own section: "did I log everything"
+            is a question about the list directly above it, and putting it
+            anywhere more prominent would turn a correction into a prompt
+            (see DayCompletenessNote's header). It renders a visible note
+            whenever the day is flagged partial, so the exclusion can
+            never be something the user forgets they set. */}
+        <View style={styles.tightSpacer} />
+        <DayCompletenessNote
+          isToday={isViewingToday}
+          isComplete={dayIsComplete}
+          entryCount={entries.length}
+          onSetComplete={(next) => void handleSetDayComplete(next)}
         />
 
         <View style={styles.bottomPadding} />
@@ -666,7 +712,7 @@ const styles = StyleSheet.create({
   blockSpacer: {
     height: spacing.lg,
   },
-  // Separates distinct sections (status -> quick-add -> entry list) so
+  // Separates distinct sections (status -> next action -> entry list) so
   // the screen reads as grouped content instead of one even stack.
   sectionSpacer: {
     height: spacing.xl,

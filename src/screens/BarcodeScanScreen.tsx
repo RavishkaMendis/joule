@@ -101,7 +101,7 @@ import type { RootStackParamList } from '../lib/navigation';
 import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
 import { resolveCaptureDate } from '../lib/dateNav';
-import { lookupByBarcode, type CascadeMissReason } from '../lib/foodSources/lookupCascade';
+import { lookupByBarcode, describeCascadeMiss, type CascadeMissReason } from '../lib/foodSources/lookupCascade';
 import { INITIAL_SCAN_DEBOUNCE_STATE, recordSighting, shouldAcceptScan, type ScanDebounceState } from '../lib/foodSources/scanDebounce';
 import { generateId } from '../lib/ids';
 import { ConfirmSheet } from '../components/ConfirmSheet';
@@ -289,13 +289,7 @@ export function BarcodeScanScreen() {
         return;
       }
 
-      const message =
-        outcome.reason === 'not_found'
-          ? "Couldn't find that barcode in Open Food Facts."
-          : outcome.reason === 'network_error'
-            ? "Couldn't reach Open Food Facts — check your connection."
-            : 'Got an unexpected response looking that up.';
-      reportMiss(outcome.reason, message);
+      reportMiss(outcome.reason, describeCascadeMiss(outcome.reason));
     })().catch(() => {
       lookupInFlightRef.current = false;
       reportMiss('network_error', "Couldn't reach Open Food Facts — check your connection.");
@@ -316,11 +310,24 @@ export function BarcodeScanScreen() {
   }, [basket]);
 
   const goToLabelOcr = useCallback(() => {
-    // Owned by a different agent; route by name so this screen doesn't
-    // depend on that screen's module existing yet. The navigator wiring
-    // (App.tsx / navigation.ts) is done by the orchestrator.
-    navigation.navigate('LabelScan' as never);
-  }, [navigation]);
+    // ⚠️ `date` IS PASSED, and this was a real bug when it wasn't.
+    //
+    // This screen resolves its own capture date from the route (above,
+    // through `resolveCaptureDate`) and every other capture route is
+    // handed that date by TodayScreen when it is browsed to a past day.
+    // This one call omitted it, and the omission was silent rather than
+    // loud: React Navigation does not merge absent params from a previous
+    // instance, so `LabelScan` received `params === undefined`,
+    // `resolveCaptureDate(undefined)` fell back to TODAY, and a
+    // label-scanned backfill for a past day was written to today's
+    // `food_entry` and folded into today's `day_intake` rollup.
+    //
+    // The engine then saw a phantom intake on a day nothing was eaten and
+    // a missing log on the day that was — both wrong, no error shown, and
+    // the entry renders perfectly plausibly in the list, so it is
+    // unlikely to be noticed. Threading the date through is the whole fix.
+    navigation.navigate('LabelScan', { date });
+  }, [navigation, date]);
 
   // Hardware back during `looking_up` resolves the in-flight lookup back
   // to `scanning` explicitly rather than leaving an undefined spinner
@@ -383,12 +390,7 @@ export function BarcodeScanScreen() {
   // Empty-basket miss only (see header doc) — unchanged from the
   // pre-existing full-screen behaviour.
   if (state.phase === 'miss') {
-    const message =
-      state.reason === 'not_found'
-        ? "Couldn't find that barcode in Open Food Facts."
-        : state.reason === 'network_error'
-          ? "Couldn't reach Open Food Facts — check your connection."
-          : 'Got an unexpected response looking that up.';
+    const message = describeCascadeMiss(state.reason);
 
     return (
       <ConfirmSheet

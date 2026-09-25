@@ -24,6 +24,21 @@
 // from that entry and calls editFoodEntry instead of logManualEntry/
 // logQuickAdd — same screen, same date-threading, PRD §10 "everything
 // editable forever" including moving an entry to a different date.
+//
+// ── LIVE MACRO RECALCULATION (owner report) ──────────────────────────
+// "I cannot change the weight to recalculate the calories and the macros
+// accordingly. This is a mandatory feature — same for all logged food."
+//
+// The five numeric fields used to be five independent strings: typing a
+// new `grams` moved the gram figure and left kcal/protein/carbs/fat
+// exactly where they were, on both a freshly-logged food and an entry
+// being edited. They now scale from a retained per-100g basis via
+// src/lib/foodFormRecalc.ts, which is the same fix (and the same shape)
+// as the one pot ingredients already went through — see that module's
+// header for the full reasoning. The basis comes from a search result's
+// own `per100g` when one was tapped, or from the logged entry's own
+// stored numbers when editing, and a hand-typed row synthesizes one the
+// moment it's complete — so every one of those entry points recalculates.
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -45,15 +60,23 @@ import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
-import { todayLocalISO, relativeDayLabel } from '../lib/localDate';
+import { relativeDayLabel } from '../lib/localDate';
+import { resolveCaptureDate } from '../lib/dateNav';
 import * as foodRepo from '../db/repositories/foodRepo';
 import type { SavedFoodRow } from '../db/types';
 import { logManualEntry, logQuickAdd, editFoodEntry, deleteFoodEntry } from '../lib/foodEntryActions';
 import { searchLocal, searchRemote, afcdToEntry } from '../lib/foodSources/searchCascade';
 import type { AfcdFoodRow } from '../lib/foodSources/afcd';
-import type { PendingEntry } from '../lib/pendingEntry';
 import { parseRequiredNumber } from '../lib/numericInput';
+import {
+  applyFormGramsEdit,
+  applyFormMacroEdit,
+  basisFromLoggedNumbers,
+  macroStringsFromBasis,
+  type FoodFormValues,
+} from '../lib/foodFormRecalc';
 import { checkAtwaterConsistency, formatAtwaterNote } from '../lib/atwaterCheck';
+import { checkEnergyDensity, formatEnergyDensityProblem, type PendingEntry } from '../lib/pendingEntry';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'FoodEntry'>;
 type Route = RouteProp<RootStackParamList, 'FoodEntry'>;
@@ -69,7 +92,10 @@ type RemoteStatus = 'idle' | 'loading' | 'ok' | 'error';
 export function FoodEntryScreen() {
   const navigation = useNavigation<Nav>();
   const route = useRoute<Route>();
-  const date = route.params?.date ?? todayLocalISO();
+  // See dateNav.resolveCaptureDate — same route-param guard as
+  // WeightEntryScreen. Editing a past entry threads its own stored date
+  // through here, so this also covers the edit path, not just logging.
+  const date = resolveCaptureDate(route.params?.date);
   const entryId = route.params?.entryId;
   const isEditing = entryId !== undefined;
 
@@ -83,7 +109,10 @@ export function FoodEntryScreen() {
   const [entrySource, setEntrySource] = useState<'manual' | 'afcd' | 'barcode'>('manual');
 
   const [name, setName] = useState('');
-  const [fields, setFields] = useState<Record<NumField, string>>({
+  // The five numeric fields plus the per-100g basis they scale from — see
+  // src/lib/foodFormRecalc.ts. Held as one value so a grams edit rewrites
+  // the macros and the basis together, never in two competing setStates.
+  const [fields, setFields] = useState<FoodFormValues>({
     grams: '',
     kcal: '',
     protein_g: '',
@@ -103,12 +132,26 @@ export function FoodEntryScreen() {
       const existing = await foodRepo.getEntry(db, entryId);
       if (!cancelled && existing) {
         setName(existing.name);
+        // The entry being edited keeps its own numbers verbatim — this is
+        // an edit form, so nothing here is a derived figure to round.
+        // `per100g` is derived from those numbers (basisFromLoggedNumbers)
+        // so that changing grams on an ALREADY-LOGGED entry recalculates
+        // exactly the way changing grams on a fresh scan does — that was
+        // the owner-reported gap ("same for all logged food"). A 0 g entry
+        // yields no basis and simply behaves as it always did.
+        const basis = basisFromLoggedNumbers(existing.grams, {
+          kcal: existing.kcal,
+          protein_g: existing.protein_g,
+          carbs_g: existing.carbs_g,
+          fat_g: existing.fat_g,
+        });
         setFields({
           grams: String(existing.grams),
           kcal: String(Math.round(existing.kcal)),
           protein_g: String(Math.round(existing.protein_g)),
           carbs_g: String(Math.round(existing.carbs_g)),
           fat_g: String(Math.round(existing.fat_g)),
+          per100g: basis ?? undefined,
         });
       }
       if (!cancelled) setLoaded(true);
@@ -173,10 +216,17 @@ export function FoodEntryScreen() {
     return () => clearTimeout(timer);
   }, [query, isEditing]);
 
+  /**
+   * Every field edit goes through here. A grams edit rescales the macros
+   * from the row's basis; a macro edit keeps the typed text verbatim and
+   * (when the row is complete) makes the user's number the new basis —
+   * both per src/lib/foodFormRecalc.ts. A hand-edit is also what makes the
+   * entry "manual" again, so provenance and the basis move together.
+   */
   const setField = (field: NumField, value: string) => {
     setSelectedFood(null);
     setEntrySource('manual');
-    setFields((prev) => ({ ...prev, [field]: value }));
+    setFields((prev) => (field === 'grams' ? applyFormGramsEdit(prev, value) : applyFormMacroEdit(prev, field, value)));
   };
 
   const applySavedFood = (food: SavedFoodRow) => {
@@ -184,13 +234,18 @@ export function FoodEntryScreen() {
     setEntrySource('manual'); // saved_food entries always log via logQuickAdd/manual, never re-tagged afcd/barcode
     setName(food.name);
     const grams = food.default_grams;
-    const scale = grams / 100;
+    const per100g = {
+      kcal: food.kcal_per_100g,
+      protein_g: food.protein_per_100g,
+      carbs_g: food.carbs_per_100g,
+      fat_g: food.fat_per_100g,
+    };
     setFields({
       grams: String(grams),
-      kcal: String(Math.round(food.kcal_per_100g * scale)),
-      protein_g: String(Math.round(food.protein_per_100g * scale)),
-      carbs_g: String(Math.round(food.carbs_per_100g * scale)),
-      fat_g: String(Math.round(food.fat_per_100g * scale)),
+      ...macroStringsFromBasis(per100g, grams),
+      // The saved food's REAL per-100g values, so editing grams here
+      // rescales exactly (same convention as pendingEntryFromSavedFood).
+      per100g,
     });
     clearSearch();
   };
@@ -200,12 +255,25 @@ export function FoodEntryScreen() {
     setSelectedFood(null);
     setEntrySource(source);
     setName(entry.name);
+    // AFCD/OFF hits carry their own `per100g` — use it verbatim. The
+    // fallback derives a basis from the entry's own numbers rather than
+    // inventing a zero basis, which would silently zero every macro the
+    // first time the user touched grams.
+    const basis =
+      entry.per100g ??
+      basisFromLoggedNumbers(entry.grams, {
+        kcal: entry.kcal,
+        protein_g: entry.protein_g,
+        carbs_g: entry.carbs_g,
+        fat_g: entry.fat_g,
+      });
     setFields({
       grams: String(entry.grams),
       kcal: String(Math.round(entry.kcal)),
       protein_g: String(Math.round(entry.protein_g)),
       carbs_g: String(Math.round(entry.carbs_g)),
       fat_g: String(Math.round(entry.fat_g)),
+      per100g: basis ?? undefined,
     });
     clearSearch();
   };
@@ -263,10 +331,25 @@ export function FoodEntryScreen() {
     fat_g: fatField.valid ? fatField.value : null,
   });
 
+  // PRD §6's energy rail, applied to the ABSOLUTE kcal this form collects.
+  // Upstream lookups (barcode/OFF/label OCR) already run
+  // `isPlausibleKcalPer100g` before anything reaches this screen, but
+  // manual entry never did, and neither does a lookup result once the user
+  // edits a field — these four inputs are the last word on what gets
+  // written. A kJ panel typed into the kcal field (1,500 kcal for 100 g)
+  // saved clean before this, with the grams sitting right beside it and
+  // nothing comparing the two.
+  const gramsField = num('grams');
+  const densityProblem =
+    kcalField.valid && gramsField.valid && (gramsField.value as number) > 0
+      ? checkEnergyDensity(kcalField.value as number, gramsField.value as number)
+      : null;
+
   const canSave =
     name.trim().length > 0 &&
     num('grams').valid &&
     (num('grams').value as number) > 0 &&
+    densityProblem === null &&
     isNonNegative('kcal') &&
     isNonNegative('protein_g') &&
     isNonNegative('carbs_g') &&
@@ -436,6 +519,35 @@ export function FoodEntryScreen() {
           <NumericField label="Carbs g" value={fields.carbs_g} onChange={(v) => setField('carbs_g', v)} />
           <NumericField label="Fat g" value={fields.fat_g} onChange={(v) => setField('fat_g', v)} />
         </View>
+
+        {/* Says out loud what the form is doing: with a per-100g rate known,
+            changing the grams field rewrites the calories and macros below
+            it (foodFormRecalc.ts). The owner's report was that the
+            recalculation "doesn't calculate at all" — showing the rate it
+            calculates FROM is the honest, checkable version of that claim.
+            Quiet and factual, not an alert (PRD §10). */}
+        {fields.per100g && (
+          <Text style={styles.basisNote}>
+            {Math.round(fields.per100g.kcal)} kcal/100 g — change the grams and the calories and macros recalculate.
+          </Text>
+        )}
+
+        {/* Blocking, unlike the Atwater note below it, and the difference
+            is deliberate. Atwater compares two of the user's own numbers
+            against each other and is often just a rounding disagreeing —
+            offerable, never enforced. This one says the entry is not a
+            food: nothing edible exceeds 900 kcal/100 g, so the number
+            cannot be what the user meant, and saving it would put a ~4x
+            error straight into the day's intake (PRD §6 names this exact
+            trap). Same shape as the rail the barcode and OCR paths
+            already enforce. */}
+        {densityProblem !== null && (
+          <View style={styles.atwaterNote}>
+            <Text style={styles.atwaterNoteText} accessibilityLiveRegion="polite">
+              {formatEnergyDensityProblem(densityProblem, num('grams').value as number, num('kcal').value as number)}
+            </Text>
+          </View>
+        )}
 
         {atwater.status === 'mismatch' && (
           <View style={styles.atwaterNote}>
@@ -679,6 +791,11 @@ const styles = StyleSheet.create({
   },
   numericField: {
     flex: 1,
+  },
+  basisNote: {
+    ...type.small,
+    color: colors.textSecondary,
+    marginTop: spacing.xs,
   },
   atwaterNote: {
     backgroundColor: colors.surface,

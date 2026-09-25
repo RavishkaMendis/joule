@@ -51,6 +51,7 @@
 
 import type { EntryConfidence, PotRow } from '../db/types';
 import type { PotIngredient } from '../db/repositories/potRepo';
+import { ENTRY_CONFIDENCE_LEVELS } from './confidenceLabels';
 
 /** Version tag. A future format change makes this JOULE-POT/2/ and old codes are rejected with a clear message rather than misread. */
 export const POT_SHARE_PREFIX = 'JOULE-POT/1/';
@@ -93,7 +94,10 @@ type SharePayload = {
   i: ShareIngredient[];
 };
 
-const CONFIDENCE_VALUES: readonly EntryConfidence[] = ['exact', 'high', 'medium', 'low'];
+// The shared list, not a local copy (src/lib/confidenceLabels.ts). This
+// one is the validation source for an incoming share code, so a drift here
+// would reject a code this app itself produced.
+const CONFIDENCE_VALUES: readonly EntryConfidence[] = ENTRY_CONFIDENCE_LEVELS;
 
 /**
  * FNV-1a, 32-bit, as 8 hex characters. Not a cryptographic hash and not

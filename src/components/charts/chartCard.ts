@@ -26,7 +26,12 @@ export const chartCard = StyleSheet.create({
   container: {
     ...surfaceCard,
     marginHorizontal: spacing.lg,
-    marginBottom: spacing.md,
+    // design/Trends.dc.html stacks its panels on a 32px gap
+    // (design/canvas.json: 8 within a group / 24 between blocks / 32
+    // between sections). These eight panels are peer sections, so they
+    // get the section step — a uniform 16 here is what made the page
+    // read as one undifferentiated column.
+    marginBottom: spacing.xl,
   },
   headerRow: {
     flexDirection: 'row',
@@ -38,6 +43,14 @@ export const chartCard = StyleSheet.create({
     ...type.bodyStrong,
     color: colors.text,
   },
+  // The right-hand figure (`2,510 ± 90`, `−0.42 kg/wk`) is a number the
+  // user actually reads, on every Trends panel and three Train ones.
+  //
+  // ⚠️ design/Trends.dc.html draws it at `#6b6b6e` (`textTertiary`), and
+  // this deliberately does NOT follow the mock. Measured: `#6b6b6e` at
+  // 13px is 3.41:1 against `colors.surface` and 3.95:1 against `#000`,
+  // both under the 4.5:1 WCAG AA floor for normal text; `textSecondary`
+  // is 6.94:1. A footnote may sit at tertiary, a headline figure may not.
   subtitle: {
     ...type.caption,
     ...numeric,

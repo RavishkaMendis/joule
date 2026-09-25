@@ -66,7 +66,3 @@ export async function getByDate(db: Database, date: string): Promise<ExternalEst
 export async function getAll(db: Database): Promise<ExternalEstimateRow[]> {
   return db.getAllAsync<ExternalEstimateRow>('SELECT * FROM external_estimate ORDER BY date ASC');
 }
-
-export async function deleteEstimate(db: Database, date: string): Promise<void> {
-  await db.runAsync('DELETE FROM external_estimate WHERE date = ?', [date]);
-}

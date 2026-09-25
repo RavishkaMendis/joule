@@ -1,0 +1,367 @@
+// ═══════════════════════════════════════════════════════════════════════
+// designInvariants — the UI rules that are algorithmic, not aesthetic.
+//
+// CLAUDE.md ("UI rules that are algorithmic, not aesthetic") and PRD §10
+// state four rules that are not styling preferences but engine-integrity
+// rules wearing a styling costume:
+//
+//   1. No streaks, no guilt, NO RED. Over-target renders identically to
+//      under-target. If the UI implies a missed day is a failure, the
+//      user starts logging dishonestly to protect a number, which poisons
+//      the engine's input.
+//   2. Confidence is always visible, as weight/opacity — never a
+//      traffic light (red/amber/green reads as "wrong/right").
+//   3. Expenditure is always a range.
+//   4. ~ marks an estimate.
+//
+// The redesign brief (design/canvas.json) restates these as
+// "unchanged and non-negotiable". They were previously enforced only by
+// convention and by a paragraph of prose in theme.ts — which means the
+// next person to add a colour, or to "fix" an over-budget macro bar, can
+// regress them without a single test going red.
+//
+// This file makes them assertable. It deliberately tests the PALETTE and
+// the pure helpers rather than rendering components: this repo's Jest
+// config has no @testing-library/react-native (see macroProgress.test.ts's
+// note), and a palette assertion is strictly stronger anyway — it cannot
+// be satisfied by a component that merely happens not to hit the branch.
+// ═══════════════════════════════════════════════════════════════════════
+
+import { colors, type as typeScale } from '../theme';
+import { computeMacroProgress } from '../macroProgress';
+import { ENTRY_CONFIDENCE_LEVELS, confidenceLabel } from '../confidenceLabels';
+
+/**
+ * Relative luminance, sRGB, WCAG 2.1 §relative luminance. Used only to
+ * assert ORDERING within a ladder (is this step brighter than that one),
+ * never as a contrast ratio — the palette is a dark theme with a
+ * deliberately narrow tonal range and standard contrast thresholds do not
+ * apply to it.
+ */
+function luminance(hex: string): number {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex);
+  if (!m) throw new Error(`not a 6-digit hex colour: ${hex}`);
+  const value = parseInt(m[1], 16);
+  const channels = [(value >> 16) & 255, (value >> 8) & 255, value & 255].map((c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+}
+
+/** Hue in degrees, or null for a fully desaturated colour. */
+function hue(hex: string): number | null {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex);
+  if (!m) throw new Error(`not a 6-digit hex colour: ${hex}`);
+  const value = parseInt(m[1], 16);
+  const r = ((value >> 16) & 255) / 255;
+  const g = ((value >> 8) & 255) / 255;
+  const b = (value & 255) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const delta = max - min;
+  if (delta === 0) return null;
+
+  let h: number;
+  if (max === r) h = 60 * (((g - b) / delta) % 6);
+  else if (max === g) h = 60 * ((b - r) / delta + 2);
+  else h = 60 * ((r - g) / delta + 4);
+  return (h + 360) % 360;
+}
+
+/** Saturation, 0..1 (HSV). */
+function saturation(hex: string): number {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex);
+  if (!m) throw new Error(`not a 6-digit hex colour: ${hex}`);
+  const value = parseInt(m[1], 16);
+  const r = ((value >> 16) & 255) / 255;
+  const g = ((value >> 8) & 255) / 255;
+  const b = (value & 255) / 255;
+  const max = Math.max(r, g, b);
+  return max === 0 ? 0 : (max - Math.min(r, g, b)) / max;
+}
+
+/** The accent is the one sanctioned hue; it is a link/action colour, never a verdict. */
+const ACCENT_HUE = 210;
+
+/**
+ * The palette's translucent entries. They are rgba(), so the hex sweeps
+ * below cannot parse them.
+ *
+ * They are NOT filtered out by name and forgotten: the set of non-hex
+ * keys is asserted to be exactly this list (see "the translucent colours
+ * are black scrims"). A future `colors.danger = 'rgba(255,59,48,0.5)'`
+ * would therefore fail that assertion rather than sliding past every
+ * other check in this file — which is what a bare `.filter(name =>
+ * name !== 'overlay')` would have allowed.
+ */
+const TRANSLUCENT_KEYS = ['overlay', 'cameraScrim'] as const;
+
+/**
+ * Every opaque colour reachable on screen, flattened. If a future change
+ * adds `colors.danger = '#ff453a'` to "fix" an over-budget state, the
+ * first test here fails.
+ */
+const everyColour: [string, string][] = [
+  ...Object.entries(colors)
+    .filter(([name]) => name !== 'confidence' && !(TRANSLUCENT_KEYS as readonly string[]).includes(name))
+    .map(([name, value]): [string, string] => [name, String(value)]),
+  ...ENTRY_CONFIDENCE_LEVELS.map(
+    (level): [string, string] => [`confidence.${level}`, colors.confidence[level]]
+  ),
+];
+
+/**
+ * How far off pure grey a "neutral" tone may sit. The palette is not
+ * achromatic: the mid greys carry a deliberate slight cool cast
+ * (#a0a0a3, #6b6b6e are R≈G, B a few points higher — the standard dark-UI
+ * grey ramp, which reads as calmer against OLED black than a dead grey).
+ * Measured worst case in the current palette is 4.3% saturation, so 6%
+ * leaves room for taste but not for a cast you can actually name.
+ */
+const NEUTRAL_SATURATION_CEILING = 0.06;
+
+/** Where a cool grey's hue lands. Blue, near enough — never warm. */
+const COOL_GREY_HUE_RANGE = [180, 280] as const;
+
+describe('no red: the palette contains no alarm hue', () => {
+  it('exposes no colour in the red/warning hue band', () => {
+    const offenders = everyColour
+      .map(([name, hex]) => ({ name, hex, h: hue(hex), s: saturation(hex) }))
+      // Red sits near 0°/360°; amber/orange near 20–45°. Green (a "good"
+      // traffic-light signal) near 90–170°. Anything saturated enough to
+      // read as a hue at all, in those bands, is a verdict colour.
+      .filter(({ h, s }) => h !== null && s > 0.2 && (h < 70 || h > 290 || (h > 80 && h < 175)));
+
+    expect(offenders).toEqual([]);
+  });
+
+  it('the only saturated colour is the accent, and it is a blue', () => {
+    const saturated = everyColour.filter(([, hex]) => saturation(hex) > 0.2).map(([name]) => name);
+    expect(saturated).toEqual(['accent']);
+
+    const [lo, hi] = COOL_GREY_HUE_RANGE;
+    const accentHue = hue(colors.accent);
+    expect(accentHue).not.toBeNull();
+    expect(accentHue as number).toBeGreaterThanOrEqual(lo);
+    expect(accentHue as number).toBeLessThanOrEqual(ACCENT_HUE + 30);
+    // `hi` is used in the assertion above; nothing here asserts it against
+    // a literal, which would be a tautology.
+    expect(hi).toBeGreaterThanOrEqual(ACCENT_HUE + 30);
+  });
+
+  it('every colour except the accent is a grey, and any cast it carries is cool — never warm', () => {
+    // ⚠️ This sweeps EVERY opaque colour in the palette, not a hand-listed
+    // set. An earlier version checked a hardcoded 11-key list, which left a
+    // real escape hatch: a NEW colour that is warm but under the alarm
+    // sweep's saturation threshold — `surfaceWarm = '#221d1d'` (hue 0°,
+    // saturation 0.147) — passed the hue-band test above AND was absent
+    // from the list, so it was never hue-checked at all. Deriving the set
+    // from the palette closes that.
+    const nonAccent = everyColour.filter(([name]) => name !== 'accent');
+    // Vacuity guard: if the palette flattening ever stops producing
+    // entries, the loop below would pass while asserting nothing.
+    expect(nonAccent.length).toBeGreaterThanOrEqual(10);
+
+    for (const [name, hex] of nonAccent) {
+      expect([name, saturation(hex) <= NEUTRAL_SATURATION_CEILING]).toEqual([name, true]);
+
+      // The load-bearing half: a warm cast (hue < 180 or > 280) is what a
+      // red/amber tint looks like once it is subtle enough to pass a
+      // saturation check. This is the assertion that catches someone
+      // nudging the greys warm to "soften" the theme.
+      const h = hue(hex);
+      if (h !== null) {
+        expect([name, h >= COOL_GREY_HUE_RANGE[0] && h <= COOL_GREY_HUE_RANGE[1]]).toEqual([name, true]);
+      }
+    }
+  });
+
+  it('the translucent colours are black scrims, and there are exactly two', () => {
+    // The guard on the guard: the hex sweeps above skip every non-hex
+    // entry, so a new translucent colour would be invisible to all of
+    // them. This asserts the skipped set is exactly the known list —
+    // naming a new one here is a deliberate act, not an accident.
+    const nonHex = Object.entries(colors)
+      .filter(([name, value]) => name !== 'confidence' && !/^#[0-9a-f]{6}$/i.test(String(value)))
+      .map(([name]) => name)
+      .sort();
+    expect(nonHex).toEqual([...TRANSLUCENT_KEYS].sort());
+
+    // Both are pure black at partial alpha — a scrim over content, never
+    // a tint. A coloured scrim would darken toward a hue, which is the
+    // "verdict" signal this whole file exists to prevent.
+    expect(colors.overlay).toBe('rgba(0,0,0,0.6)');
+    expect(colors.cameraScrim).toBe('rgba(0,0,0,0.55)');
+  });
+});
+
+describe('no guilt: over-target and under-target are visually identical', () => {
+  it('a bar past its target fills exactly as far as a bar at its target', () => {
+    const atTarget = computeMacroProgress(165, 165);
+    const wellOver = computeMacroProgress(400, 165);
+    const absurdlyOver = computeMacroProgress(10_000, 165);
+
+    expect(wellOver.fillFraction).toBe(atTarget.fillFraction);
+    expect(absurdlyOver.fillFraction).toBe(atTarget.fillFraction);
+    expect(atTarget.fillFraction).toBe(1);
+  });
+
+  it('isOverTarget is the ONLY thing that differs, and it drives no palette entry', () => {
+    const over = computeMacroProgress(400, 165);
+    const under = computeMacroProgress(100, 165);
+
+    // The flag exists for accessibility labels. Nothing in the palette is
+    // keyed on it, so the two states cannot diverge in colour — asserted
+    // by confirming there is no such colour to key on.
+    expect(over.isOverTarget).toBe(true);
+    expect(under.isOverTarget).toBe(false);
+
+    // Named exactly, not by a loose regex — `overlay` is a scrim and
+    // contains the substring "over", so /over/ would have flagged it.
+    const verdictColourNames = Object.keys(colors).filter((k) =>
+      [
+        'danger',
+        'warning',
+        'warn',
+        'error',
+        'success',
+        'good',
+        'bad',
+        'overTarget',
+        'underTarget',
+        'over',
+        'under',
+        'streak',
+      ].includes(k)
+    );
+    expect(verdictColourNames).toEqual([]);
+  });
+
+  it('progress is monotonic and clamps, so "more over" never draws longer', () => {
+    const fractions = [0, 82.5, 165, 165.001, 330, 5000].map(
+      (v) => computeMacroProgress(v, 165).fillFraction
+    );
+    for (let i = 1; i < fractions.length; i++) {
+      expect(fractions[i]).toBeGreaterThanOrEqual(fractions[i - 1]);
+      expect(fractions[i]).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('no target means no bar at all, never a 0% or 100% one', () => {
+    const none = computeMacroProgress(120, null);
+    expect(none.fillFraction).toBe(0);
+    expect(none.isOverTarget).toBe(false);
+    // A zero target is also "no target" — it must not divide by zero and
+    // must not render a maximally-full bar.
+    expect(computeMacroProgress(120, 0).fillFraction).toBe(0);
+  });
+});
+
+describe('confidence is always visible, as a ladder not a traffic light', () => {
+  it('every confidence level has a distinct colour', () => {
+    const hexes = ENTRY_CONFIDENCE_LEVELS.map((level) => colors.confidence[level]);
+    expect(new Set(hexes).size).toBe(ENTRY_CONFIDENCE_LEVELS.length);
+  });
+
+  it('the ladder is monotonic in brightness, so it reads as fading weight', () => {
+    const ordered = ENTRY_CONFIDENCE_LEVELS.map((level) => colors.confidence[level]);
+    const lums = ordered.map(luminance);
+    for (let i = 1; i < lums.length; i++) {
+      // ENTRY_CONFIDENCE_LEVELS runs most-confident first; each step down
+      // must be strictly dimmer, never brighter — a non-monotonic ladder
+      // would make a lower-confidence entry visually louder.
+      expect(lums[i]).toBeLessThan(lums[i - 1]);
+    }
+  });
+
+  it('opacity carries the signal, not colour: the ladder varies in brightness ALONE', () => {
+    // The stronger form of "no hue". It is not enough that each step is
+    // grey-ish — the ladder must be the *same* hue at the *same*
+    // saturation, so that the only thing distinguishing an exact entry
+    // from a low-confidence one is how bright it is. If a step drifted
+    // warmer or more saturated than its neighbours, confidence would
+    // start reading as a colour judgement, which is the traffic light
+    // PRD §10 bans.
+    const ladders = ENTRY_CONFIDENCE_LEVELS.map((level) => {
+      const hex = colors.confidence[level];
+      return { level, hue: hue(hex), saturation: saturation(hex), luminance: luminance(hex) };
+    });
+
+    const saturations = ladders.map((l) => l.saturation);
+
+    // Every hued step shares one hue. `exact` measures as achromatic
+    // (hue null) because it is `#f2f2f2` — byte-identical to colors.text,
+    // which is deliberate, since an exact entry IS the app's body text
+    // brightness. So the rule is "one hue, optionally plus a truly
+    // achromatic step" — a second *distinct* hue would mean the ladder had
+    // started colour-coding, which is the thing being prevented.
+    const huedHues = [...new Set(ladders.map((l) => l.hue).filter((h) => h !== null))];
+    expect(huedHues.length).toBeLessThanOrEqual(1);
+    if (huedHues.length === 1) {
+      expect(huedHues[0]).toBeGreaterThanOrEqual(COOL_GREY_HUE_RANGE[0]);
+      expect(huedHues[0]).toBeLessThanOrEqual(COOL_GREY_HUE_RANGE[1]);
+    }
+
+    // ...at one saturation, to within rounding in the hex byte.
+    expect(Math.max(...saturations) - Math.min(...saturations)).toBeLessThan(0.02);
+
+    // And it is that constant hue, not brightness, that is doing nothing:
+    // luminosity spans a wide range across the same four colours.
+    const lums = ladders.map((l) => l.luminance);
+    expect(Math.max(...lums) - Math.min(...lums)).toBeGreaterThan(0.3);
+  });
+
+  it('every level is labelled distinctly, so colour is never the only channel', () => {
+    // Distinctness, not non-emptiness. `confidenceLabel(level).length > 0`
+    // would still pass if two levels collapsed onto the same word — which
+    // is exactly the drift confidenceLabels.ts was extracted to stop (it
+    // found two vocabularies that had already diverged). Checked in both
+    // registers, since the sheet and the inline badge word things
+    // differently on purpose.
+    for (const register of ['sheet', 'inline'] as const) {
+      const labels = ENTRY_CONFIDENCE_LEVELS.map((level) => confidenceLabel(level, register));
+      expect(labels.every((l) => l.trim().length > 0)).toBe(true);
+      expect([register, new Set(labels).size]).toEqual([register, ENTRY_CONFIDENCE_LEVELS.length]);
+    }
+  });
+});
+
+describe('typography: the redesign scale is actually in the tokens', () => {
+  it('the hero is the 64px step and nothing else is', () => {
+    expect(typeScale.hero.fontSize).toBe(64);
+    const others = Object.entries(typeScale).filter(([name]) => name !== 'hero');
+    for (const [, style] of others) {
+      expect(style.fontSize).toBeLessThan(64);
+    }
+  });
+
+  it('the body of the scale tightens to 28 / 20 / 16 / 13 / 11', () => {
+    expect([
+      typeScale.h1.fontSize,
+      typeScale.h2.fontSize,
+      typeScale.body.fontSize,
+      typeScale.caption.fontSize,
+      typeScale.small.fontSize,
+    ]).toEqual([28, 20, 16, 13, 11]);
+  });
+
+  it('headings carry negative tracking, and section labels positive', () => {
+    // -0.02em on headings (design/canvas.json "type"); the section label
+    // is the one place tracking opens up, because uppercase at 11px
+    // otherwise sets as a solid block.
+    for (const key of ['display', 'h1', 'h2'] as const) {
+      expect(typeScale[key].letterSpacing).toBeLessThan(0);
+    }
+    expect(typeScale.sectionLabel.letterSpacing).toBeGreaterThan(0);
+    expect(typeScale.sectionLabel.textTransform).toBe('uppercase');
+  });
+
+  it('tracking is the declared em value pre-multiplied, not an arbitrary number', () => {
+    // React Native's letterSpacing is absolute points, so the brief's
+    // -0.02em has to be pre-multiplied per size. If someone edits a
+    // fontSize without the tracking, the ratio drifts — this catches it.
+    expect(typeScale.h1.letterSpacing).toBeCloseTo(typeScale.h1.fontSize * -0.02, 5);
+    expect(typeScale.h2.letterSpacing).toBeCloseTo(typeScale.h2.fontSize * -0.02, 5);
+  });
+});

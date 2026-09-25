@@ -90,8 +90,8 @@ export async function pendingEntriesFromTemplate(db: Database, mealTemplateId: s
 }
 
 /**
- * Frequency-ranked templates for the picker — same "most-used-first,
- * recency tiebreak" shape as `foodRepo.getQuickAddCandidates`.
+ * Frequency-ranked templates for the picker — the same "most-used-first,
+ * recency tiebreak" shape as `foodRepo.searchSavedFood`.
  */
 export async function listTemplates(db: Database, limit = 50): Promise<MealTemplateRow[]> {
   return mealTemplateRepo.listTemplates(db, limit);

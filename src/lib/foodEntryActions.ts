@@ -132,9 +132,10 @@ export function pendingEntryFromSavedFood(savedFood: SavedFoodRow): PendingEntry
  * `ConfirmSheet` has logged it via `pendingEntryFromSavedFood` above.
  * ConfirmSheet's own `foodRepo.addEntry` write has no idea a given
  * `PendingEntry` originated from an existing `saved_food` row — this is
- * called explicitly from FoodsScreen's confirmation callback so quick-add
- * ranking (`foodRepo.getQuickAddCandidates`) keeps adapting from this
- * path exactly as it already does for one-tap `logQuickAdd` chips.
+ * called explicitly from FoodsScreen's confirmation callback so the
+ * saved-food list's most-used-first ordering (`foodRepo.searchSavedFood`)
+ * keeps adapting from this path exactly as it already does for one-tap
+ * `logQuickAdd`.
  */
 export async function recordSavedFoodUse(db: Database, savedFoodId: string, usedAt: number = Date.now()): Promise<void> {
   await foodRepo.incrementUse(db, savedFoodId, usedAt);

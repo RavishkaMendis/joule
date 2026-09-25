@@ -391,7 +391,28 @@ export async function importDayIntakeCsv(db: Database, csvText: string): Promise
       errors.push('row missing required "date" field, skipped');
       continue;
     }
-    const kcal = parseNumber(row.kcal ?? '', 'kcal', errors) ?? 0;
+    // ⚠️ kcal is REQUIRED, and this is not the same rule as the macros
+    // below it. A day-intake row IS the day's energy; a row that doesn't
+    // carry one is not an observation of anything. `?? 0` used to write a
+    // genuine 0 kcal day_intake row (and a matching 0 kcal food_entry
+    // row) for any CSV whose kcal column was missing or unreadable — the
+    // exact "one phantom zero-calorie day corrupts an entire window"
+    // shape CLAUDE.md names, made worse here because `is_complete` is
+    // taken straight from the CSV, so the day was usually marked
+    // complete too. Skipping with an error is the honest outcome: the
+    // user is told which date was dropped and why, and nothing enters the
+    // engine's intake window claiming to be measured.
+    //
+    // Macros keep `?? 0`, deliberately. They are allowed to be absent from
+    // a day's record, 0g is a meaningful reading of them, they never reach
+    // the TDEE engine (only kcal does), and this row already carries
+    // confidence 'medium' so nothing downstream presents them as measured
+    // facts.
+    const kcal = parseNumber(row.kcal ?? '', 'kcal', errors);
+    if (kcal === null) {
+      errors.push(`row for "${row.date}" has no usable kcal value, skipped`);
+      continue;
+    }
     const protein_g = parseNumber(row.protein_g ?? '', 'protein_g', errors) ?? 0;
     const carbs_g = parseNumber(row.carbs_g ?? '', 'carbs_g', errors) ?? 0;
     const fat_g = parseNumber(row.fat_g ?? '', 'fat_g', errors) ?? 0;

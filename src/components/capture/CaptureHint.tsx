@@ -16,7 +16,7 @@ const styles = StyleSheet.create({
   hint: {
     ...type.body,
     color: colors.text,
-    backgroundColor: 'rgba(0,0,0,0.55)',
+    backgroundColor: colors.cameraScrim,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
     borderRadius: radii.sm,

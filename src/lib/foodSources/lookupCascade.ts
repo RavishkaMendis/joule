@@ -25,11 +25,40 @@ import type { SavedFoodRow } from '../../db/types';
 import type { PendingEntry } from '../pendingEntry';
 import { lookupBarcode, type OffLookupResult } from './openFoodFacts';
 
-export type CascadeMissReason = 'not_found' | 'network_error' | 'invalid_response';
+/**
+ * Why a lookup came back empty. `energy_unknown` is the one that is not a
+ * network or data-availability problem: OFF knows the product, it just
+ * has no usable energy figure for it. It is a distinct reason rather than
+ * being folded into `not_found` because the thing the user should do
+ * about it is different — "scan the label" is genuinely the fix, and OFF
+ * having the product is why the macros it does have aren't worth logging
+ * blind (see openFoodFacts.ts's `productToPendingEntry`).
+ */
+export type CascadeMissReason = 'not_found' | 'network_error' | 'invalid_response' | 'energy_unknown';
 
 export type CascadeResult =
   | { ok: true; entry: PendingEntry; hitSource: 'saved_food' | 'afcd' | 'open_food_facts' }
   | { ok: false; reason: CascadeMissReason };
+
+/**
+ * The one place a typed miss becomes a sentence the user reads. Extracted
+ * because all three scan surfaces (barcode, pot barcode, the empty-basket
+ * miss) each carried their own copy of the same ternary chain, which is
+ * exactly how a newly-added reason ends up rendering as the catch-all
+ * "unexpected response" on two screens out of three.
+ */
+export function describeCascadeMiss(reason: CascadeMissReason): string {
+  switch (reason) {
+    case 'not_found':
+      return "Couldn't find that barcode in Open Food Facts.";
+    case 'network_error':
+      return "Couldn't reach Open Food Facts — check your connection.";
+    case 'energy_unknown':
+      return 'That product is listed, but without an energy figure we can trust — the label has it.';
+    case 'invalid_response':
+      return 'Got an unexpected response looking that up.';
+  }
+}
 
 function savedFoodToPendingEntry(row: SavedFoodRow): PendingEntry {
   const per100g = {

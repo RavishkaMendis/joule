@@ -103,8 +103,36 @@ describe('resolveCaptureDate — the capture-route (barcode/label/photo/voice) d
     expect(resolveCaptureDate(today)).toBe(today);
   });
 
-  it('never bypasses the future-logging guardrail even if a bad/future param arrives', () => {
+  it('never bypasses the future-logging guardrail even if a future param arrives', () => {
     const tomorrow = addLocalDaysISO(today, 1);
     expect(resolveCaptureDate(tomorrow)).toBe(today);
+  });
+
+  // The two screens this guard was added to (FoodEntryScreen,
+  // WeightEntryScreen) previously did `route.params?.date ??
+  // todayLocalISO()` with no clamp AND no shape check, so each of these
+  // strings used to reach `food_entry.date` / `weight_log.date` verbatim.
+  // `clampToToday` is a string comparison, so it only ever caught the ones
+  // that happen to sort above today — note `'garbage'` clamping below is
+  // luck, not coverage, which is why the shape is checked before the
+  // comparison rather than instead of it.
+  it('AUDIT FIX: treats a malformed param as absent rather than writing it through', () => {
+    // Sorts below every real date, so the old comparison let these pass.
+    expect(resolveCaptureDate('')).toBe(today);
+    expect(resolveCaptureDate('!')).toBe(today);
+    expect(resolveCaptureDate('0000-00-00')).toBe(today);
+    // A shape-valid but impossible day.
+    expect(resolveCaptureDate('2026-02-30')).toBe(today);
+    // Sorts above today, so this one clamped before too — asserted so the
+    // new shape check can never regress into passing it straight through.
+    expect(resolveCaptureDate('garbage')).toBe(today);
+    expect(resolveCaptureDate('2026-09-05T00:00:00Z')).toBe(today);
+  });
+
+  it('still passes a genuinely valid past date through unchanged', () => {
+    // The guard above must reject only what is not a date, never clamp a
+    // real backfill — PRD §10's "everything editable forever".
+    const lastYear = addLocalDaysISO(today, -365);
+    expect(resolveCaptureDate(lastYear)).toBe(lastYear);
   });
 });

@@ -46,6 +46,7 @@ import { Pressable, Text, View, StyleSheet } from 'react-native';
 import Swipeable from 'react-native-gesture-handler/Swipeable';
 import { colors, numeric, radii, spacing, type } from '../lib/theme';
 import { confidenceStripe } from '../lib/cardStyle';
+import { confidenceRank } from '../lib/confidenceLabels';
 import type { EntryConfidence, FoodEntryRow, MealType } from '../db/types';
 import { type MealGroup } from '../lib/mealGrouping';
 import { groupEntriesBySection, type MealSection } from '../lib/mealSections';
@@ -55,10 +56,12 @@ import { MealTypeSheet } from './MealTypeSheet';
 // Worst-case (least confident) tier wins for a collapsed group's stripe —
 // a group is only as trustworthy as its least-certain component, and
 // showing the group's best tier would hide that from the collapsed view.
-const CONFIDENCE_RANK: Record<EntryConfidence, number> = { low: 0, medium: 1, high: 2, exact: 3 };
 function worstConfidence(members: FoodEntryRow[]): EntryConfidence {
+  // `confidenceRank` (lower is more trustworthy) rather than a local rank
+  // table — this file used to carry its own copy, so reordering one of the
+  // two would have silently changed which tier a collapsed group reports.
   return members.reduce<EntryConfidence>(
-    (worst, m) => (CONFIDENCE_RANK[m.confidence] < CONFIDENCE_RANK[worst] ? m.confidence : worst),
+    (worst, m) => (confidenceRank(m.confidence) > confidenceRank(worst) ? m.confidence : worst),
     'exact'
   );
 }
@@ -76,8 +79,6 @@ type Props = {
   onDeleteGroup: (mealGroupId: string) => void;
   /** Reassigns meal_type for every id in `entryIds` at once — a single entry (standalone row) or every member of a collapsed group (whole-row reassignment, see file header). */
   onChangeMealType: (entryIds: string[], mealType: MealType) => void;
-  /** Whether QuickAddChips is currently rendering any chips above this list — changes the empty-state copy so it never references a chip row that isn't there yet (e.g. a brand-new install with no saved foods). */
-  hasQuickAdd?: boolean;
   /**
    * R1 — "save this meal as a template" (competitive gap). Only offered on
    * a GROUPED row: a standalone single-item entry is already one tap away
@@ -101,7 +102,6 @@ export function EntryList({
   onDelete,
   onDeleteGroup,
   onChangeMealType,
-  hasQuickAdd = false,
   onSaveGroupAsTemplate,
 }: Props) {
   const [sheetTarget, setSheetTarget] = useState<SheetTarget | null>(null);
@@ -110,9 +110,14 @@ export function EntryList({
     return (
       <View style={styles.emptyContainer}>
         <Text style={styles.emptyText}>Nothing logged yet today.</Text>
-        <Text style={styles.emptySubtext}>
-          {hasQuickAdd ? 'Use a quick-add chip above, or tap + to log your first meal.' : 'Tap + to log your first meal.'}
-        </Text>
+        {/* Named as a second option rather than a hint to hunt for a chip
+            row above — there is no longer one there (saved foods moved
+            wholly to the Foods tab; see TodayScreen's header). Copy is
+            unconditional now: it used to branch on whether the old
+            quick-add chip row (since deleted, see TodayScreen's header)
+            happened to be rendering, which was the only reason it could
+            ever mention a control that wasn't on screen. */}
+        <Text style={styles.emptySubtext}>Tap + to log your first meal, or add a saved food from the Foods tab.</Text>
       </View>
     );
   }

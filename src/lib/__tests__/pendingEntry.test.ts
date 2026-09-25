@@ -14,9 +14,12 @@ import {
   applyGramsEdit,
   applyMultiplierWithPromotion,
   applyQuantityMultiplier,
+  checkEnergyDensity,
+  formatEnergyDensityProblem,
   formatServingQuantity,
   getBaseline,
   initializeServingDisplay,
+  isPlausibleKcalPer100g,
   pendingEntryFromQuickAdd,
   promoteConfidenceForUserQuantity,
   QUICK_ADD_PRESETS,
@@ -648,5 +651,169 @@ describe('formatServingQuantity', () => {
 
   it('rounds the gram readout to the nearest whole gram', () => {
     expect(formatServingQuantity(1, 29.6)).toBe('1 serving · 30 g');
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════
+// THE OWNER'S ACTUAL COMPLAINT, AS A KEYSTROKE SEQUENCE.
+//
+// "Still issue after scanning barcode and changing weight it doesn't Auto
+// calculate. This is same for all 'logged food' — I cannot change the
+// weight to recalculate the calories and the macros accordingly. This is a
+// mandatory feature."
+//
+// The recalculation itself was never the broken half: `applyGramsEdit`
+// rescales correctly on every value it is handed. What was broken was the
+// ConfirmSheet's echo — `Field` displayed `String(Math.round(row.kcal))`,
+// so a row's number round-tripped back into the TextInput on every
+// keystroke. `Number('45.')` is a valid 45, so typing the decimal point
+// made the row rescale AND the field re-render as "45": the point vanished
+// and the next digit appended to the wrong number. From the user's side the
+// numbers simply "don't calculate".
+//
+// So the property worth pinning is about the numbers, not the widget: every
+// PREFIX of a typed weight must rescale to the macros for that prefix. If a
+// future change breaks the recalc, this fails; if the display echo regresses,
+// the numbers here stay right and the fix belongs in Field (see its own doc).
+// ═══════════════════════════════════════════════════════════════════════
+describe('rescaleForGrams — the reported "changing the weight doesn\'t recalculate" path', () => {
+  // A scanned barcode row: 100 g at 250 kcal / 9 P / 45 C / 3 F, with the
+  // per-100g basis the barcode source supplies.
+  function scannedRow(): PendingEntry {
+    return baseEntry({
+      name: 'Barcode yoghurt',
+      grams: 100,
+      kcal: 250,
+      protein_g: 9,
+      carbs_g: 45,
+      fat_g: 3,
+      confidence: 'exact',
+      source: 'barcode',
+      per100g: { kcal: 250, protein_g: 9, carbs_g: 45, fat_g: 3 },
+    });
+  }
+
+  it('rescales on every keystroke of a typed weight, including a decimal', () => {
+    const original = scannedRow().confidence;
+    const row = initializeServingDisplay(scannedRow());
+    let entry = row;
+
+    // "150" typed one digit at a time — 1, 15, 150 grams.
+    for (const [, grams, kcal] of [
+      ['1', 1, 2.5],
+      ['15', 15, 37.5],
+      ['150', 150, 375],
+    ] as const) {
+      entry = { ...entry, ...applyGramsEdit(entry, grams, original) };
+      expect(entry.grams).toBe(grams);
+      expect(entry.kcal).toBeCloseTo(kcal, 6);
+    }
+
+    // And a decimal weight: "45.5". `Number('45.')` is 45, so the midpoint
+    // of this sequence is a legitimate intermediate the UI must survive.
+    entry = { ...scannedRow(), ...applyGramsEdit(scannedRow(), 45, original) };
+    expect(entry.kcal).toBeCloseTo(112.5, 6);
+    entry = { ...entry, ...applyGramsEdit(entry, 45.5, original) };
+    expect(entry.grams).toBe(45.5);
+    expect(entry.kcal).toBeCloseTo(113.75, 6);
+    expect(entry.protein_g).toBeCloseTo(4.095, 6);
+  });
+
+  it('recalculates without compounding across a full retype', () => {
+    // The user clears the field and types a completely different weight —
+    // each step must scale from the ORIGINAL per-100g basis, not from the
+    // previous (already-scaled) absolute numbers, or the grams shrink and
+    // the macros creep on every keystroke.
+    const original = scannedRow().confidence;
+    let entry: PendingEntry = scannedRow();
+    for (const grams of [1, 10, 100, 200, 20, 2]) {
+      entry = { ...entry, ...applyGramsEdit(entry, grams, original) };
+    }
+    expect(entry.grams).toBe(2);
+    expect(entry.kcal).toBeCloseTo(5, 6); // 2 g at 2.5 kcal/g
+    expect(entry.carbs_g).toBeCloseTo(0.9, 6);
+  });
+
+  it('promotes confidence exactly once across a multi-digit weight edit', () => {
+    // A second bug hiding in the same path: promoting from the row's
+    // CURRENT confidence on each keystroke would walk low -> medium -> high
+    // over three digits for a single assertion. The anchor is the row's
+    // originalConfidence (see applyGramsEdit's doc); ConfirmSheet passes it
+    // in as `row.originalConfidence`.
+    const original = baseEntry({ confidence: 'low', source: 'meal_photo' }).confidence;
+    let entry: PendingEntry = baseEntry({ confidence: 'low', source: 'meal_photo' });
+    for (const grams of [1, 10, 100]) {
+      entry = { ...entry, ...applyGramsEdit(entry, grams, original) };
+    }
+    // One user assertion, so one rung up from the source's own rating.
+    expect(entry.confidence).toBe('medium');
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════
+// PRD §6's energy rail, applied to an ABSOLUTE kcal for a known weight.
+//
+// Upstream lookups (barcode, Open Food Facts, label OCR) run
+// `isPlausibleKcalPer100g` before anything reaches a screen — but three
+// surfaces collect a total calorie figure and a gram figure side by side
+// and never compared them: the manual food-entry form, a pot ingredient,
+// and a saved food. A kilojoule panel read as kilocalories is the ~4x
+// error PRD §6 names as the single most likely correctness bug in this
+// app, and the grams field sitting right next to the kcal field is
+// exactly the information needed to catch it.
+// ═══════════════════════════════════════════════════════════════════════
+describe('checkEnergyDensity — PRD §6 applied to an absolute kcal + grams', () => {
+  it('catches the kJ-read-as-kcal case on a 200 g serve of rice', () => {
+    // 2500 kJ of raw basmati is 598 kcal. 2500 kcal for 200 g is 1250
+    // kcal/100 g, which is not a food.
+    const problem = checkEnergyDensity(2500, 200);
+    expect(problem).not.toBeNull();
+    expect(problem?.kcalPer100g).toBeCloseTo(1250, 6);
+  });
+
+  it('accepts the converted figure', () => {
+    expect(checkEnergyDensity(598, 200)).toBeNull();
+  });
+
+  it('accepts the most energy-dense real thing there is', () => {
+    // Pure fat is ~884 kcal/100 g — the ceiling that makes 900 the right
+    // rail rather than an arbitrary round number.
+    expect(checkEnergyDensity(884, 100)).toBeNull();
+    expect(isPlausibleKcalPer100g(900)).toBe(true);
+    expect(checkEnergyDensity(950, 100)).not.toBeNull();
+  });
+
+  it('accepts a zero-calorie entry — zero is a real reading, not missing data', () => {
+    // Water, black coffee, diet drinks. The rail must not turn "0" into
+    // "implausible", or every one of those becomes unloggable. The
+    // unknown-vs-zero confusion lives at the point where unknown is
+    // converted (openFoodFacts' resolveKcalPer100g), not here.
+    expect(checkEnergyDensity(0, 250)).toBeNull();
+    expect(isPlausibleKcalPer100g(0)).toBe(true);
+  });
+
+  it('scales with the portion — the same food at two sizes agrees', () => {
+    expect(checkEnergyDensity(300, 100)).toBeNull();
+    expect(checkEnergyDensity(600, 200)).toBeNull();
+    expect(checkEnergyDensity(90, 30)).toBeNull();
+  });
+
+  it('withholds an answer rather than inventing one when the row is incomplete', () => {
+    // grams <= 0 is the caller's own error (every form already requires a
+    // positive gram amount) and NaN is "not typed yet" — neither is an
+    // energy-density problem, and reporting one would put a red note on a
+    // half-filled form.
+    expect(checkEnergyDensity(2500, 0)).toBeNull();
+    expect(checkEnergyDensity(2500, -5)).toBeNull();
+    expect(checkEnergyDensity(Number.NaN, 200)).toBeNull();
+    expect(checkEnergyDensity(2500, Number.NaN)).toBeNull();
+  });
+
+  it('the message names the actual figures, so the user can check it against the panel', () => {
+    const problem = checkEnergyDensity(2500, 200);
+    const message = formatEnergyDensityProblem(problem!, 200, 2500);
+    expect(message).toContain('2500');
+    expect(message).toContain('1250');
+    expect(message).toContain('4.184');
   });
 });

@@ -619,6 +619,144 @@ describe('backup round-trip', () => {
     expect(weight?.weight_kg).toBe(78.4);
   });
 
+  // Audit finding. `FoodEntryRow` (src/db/types.ts) declares kcal and the
+  // macro columns as non-null `number`, and restore is the one place a
+  // FILE meets that schema. Before this guard, a row with a missing/null
+  // kcal was bound straight through: SQLite accepts NULL in those columns,
+  // so the restore succeeded and left a row the declared type could not
+  // describe — and since JS coerces `null` to 0 in arithmetic, it then
+  // read downstream as a genuine zero-calorie entry, unbudgeable from a
+  // real one by anything the engine can see. Exactly the "one phantom
+  // zero-calorie day corrupts an entire window" case CLAUDE.md names.
+  test('a snapshot food_entry row with no usable kcal is SKIPPED, not imported as a phantom zero-calorie day', async () => {
+    const dest = await freshDb();
+    resetTargetsStoreForTesting();
+    resetOnboardingStoreForTesting();
+    resetCheckInHistoryForTesting();
+    resetNotificationSettingsStoreForTesting();
+    resetTargetOverrideForTesting();
+
+    const base = {
+      date: '2026-05-30',
+      logged_at: 1000,
+      name: 'Rice',
+      grams: 200,
+      protein_g: 5.4,
+      carbs_g: 57,
+      fat_g: 0.4,
+      source: 'manual',
+      confidence: 'exact',
+      pot_id: null,
+      raw_input: null,
+      meal_type: null,
+      meal_group_id: null,
+      meal_name: null,
+      tare_g: null,
+    };
+
+    const snapshotJson = {
+      exported_at: '2026-07-01T00:00:00.000Z',
+      schema_version: 2,
+      backup_format_version: 1,
+      day_intake: [],
+      weight_log: [],
+      external_estimate: [],
+      food_entry: [
+        { ...base, id: 'good-1', kcal: 260 },
+        // kcal absent entirely (a hand-edited or foreign file).
+        { ...base, id: 'missing-kcal', name: 'Mystery' },
+        // kcal explicitly null.
+        { ...base, id: 'null-kcal', name: 'Null kcal', kcal: null },
+        // kcal present but not a number.
+        { ...base, id: 'string-kcal', name: 'String kcal', kcal: 'lots' },
+        // A genuinely zero-calorie row is a REAL value and must survive —
+        // this is the half that stops the guard over-reaching.
+        { ...base, id: 'diet-coke', name: 'Diet cola', kcal: 0, protein_g: 0, carbs_g: 0, fat_g: 0 },
+      ],
+      saved_food: [],
+      pot: [],
+      supplement: [],
+      user_profile: [],
+      app_target_snapshot: null,
+      app_household_prefs: null,
+      app_checkin_history: null,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any;
+
+    const result = await restoreFromSnapshot(dest, snapshotJson);
+
+    // Two rows kept, three dropped, and the drop is reported rather than
+    // leaving the caller to infer it from a smaller number.
+    expect(result.rowCounts.food_entry).toBe(2);
+    expect(result.rowCounts.food_entry_skipped).toBe(3);
+
+    const rows = await foodRepo.getEntriesForDate(dest, '2026-05-30');
+    expect(rows.map((r) => r.id).sort()).toEqual(['diet-coke', 'good-1']);
+    for (const row of rows) {
+      expect(typeof row.kcal).toBe('number');
+    }
+
+    // The rollup is the surviving rows only — no invented zero contributing.
+    const day = await intakeRepo.getDay(dest, '2026-05-30');
+    expect(day?.kcal).toBe(260);
+  });
+
+  test('a snapshot food_entry row with a missing MACRO restores with that macro as 0, keeping the row and its kcal', async () => {
+    // The deliberate asymmetry (same rule as importDayIntakeCsv in
+    // src/db/export.ts): a macro reading of 0 is unremarkable, so it is
+    // not worth refusing an otherwise-good entry over — whereas a missing
+    // kcal is the one figure that corrupts the engine's intake axis.
+    const dest = await freshDb();
+    resetTargetsStoreForTesting();
+    resetOnboardingStoreForTesting();
+    resetCheckInHistoryForTesting();
+    resetNotificationSettingsStoreForTesting();
+    resetTargetOverrideForTesting();
+
+    const snapshotJson = {
+      exported_at: '2026-07-01T00:00:00.000Z',
+      schema_version: 2,
+      backup_format_version: 1,
+      day_intake: [],
+      weight_log: [],
+      external_estimate: [],
+      food_entry: [
+        {
+          id: 'partial-1',
+          date: '2026-05-30',
+          logged_at: 1000,
+          name: 'Black coffee',
+          grams: 250,
+          kcal: 5,
+          // protein_g/carbs_g deliberately absent; fat_g explicitly null.
+          fat_g: null,
+          source: 'manual',
+          confidence: 'exact',
+          pot_id: null,
+          raw_input: null,
+        },
+      ],
+      saved_food: [],
+      pot: [],
+      supplement: [],
+      user_profile: [],
+      app_target_snapshot: null,
+      app_household_prefs: null,
+      app_checkin_history: null,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any;
+
+    const result = await restoreFromSnapshot(dest, snapshotJson);
+    expect(result.rowCounts.food_entry).toBe(1);
+    expect(result.rowCounts.food_entry_skipped).toBeUndefined();
+
+    const [row] = await foodRepo.getEntriesForDate(dest, '2026-05-30');
+    expect(row?.kcal).toBe(5);
+    expect(row?.protein_g).toBe(0);
+    expect(row?.carbs_g).toBe(0);
+    expect(row?.fat_g).toBe(0);
+  });
+
   test('an OLD (pre-confidence) snapshot — saved_food rows with no confidence key at all — restores cleanly into the current schema', async () => {
     // Simulates a real backup file written by a build of this app from
     // before schema v3 (saved_food.confidence) existed: its saved_food
@@ -777,5 +915,134 @@ describe('backup round-trip', () => {
     expect(await getAcceptedTargets(dest)).toBeNull();
     expect(await getHouseholdPrefs(dest)).toBeNull();
     expect(await getLastCheckIn(dest)).toBeNull();
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════
+// The day_intake "safety net" (audit finding).
+//
+// restore.ts restores a snapshot's `day_intake` rows and then recomputes
+// each affected date from `food_entry`, deliberately preferring the
+// recomputed rollup over the stored one. The file header claims this
+// leaves entry-less dates intact "as a safety net for any date that has
+// zero food_entry rows".
+//
+// It did not. `intakeRepo.recomputeDay` sums `food_entry` and writes
+// kcal/protein/carbs/fat UNCONDITIONALLY on conflict; over zero rows that
+// sum is a literal 0, so the row the restore had just inserted was
+// immediately overwritten with four zeros and only `is_complete`
+// survived. Silent, too — the date still counted in
+// `rowCounts.day_intake`, so the restore looked complete.
+//
+// A `day_intake` row with real values and no backing `food_entry` rows is
+// not hypothetical here: it is exactly the shape this app's own CSV
+// import used to write, so backups taken before that fix carry them.
+// ═══════════════════════════════════════════════════════════════════════
+describe('restore: day_intake rows with no food_entry rows behind them', () => {
+  test('an entry-less day keeps its stored totals instead of being zeroed', async () => {
+    const dest = await freshDb();
+    resetTargetsStoreForTesting();
+    resetOnboardingStoreForTesting();
+    resetCheckInHistoryForTesting();
+    resetNotificationSettingsStoreForTesting();
+    resetTargetOverrideForTesting();
+
+    const snapshot = {
+      exported_at: '2026-06-01T00:00:00.000Z',
+      schema_version: 1,
+      backup_format_version: 1,
+      day_intake: [
+        // The orphan: real intake, nothing itemized behind it.
+        { date: '2026-05-30', kcal: 1840, protein_g: 142, carbs_g: 180, fat_g: 58, is_complete: 1 },
+        // The backed day: entries exist, so the recompute is authoritative
+        // and must WIN over this deliberately-wrong stored rollup.
+        { date: '2026-05-31', kcal: 9999, protein_g: 999, carbs_g: 999, fat_g: 999, is_complete: 1 },
+      ],
+      weight_log: [],
+      external_estimate: [],
+      food_entry: [
+        {
+          id: 'r-1',
+          date: '2026-05-31',
+          logged_at: 1000,
+          name: 'Rice',
+          grams: 200,
+          kcal: 260,
+          protein_g: 5.4,
+          carbs_g: 56,
+          fat_g: 0.6,
+          source: 'manual',
+          confidence: 'exact',
+          pot_id: null,
+          raw_input: null,
+        },
+      ],
+      saved_food: [],
+      pot: [],
+      supplement: [],
+      user_profile: [],
+      app_target_snapshot: null,
+      app_household_prefs: null,
+      app_checkin_history: null,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any;
+
+    const result = await restoreFromSnapshot(dest, snapshot);
+
+    // The orphan survives intact. Before the fix this read 0.
+    const orphan = await intakeRepo.getDay(dest, '2026-05-30');
+    expect(orphan?.kcal).toBe(1840);
+    expect(orphan?.protein_g).toBe(142);
+    expect(orphan?.carbs_g).toBe(180);
+    expect(orphan?.fat_g).toBe(58);
+    expect(orphan?.is_complete).toBe(1);
+
+    // And the recursive half still holds: where entries DO exist, the
+    // recompute wins over the snapshot's stored rollup. Without this
+    // assertion, "never recompute at all" would also pass the test above.
+    const backed = await intakeRepo.getDay(dest, '2026-05-31');
+    expect(backed?.kcal).toBe(260);
+    expect(backed?.protein_g).toBeCloseTo(5.4, 6);
+    expect(backed?.carbs_g).toBeCloseTo(56, 6);
+
+    // Both dates are reported as restored — the count is what made the
+    // zeroing invisible, so it is part of the regression surface.
+    expect(result.rowCounts.day_intake).toBe(2);
+  });
+
+  test('a partial-log flag on an entry-less day is preserved too', async () => {
+    const dest = await freshDb();
+    resetTargetsStoreForTesting();
+    resetOnboardingStoreForTesting();
+    resetCheckInHistoryForTesting();
+    resetNotificationSettingsStoreForTesting();
+    resetTargetOverrideForTesting();
+
+    const snapshot = {
+      exported_at: '2026-06-01T00:00:00.000Z',
+      schema_version: 1,
+      backup_format_version: 1,
+      // is_complete = 0: the user explicitly marked this day partial, so it
+      // drops out of the engine's intake series. Restoring must not
+      // "helpfully" flip it back to 1.
+      day_intake: [{ date: '2026-05-29', kcal: 640, protein_g: 30, carbs_g: 70, fat_g: 22, is_complete: 0 }],
+      weight_log: [],
+      external_estimate: [],
+      food_entry: [],
+      saved_food: [],
+      pot: [],
+      supplement: [],
+      user_profile: [],
+      app_target_snapshot: null,
+      app_household_prefs: null,
+      app_checkin_history: null,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any;
+
+    await restoreFromSnapshot(dest, snapshot);
+
+    const day = await intakeRepo.getDay(dest, '2026-05-29');
+    expect(day?.kcal).toBe(640);
+    expect(day?.is_complete).toBe(0);
   });
 });

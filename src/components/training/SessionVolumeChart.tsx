@@ -17,8 +17,9 @@
 
 import { View, Text, StyleSheet } from 'react-native';
 import Svg, { Rect } from 'react-native-svg';
-import { colors, numeric, radii, spacing, type } from '../../lib/theme';
+import { colors, spacing, type } from '../../lib/theme';
 import { linearScale } from '../../lib/chartScale';
+import { chartCard } from '../charts/chartCard';
 import type { SessionVolumePoint } from '../../lib/training/sessionVolumeSeries';
 
 type Props = {
@@ -112,29 +113,23 @@ export function SessionVolumeChart({ series, height = 160 }: Props) {
 }
 
 const styles = StyleSheet.create({
+  // One card chrome for every panel in the app — `chartCard` exists for
+  // exactly this and its own header records that eight Trends panels were
+  // collapsed onto it. These three were missed: hand-rolled copies at
+  // `radii.lg`/16px instead of `radii.md`/32px, so Train's analytics panels
+  // rendered as a slightly different kind of object from Trends'. They now
+  // spread the same primitive, which is what stops the drift recurring.
   container: {
-    backgroundColor: colors.surface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    borderRadius: radii.lg,
-    padding: spacing.md,
-    marginHorizontal: spacing.lg,
-    marginBottom: spacing.md,
+    ...chartCard.container,
   },
   headerRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'baseline',
-    marginBottom: spacing.sm,
+    ...chartCard.headerRow,
   },
   title: {
-    ...type.bodyStrong,
-    color: colors.text,
+    ...chartCard.title,
   },
   subtitle: {
-    ...type.caption,
-    ...numeric,
-    color: colors.textSecondary,
+    ...chartCard.subtitle,
   },
   empty: {
     ...type.caption,

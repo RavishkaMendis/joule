@@ -154,6 +154,61 @@ describe('completeOnboarding', () => {
     expect(prefs?.mealsPerDay).toBe(3);
   });
 
+  // ─────────────────────────────────────────────────────────────────────
+  // Phase C — two latent data-loss bugs fixed in `completeOnboarding`.
+  //
+  // Both were reachable only by running the wizard a second time, which
+  // Settings used to offer as "edit profile / onboarding answers". Neither
+  // had any way for the user to notice: the destroyed values are collected
+  // nowhere in the wizard, so there was nothing to retype.
+  // ─────────────────────────────────────────────────────────────────────
+
+  test('re-running does NOT wipe protein_override or units', async () => {
+    const db = createTestDatabase();
+    await runMigrations(db);
+
+    await completeOnboarding(db, ONBOARDING_INPUT, '2026-08-26');
+
+    // Values set outside onboarding — a protein override from the targets
+    // screen, and imperial units.
+    await profileRepo.upsertProfile(db, {
+      height_cm: 170,
+      birth_year: 1988,
+      sex: 'male',
+      goal: 'cut',
+      rate_kg_per_week: 0.5,
+      activity_seed: 'moderately_active',
+      protein_override: 180,
+      units: 'imperial',
+    });
+
+    await completeOnboarding(db, { ...ONBOARDING_INPUT, height_cm: 171 }, '2026-08-27');
+
+    const after = await profileRepo.getProfile(db);
+    expect(after?.height_cm).toBe(171);
+    // Neither of these has a field in the wizard to retype it into.
+    expect(after?.protein_override).toBe(180);
+    expect(after?.units).toBe('imperial');
+  });
+
+  test('a reading already logged for today does not make the typed weight vanish', async () => {
+    const db = createTestDatabase();
+    await runMigrations(db);
+
+    // Today already has a reading — a restore, or a first attempt that was
+    // abandoned. It is flagged as a confounded day.
+    await weightRepo.upsertWeight(db, { date: '2026-08-26', weight_kg: 91.5, confounder: 'travel' });
+
+    await completeOnboarding(db, { ...ONBOARDING_INPUT, currentWeightKg: 90 }, '2026-08-26');
+
+    const reading = await weightRepo.getByDate(db, '2026-08-26');
+    // The number the user typed is the one that lands...
+    expect(reading?.weight_kg).toBe(90);
+    // ...and the confounder flag, which the wizard never asks about, is
+    // carried over rather than silently cleared.
+    expect(reading?.confounder).toBe('travel');
+  });
+
   test('re-running onboarding (editable later in settings, PRD §9.5) upserts rather than duplicating', async () => {
     const db = createTestDatabase();
     await runMigrations(db);

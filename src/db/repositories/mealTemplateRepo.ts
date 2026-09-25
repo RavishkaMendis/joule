@@ -79,9 +79,9 @@ export async function getTemplateItems(db: Database, mealTemplateId: string): Pr
 }
 
 /**
- * Frequency-ranked templates for the picker (task: "template picker UI",
- * same horizontal-pill pattern as QuickAddChips). Ranked by use_count
- * desc, then most-recently-used first — matches idx_meal_template_frequency.
+ * Frequency-ranked templates for the picker (task: "template picker UI").
+ * Ranked by use_count desc, then most-recently-used first — matches
+ * idx_meal_template_frequency.
  */
 export async function listTemplates(db: Database, limit = 50): Promise<MealTemplateRow[]> {
   return db.getAllAsync<MealTemplateRow>(

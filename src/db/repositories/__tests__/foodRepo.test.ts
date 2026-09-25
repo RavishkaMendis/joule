@@ -63,7 +63,7 @@ describe('foodRepo — food_entry CRUD', () => {
   });
 });
 
-describe('foodRepo — saved_food CRUD + quick-add ranking', () => {
+describe('foodRepo — saved_food CRUD + usage ranking', () => {
   let db: Database;
   beforeEach(async () => {
     db = await freshDb();
@@ -111,43 +111,24 @@ describe('foodRepo — saved_food CRUD + quick-add ranking', () => {
     expect(row2?.last_used).toBe(6000);
   });
 
-  it('getQuickAddCandidates ranks by use_count desc, then last_used desc, excludes never-used', async () => {
-    await foodRepo.addSavedFood(db, {
-      id: 'never',
-      name: 'Never used',
+  // This used to assert foodRepo.getQuickAddCandidates, which is gone with
+  // the Today screen's quick-add chip row. The ranking it tested
+  // (use_count desc, then most-recently-used, never-used last) is the same
+  // ORDER BY searchSavedFood carries, so the coverage moved here rather
+  // than being deleted with the query — the saved-foods list on the Foods
+  // tab is what still depends on this ordering every day.
+  it('searchSavedFood ranks by use_count desc, then last_used desc, with never-used last', async () => {
+    const base = {
       kcal_per_100g: 100,
       protein_per_100g: 1,
       carbs_per_100g: 1,
       fat_per_100g: 1,
       default_grams: 100,
-    });
-    await foodRepo.addSavedFood(db, {
-      id: 'low',
-      name: 'Low freq',
-      kcal_per_100g: 100,
-      protein_per_100g: 1,
-      carbs_per_100g: 1,
-      fat_per_100g: 1,
-      default_grams: 100,
-    });
-    await foodRepo.addSavedFood(db, {
-      id: 'high-older',
-      name: 'High freq, older use',
-      kcal_per_100g: 100,
-      protein_per_100g: 1,
-      carbs_per_100g: 1,
-      fat_per_100g: 1,
-      default_grams: 100,
-    });
-    await foodRepo.addSavedFood(db, {
-      id: 'high-newer',
-      name: 'High freq, newer use',
-      kcal_per_100g: 100,
-      protein_per_100g: 1,
-      carbs_per_100g: 1,
-      fat_per_100g: 1,
-      default_grams: 100,
-    });
+    };
+    await foodRepo.addSavedFood(db, { id: 'never', name: 'Tofu, never used', ...base });
+    await foodRepo.addSavedFood(db, { id: 'low', name: 'Tofu, rare', ...base });
+    await foodRepo.addSavedFood(db, { id: 'high-older', name: 'Tofu, often, older', ...base });
+    await foodRepo.addSavedFood(db, { id: 'high-newer', name: 'Tofu, often, newer', ...base });
 
     // 'low': used once
     await foodRepo.incrementUse(db, 'low', 1000);
@@ -156,10 +137,11 @@ describe('foodRepo — saved_food CRUD + quick-add ranking', () => {
     // 'high-newer': used 5 times, most recent at t=9000 (tiebreak winner over high-older)
     for (let i = 0; i < 5; i++) await foodRepo.incrementUse(db, 'high-newer', 9000);
 
-    const candidates = await foodRepo.getQuickAddCandidates(db, 3);
-    expect(candidates.map((c) => c.id)).toEqual(['high-newer', 'high-older', 'low']);
-    // 'never' must not appear even though limit allows 4.
-    expect(candidates.find((c) => c.id === 'never')).toBeUndefined();
+    const rows = await foodRepo.searchSavedFood(db, 'Tofu');
+    // 'never' has use_count 0 and last_used NULL — its place at the end is
+    // what a NULL under DESC actually does in SQLite, asserted rather than
+    // assumed.
+    expect(rows.map((r) => r.id)).toEqual(['high-newer', 'high-older', 'low', 'never']);
   });
 
   it('searchSavedFood matches by substring, case handled by caller (LIKE is case-insensitive for ASCII in SQLite)', async () => {
@@ -175,5 +157,63 @@ describe('foodRepo — saved_food CRUD + quick-add ranking', () => {
     const results = await foodRepo.searchSavedFood(db, 'yoghurt');
     expect(results).toHaveLength(1);
     expect(results[0].id).toBe('sf1');
+  });
+});
+
+// PRD §6's energy rail at the one point every saved_food row passes
+// through. A saved food is not one log — it is a persistent rate scaled
+// into every future entry made from it, so a wrong kcal_per_100g here is
+// multiplied by every serving anyone ever logs, permanently.
+describe('foodRepo — saved_food energy rail (PRD §6)', () => {
+  let db: Database;
+  beforeEach(async () => {
+    db = await freshDb();
+  });
+
+  const validSavedFood = {
+    id: 'sf-rail',
+    name: 'Basmati rice, raw',
+    kcal_per_100g: 356,
+    protein_per_100g: 8,
+    carbs_per_100g: 78,
+    fat_per_100g: 1,
+    default_grams: 100,
+  };
+
+  it('accepts a normal food', async () => {
+    const row = await foodRepo.addSavedFood(db, validSavedFood);
+    expect(row.kcal_per_100g).toBe(356);
+  });
+
+  it('refuses a kJ panel recorded as kcal, and says so', async () => {
+    // 1490 kJ per 100 g of raw basmati — the Australian panel figure.
+    await expect(foodRepo.addSavedFood(db, { ...validSavedFood, kcal_per_100g: 1490 })).rejects.toThrow(
+      /plausible range/
+    );
+    // Nothing was written.
+    expect(await foodRepo.getSavedFood(db, 'sf-rail')).toBeNull();
+  });
+
+  it('accepts the ceiling and refuses just above it — pure oil is 884, nothing is 901', async () => {
+    await expect(foodRepo.addSavedFood(db, { ...validSavedFood, id: 'oil', kcal_per_100g: 884 })).resolves.toBeTruthy();
+    await expect(foodRepo.addSavedFood(db, { ...validSavedFood, id: 'oil2', kcal_per_100g: 901 })).rejects.toThrow();
+  });
+
+  it('accepts 0 — a zero-calorie saved food is legitimate (diet drinks, water)', async () => {
+    const row = await foodRepo.addSavedFood(db, { ...validSavedFood, id: 'zero', name: 'Diet lemonade', kcal_per_100g: 0 });
+    expect(row.kcal_per_100g).toBe(0);
+  });
+
+  it('refuses an update that would leave an implausible value stored, even when the patch does not touch it', async () => {
+    await foodRepo.addSavedFood(db, validSavedFood);
+    // Renaming is fine.
+    await expect(foodRepo.updateSavedFood(db, 'sf-rail', { name: 'Basmati rice' })).resolves.toBeTruthy();
+    // The patch doesn't mention kcal_per_100g, so the STORED value is what
+    // the merged row carries — which is why the rail checks the merged
+    // value and not the patch.
+    await expect(foodRepo.updateSavedFood(db, 'sf-rail', { name: 'x', kcal_per_100g: 4000 })).rejects.toThrow(
+      /plausible range/
+    );
+    expect((await foodRepo.getSavedFood(db, 'sf-rail'))?.kcal_per_100g).toBe(356);
   });
 });

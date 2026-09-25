@@ -14,7 +14,8 @@ import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, numeric, radii, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
-import { todayLocalISO, relativeDayLabel } from '../lib/localDate';
+import { relativeDayLabel } from '../lib/localDate';
+import { resolveCaptureDate } from '../lib/dateNav';
 import * as weightRepo from '../db/repositories/weightRepo';
 import { logWeight } from '../lib/weightEntryActions';
 import { ConfounderChips } from '../components/ConfounderChips';
@@ -27,7 +28,14 @@ type Route = RouteProp<RootStackParamList, 'WeightEntry'>;
 export function WeightEntryScreen() {
   const navigation = useNavigation<Nav>();
   const route = useRoute<Route>();
-  const date = route.params?.date ?? todayLocalISO();
+  // resolveCaptureDate, not a bare `?? today` — see dateNav.ts. Same
+  // guarantee TodayScreen's own date controls give, applied at the route
+  // param: a malformed or future-dated param can't reach a write here.
+  // Latent rather than live when this was added (every caller passed an
+  // already-clamped date), but React Navigation MERGES params into an
+  // existing route instance, so a future refactor can bypass the caller's
+  // guard silently — and there is no DB-layer backstop for the date.
+  const date = resolveCaptureDate(route.params?.date);
 
   const [weightText, setWeightText] = useState('');
   const [confounder, setConfounder] = useState<Confounder | null>(null);

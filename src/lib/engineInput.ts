@@ -45,7 +45,98 @@
 // belongs at the app/engine seam, alongside useEngine.ts.
 // ═══════════════════════════════════════════════════════════════════════
 
-import type { DayIntake } from '../engine/types';
+import type { DayIntake, UserProfile, WeightLog } from '../engine/types';
+
+/**
+ * ── The row → engine mappers ───────────────────────────────────────────
+ *
+ * These three functions existed as byte-identical private copies in
+ * useEngine.ts, useTrendsData.ts and WeeklyCheckInScreen.tsx. They are
+ * small, which is exactly why the duplication was dangerous: `toDayIntake`
+ * is where a NULL column becomes the 0 the engine reads, so a copy that
+ * quietly stopped handling a column — or that used `!` instead of `?? 0` —
+ * would hand `computeTDEE` a differently-shaped series than the screen
+ * next door, and nothing would look wrong. Same reasoning as
+ * ENGINE_HISTORY_WINDOW_DAYS above: the number is only the same
+ * everywhere if what feeds it is.
+ *
+ * The `?? 0` on all four intake columns is deliberate and is NOT the
+ * "imputing missing data" CLAUDE.md forbids: `day_intake` is a rollup, and
+ * a rollup row that exists but has NULL macros is a day whose macros are
+ * genuinely zero-or-unrecorded. The thing that must never be imputed is a
+ * whole MISSING day, which is handled upstream — an absent row is an
+ * absent `DayIntake`, and `filterIntakeForEngine` drops the empty ones.
+ */
+export function toDayIntake(row: {
+  date: string;
+  kcal: number | null;
+  protein_g: number | null;
+  carbs_g: number | null;
+  fat_g: number | null;
+  is_complete: number;
+}): DayIntake {
+  return {
+    date: row.date,
+    kcal: row.kcal ?? 0,
+    protein_g: row.protein_g ?? 0,
+    carbs_g: row.carbs_g ?? 0,
+    fat_g: row.fat_g ?? 0,
+    is_complete: row.is_complete !== 0,
+  };
+}
+
+export function toWeightLog(row: {
+  date: string;
+  weight_kg: number;
+  confounder: WeightLog['confounder'];
+}): WeightLog {
+  return { date: row.date, weight_kg: row.weight_kg, confounder: row.confounder };
+}
+
+/**
+ * The casts here are unchecked on purpose — the columns are TEXT (see
+ * schema.ts) and the app-wide convention is that `UserProfileRow`'s
+ * strings hold one of the engine's union members. A value outside those
+ * unions is not silently repaired: `computeTDEE` falls back through
+ * coldstart.ts's own lookups, which is the behaviour every screen already
+ * depends on.
+ */
+export function toUserProfile(row: {
+  height_cm: number;
+  birth_year: number;
+  sex: string;
+  goal: string;
+  rate_kg_per_week: number;
+  activity_seed: string;
+  protein_override: number | null;
+  units: string;
+}): UserProfile {
+  return {
+    height_cm: row.height_cm,
+    birth_year: row.birth_year,
+    sex: row.sex as UserProfile['sex'],
+    goal: row.goal as UserProfile['goal'],
+    rate_kg_per_week: row.rate_kg_per_week,
+    activity_seed: row.activity_seed as UserProfile['activity_seed'],
+    protein_override: row.protein_override,
+    units: row.units as UserProfile['units'],
+  };
+}
+
+/**
+ * How much intake/weight history to pull for a `computeTDEE` call.
+ *
+ * Declared once because it is a number that silently changes the ANSWER,
+ * not just the query: two screens loading different windows would compute
+ * two different TDEEs from the same log and both be internally consistent,
+ * with nothing on screen to reveal the disagreement. `computeTDEE` is
+ * deterministic over what it is handed, so "the same number everywhere"
+ * is only true if "the same window everywhere" is.
+ *
+ * Generous but bounded — the Kalman filter's 14-day half-life means
+ * anything past ~4 months contributes nothing measurable anyway.
+ */
+export const ENGINE_HISTORY_WINDOW_DAYS = 120;
 
 /**
  * Filters a `DayIntake[]` before it reaches `computeTDEE`, dropping rows

@@ -28,7 +28,18 @@ These are the constraints that are easy to violate and expensive to unwind. Enfo
 
 **Smoothing is a Kalman filter, not a moving average.** 2-state (`[true_weight, trend_per_day]`). A moving average lags by half its window, which is the difference between responsive and broken. Confounders (`ate_out`, `travel`, `ill`, `poor_sleep`, `alcohol`) inflate `R` for that observation (≈ ×4) rather than discarding it. Missing days run the prediction step only — uncertainty `P` grows, which is correct.
 
-**The engine only ever *recommends* targets; it never applies them outside the weekly check-in.** `computeTargets()` runs in the check-in and nowhere else, and the accepted snapshot (`app_target_snapshot`) is written only there — never daily, never by another screen. There is a second, user-owned layer on top: `app_target_override` (`src/lib/targetOverrideStore.ts`), written only when the owner edits their own numbers in **Settings → Daily targets**. `getEffectiveTargets()` is the single read path that decides which layer is live. The check-in must never silently clear an override — it says the measured number is not in effect and offers a one-tap hand-back. Editing an override must not touch `acceptedAt`, or the check-in-due clock would reset itself.
+**The engine only ever *recommends* targets; it never applies them without an explicit human tap.** `app_target_snapshot` has exactly **two** writers, and both are moments the owner chose:
+
+1. The weekly check-in (`WeeklyCheckInScreen.tsx` → `saveAcceptedTargets`) — the original and still the default.
+2. **Settings → Your details** (`ProfileScreen.tsx`), added 2026-09-25 at the owner's request. Saving a profile edit asks *"Wait for the next check-in"* or *"Update targets now"*, states the resulting number and the reason **before** the tap, and only then calls `saveAcceptedTargets`.
+
+> ⚠️ Writer 2 is a deliberate amendment to what this paragraph used to say ("written only there [the check-in] — never daily, never by another screen"). The invariant exists to stop targets drifting *without the owner noticing*. An explicit, user-confirmed recompute at a moment they picked honours that purpose rather than violating it — whereas writing a target on a timer, or from a screen that recomputes as a side effect of loading, would not. Anything that adds a third writer, or that writes without asking, is still a violation.
+
+`computeTargets()` additionally runs in `previewProfileRetarget()` (`src/lib/profileActions.ts`) to state the number *before* the save. That is a read: it writes nothing. It must stay that way — if a preview ever became a write, the "ask each time" step becomes a lie.
+
+`ProfileScreen` must never call `recordCheckIn`. Writing `app_checkin_history` there would make the next weekly check-in believe one had already happened and reset its due clock. `saveAcceptedTargets` alone leaves that coherent.
+
+There is a second, user-owned layer on top: `app_target_override` (`src/lib/targetOverrideStore.ts`), written only when the owner edits their own numbers in **Settings → Daily targets**. `getEffectiveTargets()` is the single read path that decides which layer is live. The check-in must never silently clear an override — it says the measured number is not in effect and offers a one-tap hand-back. Editing an override must not touch `acceptedAt`, or the check-in-due clock would reset itself. The same applies to the profile-edit retarget: with an override live, the newly accepted snapshot is **not** the number in effect, and `previewProfileRetarget`'s explanation says so.
 
 **The model never writes directly to the log.** All input paths (barcode, label OCR, meal photo, pot) converge on one `PendingEntry` object and one shared confirmation sheet. There is always a human beat before save. Voice logging was removed — see `navigation.ts`.
 

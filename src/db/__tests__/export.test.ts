@@ -272,6 +272,50 @@ describe('import', () => {
     expect(imported).toEqual(original);
   });
 
+  // A day-intake row IS the day's energy. A CSV row without one used to
+  // be imported as a genuine 0 kcal day (both a 0 kcal food_entry row and
+  // a 0 kcal day_intake row, usually with is_complete taken from the CSV),
+  // which is the "one phantom zero-calorie day corrupts an entire window"
+  // shape CLAUDE.md names by hand — and it entered the engine's intake
+  // window claiming to be measured. It must be skipped and reported, not
+  // materialised as a real day of eating nothing.
+  it('skips a row with no usable kcal value rather than importing a phantom zero-calorie day', async () => {
+    const csv =
+      'date,kcal,protein_g,carbs_g,fat_g,is_complete\r\n' +
+      '2026-08-01,,100,150,50,1\r\n' +
+      '2026-08-02,1800,100,200,60,1\r\n';
+
+    const result = await importDayIntakeCsv(db, csv);
+
+    expect(result.rowsImported).toBe(1);
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toContain('2026-08-01');
+
+    // Nothing at all was written for the skipped date — no food_entry row
+    // and no day_intake row. Not "a row with zeros in it": absent.
+    const skippedEntries = await db.getAllAsync('SELECT id FROM food_entry WHERE date = ?', ['2026-08-01']);
+    expect(skippedEntries).toHaveLength(0);
+    const skippedDay = await db.getFirstAsync('SELECT date FROM day_intake WHERE date = ?', ['2026-08-01']);
+    expect(skippedDay).toBeNull();
+
+    // And the good row in the same file still imported normally.
+    const goodDay = await db.getFirstAsync<{ kcal: number }>('SELECT kcal FROM day_intake WHERE date = ?', [
+      '2026-08-02',
+    ]);
+    expect(goodDay?.kcal).toBe(1800);
+  });
+
+  it('imports a genuinely zero-calorie day when the CSV explicitly says 0', async () => {
+    // The rule above is "no value", not "zero". A row that states 0 is a
+    // real (if unusual) record and must still import — the same
+    // unknown-vs-zero distinction the Open Food Facts path now makes.
+    const csv = 'date,kcal,protein_g,carbs_g,fat_g,is_complete\r\n2026-08-03,0,0,0,0,1\r\n';
+    const result = await importDayIntakeCsv(db, csv);
+
+    expect(result.errors).toEqual([]);
+    expect(result.rowsImported).toBe(1);
+  });
+
   it('importDayIntakeCsv defaults is_complete to 1 when the column is blank', async () => {
     const csv = 'date,kcal,protein_g,carbs_g,fat_g,is_complete\r\n2026-08-01,1500,100,150,50,\r\n';
     await importDayIntakeCsv(db, csv);

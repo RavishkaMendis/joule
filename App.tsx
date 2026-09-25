@@ -13,10 +13,16 @@
 // Settings for it before they've even met the app). RestoreOfferScreen
 // pushes Onboarding itself if the user picks "start fresh"; Onboarding's
 // own reset-to-Tabs-if-nothing-to-go-back-to logic still works unchanged
-// since it just checks navigation.canGoBack(). Onboarding writes
-// user_profile only (never targets, see src/lib/onboardingActions.ts),
-// so Today already renders its "No targets set yet" state correctly
-// afterwards — same as before this screen was inserted.
+// since it just checks navigation.canGoBack().
+//
+// ⚠️ Onboarding is FIRST-RUN ONLY. Editing your details afterwards goes
+// through Settings → Profile (ProfileScreen), not back through the
+// wizard — the wizard has no prefill, so re-entering it blanks every
+// field and silently resets anything the user doesn't retype. This
+// comment previously claimed Onboarding "writes user_profile only (never
+// targets)"; it also calls `seedProvisionalTarget` (guarded, so it can
+// never clobber an accepted target) — see onboardingActions.ts for what
+// it actually writes.
 //
 // Also runs the automatic backup snapshot (src/lib/backup/autoBackup.ts)
 // on cold start and on every foreground transition. Both call sites are
@@ -47,6 +53,7 @@ import {
   wasLaunchedFromWeighInReminder,
 } from './src/lib/notifications/scheduler';
 
+import { ErrorBoundary } from './src/components/ErrorBoundary';
 import { TodayScreen } from './src/screens/TodayScreen';
 import { TrendsScreen } from './src/screens/TrendsScreen';
 import { FoodsScreen } from './src/screens/FoodsScreen';
@@ -56,6 +63,7 @@ import { WeeklyCheckInScreen } from './src/screens/WeeklyCheckInScreen';
 import { OnboardingScreen } from './src/screens/OnboardingScreen';
 import { RestoreOfferScreen } from './src/screens/RestoreOfferScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
+import { ProfileScreen } from './src/screens/ProfileScreen';
 import { DataHealthScreen } from './src/screens/DataHealthScreen';
 import { TdeeExplainerScreen } from './src/screens/TdeeExplainerScreen';
 import { TargetsScreen } from './src/screens/TargetsScreen';
@@ -214,9 +222,11 @@ export default function App() {
   if (checkingProfile) {
     return (
       <SafeAreaProvider>
-        <View style={styles.loadingScreen}>
-          <Text style={styles.loadingText}>Loading…</Text>
-        </View>
+        <ErrorBoundary>
+          <View style={styles.loadingScreen}>
+            <Text style={styles.loadingText}>Loading…</Text>
+          </View>
+        </ErrorBoundary>
       </SafeAreaProvider>
     );
   }
@@ -224,6 +234,17 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <GestureHandlerRootView style={styles.root}>
+        {/*
+          Wraps NavigationContainer — not just the reports. A render error
+          anywhere in the tree below unmounts the whole navigator and
+          leaves a blank black screen with no way out; this is the only
+          thing standing between that and a legible "try again". Outside
+          SafeAreaProvider so the fallback screen still gets correct
+          insets, and outside NavigationContainer because a boundary
+          INSIDE it can't save you from a crash in the navigator itself.
+          See the component's header for what it does and does not catch.
+        */}
+        <ErrorBoundary>
         <NavigationContainer
           ref={navigationRef}
           theme={NAV_THEME}
@@ -253,6 +274,7 @@ export default function App() {
             <Stack.Screen name="Onboarding" component={OnboardingScreen} options={{ headerShown: false, gestureEnabled: false }} />
             <Stack.Screen name="RestoreOffer" component={RestoreOfferScreen} options={{ headerShown: false, gestureEnabled: false }} />
             <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings' }} />
+            <Stack.Screen name="Profile" component={ProfileScreen} options={{ title: 'Your details' }} />
             <Stack.Screen name="DataHealth" component={DataHealthScreen} options={{ title: 'Data health' }} />
             <Stack.Screen name="TdeeExplainer" component={TdeeExplainerScreen} options={{ title: 'How TDEE works' }} />
             {/* The user's own hand-set targets (src/lib/targetOverrideStore.ts) — separate from WeeklyCheckIn, which reviews the app's measured one. */}
@@ -297,6 +319,7 @@ export default function App() {
           <Stack.Screen name="MealPhoto" component={MealPhotoScreen} options={{ presentation: 'modal', headerShown: false }} />
           </Stack.Navigator>
         </NavigationContainer>
+        </ErrorBoundary>
         <StatusBar style="light" />
       </GestureHandlerRootView>
     </SafeAreaProvider>

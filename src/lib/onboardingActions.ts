@@ -59,6 +59,13 @@ CREATE TABLE IF NOT EXISTS app_household_prefs (
 
 export type WhoCooks = 'me' | 'partner' | 'both' | 'other';
 
+export const WHO_COOKS_OPTIONS: { value: WhoCooks; label: string }[] = [
+  { value: 'me', label: 'Mostly me' },
+  { value: 'partner', label: 'Mostly my partner' },
+  { value: 'both', label: 'Both of us' },
+  { value: 'other', label: 'Someone else' },
+];
+
 let ensuredTable = false;
 
 async function ensureTable(db: Database): Promise<void> {
@@ -94,6 +101,25 @@ export async function completeOnboarding(
 ): Promise<void> {
   await ensureTable(db);
 
+  // ── TWO BUGS USED TO LIVE HERE. Both were latent data loss. ──────────
+  //
+  // 1. This literal hardcoded `protein_override: null, units: 'metric'`.
+  //    `upsertProfile` writes EVERY column on conflict (see
+  //    profileActions.ts's header), so any re-run of this function blanked
+  //    a protein override the owner had deliberately set, and reset their
+  //    units to metric. Both fields are collected nowhere in onboarding —
+  //    there is nothing the user could retype to put them back, which is
+  //    what made it silent and permanent. They are now carried over from
+  //    the row as it exists, which is the only correct source for a
+  //    column this function does not ask about.
+  //
+  //    (This is the one write in the app that is a full-row literal rather
+  //    than profileActions' read-modify-write helper, because this is the
+  //    row's CREATOR — `updateProfile` refuses to run when no row exists,
+  //    which is precisely the state this function is called to leave
+  //    behind. Read-then-carry-over is the same discipline, spelled out.)
+  const existingProfile = await profileRepo.getProfile(db);
+
   await profileRepo.upsertProfile(db, {
     height_cm: input.height_cm,
     birth_year: input.birth_year,
@@ -101,30 +127,55 @@ export async function completeOnboarding(
     goal: input.goal,
     rate_kg_per_week: input.rateKgPerWeek,
     activity_seed: input.activity_seed,
-    protein_override: null,
-    units: 'metric',
+    protein_override: existingProfile?.protein_override ?? null,
+    units: existingProfile?.units ?? 'metric',
   });
 
-  const existing = await weightRepo.getByDate(db, todayISO);
-  if (!existing) {
-    await weightRepo.upsertWeight(db, {
-      date: todayISO,
-      weight_kg: input.currentWeightKg,
-      confounder: null,
-      source: 'manual',
-    });
-  }
+  // 2. This used to be wrapped in `if (!existing)`. The field the user
+  //    just filled in is labelled "Current weight" — if a reading for
+  //    today already existed (a restore followed by a fresh start, or a
+  //    re-run), their typed number was silently DISCARDED. Dropping the
+  //    guard writes it, which is what they meant by typing it.
+  //
+  //    `upsertWeight` keys on `date`, so this can only ever replace
+  //    TODAY's reading. It cannot reach back and overwrite a past day's
+  //    measurement. The existing row's `confounder` is preserved for the
+  //    same reason as the profile columns above: it is a fact about today
+  //    that this function does not collect an answer for.
+  const existingReading = await weightRepo.getByDate(db, todayISO);
+  await weightRepo.upsertWeight(db, {
+    date: todayISO,
+    weight_kg: input.currentWeightKg,
+    confounder: existingReading?.confounder ?? null,
+    source: 'manual',
+  });
 
+  await saveHouseholdPrefs(db, { whoCooks: input.whoCooks, mealsPerDay: input.mealsPerDay });
+
+  await seedProvisionalTarget(db, input, todayISO, existingProfile?.protein_override ?? null);
+}
+
+/**
+ * Writes the household preferences ("who cooks", typical meals per day).
+ *
+ * Split out of `completeOnboarding` so ProfileScreen can update them
+ * without going back through the wizard. Neither value feeds the engine —
+ * `mealsPerDay` frames the logging UI and `whoCooks` frames pot-logging
+ * prompts (PRD §9.5) — so nothing here recomputes a target.
+ */
+export async function saveHouseholdPrefs(
+  db: Database,
+  prefs: { whoCooks: WhoCooks; mealsPerDay: number | null }
+): Promise<void> {
+  await ensureTable(db);
   await db.runAsync(
     `INSERT INTO app_household_prefs (id, who_cooks, meals_per_day)
      VALUES (1, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        who_cooks = excluded.who_cooks,
        meals_per_day = excluded.meals_per_day`,
-    [input.whoCooks, input.mealsPerDay]
+    [prefs.whoCooks, prefs.mealsPerDay]
   );
-
-  await seedProvisionalTarget(db, input, todayISO);
 }
 
 /**
@@ -140,11 +191,17 @@ export async function completeOnboarding(
 async function seedProvisionalTarget(
   db: Database,
   input: OnboardingInput,
-  todayISO: string
+  todayISO: string,
+  /** The override as stored, when a profile already existed. `computeTargets` reads it, so seeding with a `null` here would produce a target that disagrees with the one the same profile derives a moment later. */
+  proteinOverride: number | null
 ): Promise<void> {
   const existingTargets = await getAcceptedTargets(db);
   if (existingTargets) return;
 
+  // `units` is display-only and reaches neither computeTDEE nor
+  // computeTargets, so this derivation profile states the metric default
+  // it was written in; `protein_override` does reach computeTargets and so
+  // must be the real stored value.
   const profile: UserProfile = {
     height_cm: input.height_cm,
     birth_year: input.birth_year,
@@ -152,7 +209,7 @@ async function seedProvisionalTarget(
     goal: input.goal,
     rate_kg_per_week: input.rateKgPerWeek,
     activity_seed: input.activity_seed,
-    protein_override: null,
+    protein_override: proteinOverride,
     units: 'metric',
   };
 

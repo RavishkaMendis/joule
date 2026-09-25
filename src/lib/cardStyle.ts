@@ -26,15 +26,6 @@ export const surfaceCard = StyleSheet.create({
   },
 }).base;
 
-/** One step brighter — for a nested cell inside a card (e.g. Confirm's mini-stat grid cells). */
-export const surfaceAltCard = StyleSheet.create({
-  base: {
-    backgroundColor: colors.surfaceAlt,
-    borderRadius: radii.btn,
-    padding: spacing.sm,
-  },
-}).base;
-
 /** The one place any mock borrows the accent colour for a border rather than an active/selected state (MealPrep's cooked-weight card). */
 export const accentBorderedCard = StyleSheet.create({
   base: {

@@ -30,7 +30,7 @@ const styles = StyleSheet.create({
   banner: {
     ...type.caption,
     color: colors.accent,
-    backgroundColor: 'rgba(0,0,0,0.55)',
+    backgroundColor: colors.cameraScrim,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.xs,
     borderRadius: radii.sm,

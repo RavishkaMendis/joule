@@ -27,10 +27,17 @@ const USER_AGENT = 'Joule/1.0 (github.com/rav/joule)';
 const BASE_URL = 'https://world.openfoodfacts.org/api/v2/product';
 const SEARCH_URL = 'https://world.openfoodfacts.org/cgi/search.pl';
 
-/** Typed outcome so a network failure or 404 never throws into the UI — the sheet can offer the label-OCR fallback instead. */
+/**
+ * Typed outcome so a network failure or 404 never throws into the UI — the
+ * sheet can offer the label-OCR fallback instead.
+ *
+ * `energy_unknown` is deliberately distinct from `not_found`: OFF has the
+ * product and its macros, and the only thing missing is the energy figure.
+ * See `productToPendingEntry` for why that cannot be logged as an entry.
+ */
 export type OffLookupResult =
   | { ok: true; entry: PendingEntry }
-  | { ok: false; reason: 'not_found' | 'network_error' | 'invalid_response' };
+  | { ok: false; reason: 'not_found' | 'network_error' | 'invalid_response' | 'energy_unknown' };
 
 /**
  * Typed outcome for text search (PRD §7.2 principle applied to search:
@@ -227,27 +234,54 @@ export function cleanProductName(rawName: string, barcode?: string): string {
  * `code` field (functions as a barcode) but the cleaning regex only needs
  * *a* barcode-shaped string to strip, not necessarily the one the sheet
  * will save against.
+ *
+ * ⚠️ Returns null when the energy figure is unknown, and that is a
+ * deliberate refusal rather than a gap. `resolveKcalPer100g` returns null
+ * precisely for the "no usable energy here" cases its own bug history
+ * documents; this function used to paper over that with `kcal ?? 0`,
+ * producing a real 0 kcal entry with real carbs attached (the observed
+ * shape: 0 kcal, 67 g carbs — 268 kcal of carbohydrate declared as no
+ * energy at all). Two things then went wrong at once: the sheet presented
+ * a fabricated zero as a measured fact, and `engineInput`'s empty-rollup
+ * rule only drops a day whose FOUR columns are all zero, so a 0 kcal /
+ * 67 g carb day survived into computeTDEE as a genuine observation. A
+ * zero-calorie *product* is real (diet drinks, water) and still resolves
+ * normally — `resolveKcalPer100g` accepts a declared 0. The distinction
+ * being enforced here is unknown vs. zero, and only unknown is refused.
+ *
+ * The macros it does have are not carried across into that refusal
+ * because there is nowhere honest to put them: `food_entry.kcal` is NOT
+ * NULL, `Per100g.kcal` is a required number, and every scaling path in
+ * the app (scaleFromPer100g, foodFormRecalc, pot ingredients) assumes a
+ * real rate to scale from. An entry with no energy is not loggable, so
+ * refusing it and routing to label OCR (PRD §7.2: "never dead-end the
+ * user") is the honest outcome; silently logging 0 kcal is not.
  */
 function productToPendingEntry(
   rawName: string,
   n: OffNutriments,
   source: PendingEntry['source'],
   barcode?: string
-): PendingEntry {
+): PendingEntry | null {
   const name = cleanProductName(rawName, barcode);
 
   const kcal = resolveKcalPer100g(n);
+  if (kcal === null) return null;
+
   const protein = macroOrNull(n.proteins_100g);
   const carbs = macroOrNull(n.carbohydrates_100g);
   const fat = macroOrNull(n.fat_100g);
 
   const confidence = confidenceFor(kcal, protein, carbs, fat);
 
-  // PendingEntry requires numeric per100g macros — null becomes 0 for
-  // display purposes only, with confidence downgraded above so the sheet
-  // never claims 0g of a macro is a measured fact.
+  // Macros keep the `?? 0` convention (unlike kcal above), because a
+  // macro is genuinely allowed to be absent from a panel and 0g is a
+  // meaningful reading of it — a soft drink really is 0g fat. Confidence
+  // is downgraded above so the sheet never presents that 0 as a measured
+  // fact, and macros never reach the TDEE engine (only kcal does), so a
+  // wrong 0 here cannot corrupt an estimate the way a wrong 0 kcal did.
   const per100g = {
-    kcal: kcal ?? 0,
+    kcal,
     protein_g: protein ?? 0,
     carbs_g: carbs ?? 0,
     fat_g: fat ?? 0,
@@ -288,6 +322,12 @@ export function mapOffResponse(barcode: string, json: OffApiResponse): OffLookup
   }
 
   const entry = productToPendingEntry(rawName, product.nutriments ?? {}, 'barcode', barcode);
+  // The product exists but carries no usable energy figure — a distinct
+  // miss, so the caller can say so and route straight to label OCR rather
+  // than reporting a product that is plainly there as "not found".
+  if (entry === null) {
+    return { ok: false, reason: 'energy_unknown' };
+  }
   return { ok: true, entry };
 }
 
@@ -342,6 +382,12 @@ type OffSearchApiResponse = {
  * network. Products with no usable name are silently dropped (OFF search
  * results routinely include partially-completed entries) rather than
  * failing the whole search.
+ *
+ * Products with no usable energy figure are dropped for the same reason
+ * and by the same rule as the nameless ones: this list is a set of things
+ * the user can tap to log, and an entry with unknown energy cannot be
+ * logged (see `productToPendingEntry`). Showing it would be a row that
+ * refuses to work when tapped.
  */
 export function mapOffSearchResponse(json: OffSearchApiResponse): PendingEntry[] {
   const products = json.products ?? [];
@@ -352,7 +398,8 @@ export function mapOffSearchResponse(json: OffSearchApiResponse): PendingEntry[]
     if (!rawName) continue;
 
     const barcode = product.code?.trim() || undefined;
-    entries.push(productToPendingEntry(rawName, product.nutriments ?? {}, 'barcode', barcode));
+    const entry = productToPendingEntry(rawName, product.nutriments ?? {}, 'barcode', barcode);
+    if (entry !== null) entries.push(entry);
   }
 
   return entries;

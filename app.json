@@ -42,7 +42,7 @@
       [
         "expo-audio",
         {
-          "microphonePermission": "Joule uses the microphone so you can log meals by speaking instead of typing."
+          "microphonePermission": "Joule uses the microphone so you can attach a spoken note to a meal photo — useful for anything the camera can't see, like the oil a dish was cooked in."
         }
       ],
       [

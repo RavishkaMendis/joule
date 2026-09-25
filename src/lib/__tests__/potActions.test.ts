@@ -54,11 +54,6 @@ import {
   potRemainingStatus,
   deletePot,
   countPotServings,
-  isPotDismissedFromToday,
-  dismissPotFromToday,
-  undismissPotFromToday,
-  getPotsDismissedFromToday,
-  resetPotTodayDismissedTableForTesting,
   type CurrentIngredientRow,
 } from '../potActions';
 import type { Database } from '../../db/database';
@@ -1153,67 +1148,6 @@ describe('deletePot / countPotServings (potActions wrappers)', () => {
   });
 });
 
-// ═══════════════════════════════════════════════════════════════════════
-// DISMISS FROM TODAY (task brief, the owner's own words: "I see the pot in
-// the home page right now, which can be removed too") — distinct from
-// finishPot: this never changes is_active, remaining_g, or anything else
-// about the pot. It is purely what ActivePotsRow filters against.
-// ═══════════════════════════════════════════════════════════════════════
-describe('dismissPotFromToday / undismissPotFromToday / isPotDismissedFromToday / getPotsDismissedFromToday', () => {
-  let db: Database;
-  beforeEach(async () => {
-    db = await freshDb();
-    resetPotTodayDismissedTableForTesting();
-  });
-
-  it('defaults to not dismissed', async () => {
-    expect(await isPotDismissedFromToday(db, 'pot1')).toBe(false);
-    expect(await getPotsDismissedFromToday(db)).toEqual(new Set());
-  });
-
-  it('is dismissed after dismissPotFromToday and stays dismissed until explicitly undone', async () => {
-    await dismissPotFromToday(db, 'pot1', 12345);
-    expect(await isPotDismissedFromToday(db, 'pot1')).toBe(true);
-    expect(await getPotsDismissedFromToday(db)).toEqual(new Set(['pot1']));
-
-    await undismissPotFromToday(db, 'pot1');
-    expect(await isPotDismissedFromToday(db, 'pot1')).toBe(false);
-    expect(await getPotsDismissedFromToday(db)).toEqual(new Set());
-  });
-
-  it('dismissal is per-pot — dismissing one pot does not affect another', async () => {
-    await dismissPotFromToday(db, 'pot1');
-    expect(await isPotDismissedFromToday(db, 'pot1')).toBe(true);
-    expect(await isPotDismissedFromToday(db, 'pot2')).toBe(false);
-    expect(await getPotsDismissedFromToday(db)).toEqual(new Set(['pot1']));
-  });
-
-  it('dismissing/undismissing is idempotent', async () => {
-    await dismissPotFromToday(db, 'pot1');
-    await dismissPotFromToday(db, 'pot1');
-    expect(await isPotDismissedFromToday(db, 'pot1')).toBe(true);
-
-    await undismissPotFromToday(db, 'pot1');
-    await undismissPotFromToday(db, 'pot1');
-    expect(await isPotDismissedFromToday(db, 'pot1')).toBe(false);
-  });
-
-  it('never touches is_active/remaining_g — dismissing from Today is independent of finishPot/archivePot', async () => {
-    const pot = await createPot(db, {
-      name: 'Batch',
-      totalWeightG: 1000,
-      ingredients: [{ name: 'x', grams: 1000, kcal: 1000, protein_g: 10, carbs_g: 10, fat_g: 10, confidence: 'exact' }],
-    });
-
-    await dismissPotFromToday(db, pot.id);
-
-    const stillPot = await potRepo.getPot(db, pot.id);
-    expect(stillPot?.is_active).toBe(1);
-    expect(stillPot?.remaining_g).toBe(1000);
-    expect(await potRepo.getActivePots(db)).toHaveLength(1);
-  });
-});
-
 describe('duplicatePotForCookAgain', () => {
   it('creates an independent new pot with the same name/ingredients and no cooked weight yet', async () => {
     const db = await freshDb();
@@ -1314,5 +1248,168 @@ describe('potRemainingStatus', () => {
       ingredients: [{ name: 'x', grams: 1000, kcal: 1500, protein_g: 100, carbs_g: 150, fat_g: 30, confidence: 'exact' }],
     });
     expect(potRemainingStatus(pot)).toEqual({ label: '1000g left', low: false });
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════
+// BACKFILL — a pot serving logged against a PAST day, with a meal type
+// (owner report: "I forgot to log a meal yesterday and I can't log a saved
+// meal for yesterday. Can you add a date option to the saved meals").
+//
+// Two things had to be true for this to be a real fix rather than a UI
+// gesture, and both are asserted here because neither is visible from the
+// screen: the row must land on the day it was asked for (not today), and
+// it must carry a meal_type like every other logging path so it groups on
+// Today instead of silently landing in Unsorted.
+// ═══════════════════════════════════════════════════════════════════════
+describe('logPotServing — backfill date and meal type', () => {
+  let db: Database;
+  beforeEach(async () => {
+    db = await freshDb();
+    await potRepo.createPot(db, {
+      id: 'pot1',
+      name: 'Rice & dal',
+      created_at: 1000,
+      total_weight_g: 2000,
+      ingredients: [{ name: 'everything', grams: 2000, kcal: 3000, protein_g: 200, carbs_g: 300, fat_g: 60 }],
+    });
+  });
+
+  it('writes the food_entry to the requested past date, not today', async () => {
+    const result = await logPotServing(db, {
+      potId: 'pot1',
+      date: '2026-08-01',
+      mode: 'tared',
+      scaleReadingG: 300,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.entry.date).toBe('2026-08-01');
+
+    // And it is genuinely filed under that day, not merely stamped with it.
+    const dayRows = await db.getAllAsync<{ id: string }>('SELECT id FROM food_entry WHERE date = ?', ['2026-08-01']);
+    expect(dayRows.map((r) => r.id)).toEqual([result.entry.id]);
+  });
+
+  it('carries the selected meal type onto the row', async () => {
+    const result = await logPotServing(db, {
+      potId: 'pot1',
+      date: '2026-08-01',
+      mode: 'tared',
+      scaleReadingG: 300,
+      mealType: 'lunch',
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.entry.meal_type).toBe('lunch');
+  });
+
+  it('writes NULL — Unsorted, never a guessed meal — when no meal type is given', async () => {
+    // The backfilled case: "it's 1pm so this is lunch" is meaningless for a
+    // serving being filed onto last Tuesday, so PotLogServingScreen passes
+    // null there rather than defaulting from the clock. That must be stored
+    // as Unsorted, not coerced into a meal the user never chose.
+    const result = await logPotServing(db, {
+      potId: 'pot1',
+      date: '2026-08-01',
+      mode: 'tared',
+      scaleReadingG: 300,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.entry.meal_type).toBeNull();
+  });
+
+  it('recomputes intake for the backfilled day, so the engine sees it', async () => {
+    // The whole point of backfilling: a forgotten meal has to reach
+    // day_intake for the day it belongs to, or the TDEE engine's intake
+    // series keeps a hole the user actually filled.
+    await logPotServing(db, { potId: 'pot1', date: '2026-08-01', mode: 'tared', scaleReadingG: 300 });
+    const day = await intakeRepo.getDay(db, '2026-08-01');
+    expect(day).not.toBeNull();
+    expect(day?.kcal).toBeCloseTo(450, 10); // 300g * 1.5 kcal/g
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════
+// logServing atomicity (audit finding).
+//
+// `potRepo.logServing` decrements `pot.remaining_g` and inserts the
+// serving as ONE user action, but performed them as two independent
+// un-transacted awaits: the UPDATE committed first, so a failure on the
+// INSERT left the pot permanently debited by a serving that was never
+// logged. The user's natural response to the error — log it again —
+// debited it a second time, so one serving could take two off the pot and
+// drive a 1200 g batch to its 0 g floor while only one entry existed.
+//
+// These assert the rollback directly, at the repo, because that is where
+// the two writes are.
+// ═══════════════════════════════════════════════════════════════════════
+describe('logServing is atomic — a failed insert must not debit the pot', () => {
+  let db: Database;
+
+  beforeEach(async () => {
+    db = await freshDb();
+    await potRepo.createPot(db, {
+      id: 'pot1',
+      name: 'Rice & dal',
+      created_at: 1000,
+      total_weight_g: 2000,
+      ingredients: [{ name: 'everything', grams: 2000, kcal: 3000, protein_g: 200, carbs_g: 300, fat_g: 60 }],
+    });
+  });
+
+  it('rolls the remaining_g decrement back when the INSERT cannot land', async () => {
+    const before = await potRepo.getPot(db, 'pot1');
+    expect(before?.remaining_g).toBe(2000);
+
+    // Force the INSERT to fail on a PRIMARY KEY conflict by occupying the
+    // id it will try to use. This is the reachable-by-accident shape of
+    // "the write after the decrement failed" — a constraint violation, a
+    // bad meal_type, SQLITE_FULL and a process kill between the two awaits
+    // all land in the same place.
+    await db.runAsync(
+      `INSERT INTO food_entry
+         (id, date, logged_at, name, grams, kcal, protein_g, carbs_g, fat_g, source, confidence)
+       VALUES ('collide', '2026-08-01', 1, 'existing', 1, 1, 0, 0, 0, 'manual', 'exact')`
+    );
+
+    await expect(
+      potRepo.logServing(db, {
+        potId: 'pot1',
+        grams: 300,
+        entryId: 'collide', // deliberate collision
+        date: '2026-08-01',
+        loggedAt: 2000,
+      })
+    ).rejects.toThrow();
+
+    // The pot is NOT lighter. Before the transaction this read 1700.
+    const after = await potRepo.getPot(db, 'pot1');
+    expect(after?.remaining_g).toBe(2000);
+
+    // And no second row was written, and the day's rollup was not touched.
+    const rows = await db.getAllAsync<{ id: string }>('SELECT id FROM food_entry WHERE date = ?', ['2026-08-01']);
+    expect(rows.map((r) => r.id)).toEqual(['collide']);
+    expect(await intakeRepo.getDay(db, '2026-08-01')).toBeNull();
+  });
+
+  it('still commits both writes together on the success path', async () => {
+    // The rollback test above would also pass if the decrement had simply
+    // been deleted, so this pins the other half: on success the pot IS
+    // debited and the serving IS logged, in the same transaction.
+    const { entry, pot } = await potRepo.logServing(db, {
+      potId: 'pot1',
+      grams: 300,
+      entryId: 'serving-1',
+      date: '2026-08-01',
+      loggedAt: 2000,
+    });
+
+    expect(entry.kcal).toBeCloseTo(450, 10);
+    expect(pot.remaining_g).toBe(1700);
+
+    const day = await intakeRepo.getDay(db, '2026-08-01');
+    expect(day?.kcal).toBeCloseTo(450, 10);
   });
 });

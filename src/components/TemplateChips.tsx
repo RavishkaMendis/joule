@@ -1,9 +1,11 @@
 // ═══════════════════════════════════════════════════════════════════════
 // TemplateChips — R1 (competitive gap): a saved multi-item meal, one tap
-// away. Visually the same horizontal-pill pattern as QuickAddChips (task:
-// "reuse QuickAddChips's visual pattern"), but semantically different —
-// tapping here does NOT log directly (QuickAddChips's one-tap 10-second-
-// test path). A template can be several items at once, so it always opens
+// away. The same horizontal-pill pattern as RepeatYesterdayRow (this row
+// and that one are what's left of the family; the one-tap quick-add chip
+// row it originally borrowed the pattern from is gone — see TodayScreen's
+// header), but semantically different — tapping here does NOT log
+// directly, the way FoodEntryScreen's `logQuickAdd` one-tap 10-second-test
+// path does. A template can be several items at once, so it always opens
 // the shared ConfirmSheet for a review/edit beat first; the caller is
 // responsible for building that PendingEntry[] (mealTemplateActions.ts's
 // `pendingEntriesFromTemplate`) and rendering the sheet.
@@ -57,10 +59,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     gap: spacing.sm,
   },
-  // Same border/fill as QuickAddChips's chip — deliberately not accent
-  // colored (accent is reserved for FAB/links/active-tab, never chip
-  // chrome, per theme.ts) — the "Template" subtext is what distinguishes
-  // this row from quick-add, not a different color.
+  // Same border/fill as RepeatYesterdayRow's pill — deliberately not
+  // accent colored (accent is reserved for FAB/links/active-tab, never
+  // chip chrome, per theme.ts) — the "Template" subtext is what
+  // distinguishes this row, not a different color.
   chip: {
     backgroundColor: colors.surface,
     borderRadius: radii.pill,

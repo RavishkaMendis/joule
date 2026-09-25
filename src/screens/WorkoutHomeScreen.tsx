@@ -125,7 +125,7 @@ export function WorkoutHomeScreen() {
 
       {items.length === 0 ? (
         <Text style={styles.emptyHint}>
-          No sessions yet. Tap "Start workout" to log your first lift — sets, reps, and weight, nothing else required.
+          No sessions yet. Tap "Start a session" to log your first lift — sets, reps, and weight, nothing else required.
         </Text>
       ) : (
         <FlatList

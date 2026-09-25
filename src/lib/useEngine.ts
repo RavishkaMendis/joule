@@ -8,11 +8,19 @@
 // UserProfile and invoking computeTDEE.
 //
 // ⚠️ Targets are NOT recomputed here. computeTargets exists (imported by
-// the weekly check-in screen elsewhere), but this hook deliberately never
-// calls it — it only reads the last-*accepted* snapshot via
-// src/lib/targetsStore.ts. That's what keeps "targets change only at the
-// weekly check-in" true: Today (and anything else built on this hook)
-// gets a read-only view of stored targets alongside a live TDEE estimate.
+// the weekly check-in screen, and by profileActions' preview), but this
+// hook deliberately never calls it — it only reads the last-*accepted*
+// snapshot via src/lib/targetsStore.ts. Today (and anything else built on
+// this hook) therefore gets a read-only view of stored targets alongside a
+// live TDEE estimate, which is what stops this hook from becoming a screen
+// that silently moves the owner's target as a side effect of loading.
+//
+// The "targets change only at the weekly check-in" rule this comment used
+// to state has since been amended, deliberately and by the owner: saving a
+// profile edit in Settings → Your details can also write the snapshot,
+// after asking. See CLAUDE.md's targets invariant for why that is not a
+// violation of the rule's purpose (no drift the owner did not choose), and
+// why anything that writes without asking still is one.
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useEffect, useState } from 'react';
@@ -21,52 +29,21 @@ import * as intakeRepo from '../db/repositories/intakeRepo';
 import * as weightRepo from '../db/repositories/weightRepo';
 import * as profileRepo from '../db/repositories/profileRepo';
 import { computeTDEE } from '../engine/tdee';
-import type { DayIntake, TDEEResult, UserProfile, WeightLog } from '../engine/types';
+import type { TDEEResult, UserProfile } from '../engine/types';
 import { addDaysISO } from '../engine/date';
 import { getEffectiveTargets, type StoredTargets } from './targetsStore';
 import { getDatabase } from './db';
 import { todayLocalISO } from './localDate';
-import { filterIntakeForEngine } from './engineInput';
+import {
+  ENGINE_HISTORY_WINDOW_DAYS,
+  filterIntakeForEngine,
+  toDayIntake,
+  toUserProfile,
+  toWeightLog,
+} from './engineInput';
 
-/** How much history to pull for the TDEE computation. Generous but bounded. */
-const HISTORY_WINDOW_DAYS = 120;
 
-function toDayIntake(row: { date: string; kcal: number | null; protein_g: number | null; carbs_g: number | null; fat_g: number | null; is_complete: number }): DayIntake {
-  return {
-    date: row.date,
-    kcal: row.kcal ?? 0,
-    protein_g: row.protein_g ?? 0,
-    carbs_g: row.carbs_g ?? 0,
-    fat_g: row.fat_g ?? 0,
-    is_complete: row.is_complete !== 0,
-  };
-}
 
-function toWeightLog(row: { date: string; weight_kg: number; confounder: WeightLog['confounder'] }): WeightLog {
-  return { date: row.date, weight_kg: row.weight_kg, confounder: row.confounder };
-}
-
-function toUserProfile(row: {
-  height_cm: number;
-  birth_year: number;
-  sex: string;
-  goal: string;
-  rate_kg_per_week: number;
-  activity_seed: string;
-  protein_override: number | null;
-  units: string;
-}): UserProfile {
-  return {
-    height_cm: row.height_cm,
-    birth_year: row.birth_year,
-    sex: row.sex as UserProfile['sex'],
-    goal: row.goal as UserProfile['goal'],
-    rate_kg_per_week: row.rate_kg_per_week,
-    activity_seed: row.activity_seed as UserProfile['activity_seed'],
-    protein_override: row.protein_override,
-    units: row.units as UserProfile['units'],
-  };
-}
 
 /** Fallback profile used only if onboarding (next wave) hasn't written one yet. */
 const DEFAULT_PROFILE: UserProfile = {
@@ -118,7 +95,7 @@ export function useEngine(db?: Database): EngineState {
       const database = db ?? (await getDatabase());
 
       const today = todayLocalISO();
-      const startDate = addDaysISO(today, -HISTORY_WINDOW_DAYS);
+      const startDate = addDaysISO(today, -ENGINE_HISTORY_WINDOW_DAYS);
 
       const [intakeRows, weightRows, profileRow, todayWeight, effectiveTargets] = await Promise.all([
         intakeRepo.getRange(database, startDate, today),

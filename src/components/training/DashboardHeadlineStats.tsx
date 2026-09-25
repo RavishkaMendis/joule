@@ -11,6 +11,7 @@
 
 import { StyleSheet, Text, View } from 'react-native';
 import { colors, numeric, radii, spacing, type } from '../../lib/theme';
+import { chartCard } from '../charts/chartCard';
 import type { HeadlineStats } from '../../lib/training/dashboardStats';
 
 type Props = {
@@ -78,28 +79,20 @@ export function DashboardHeadlineStats({ stats, windowLabel }: Props) {
 }
 
 const styles = StyleSheet.create({
+  // Shared card chrome — `chartCard` (see its header: every panel in the
+  // app uses this one primitive, so a Train panel cannot drift from a
+  // Trends one).
   container: {
-    backgroundColor: colors.surface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    borderRadius: radii.lg,
-    padding: spacing.md,
-    marginHorizontal: spacing.lg,
-    marginBottom: spacing.md,
+    ...chartCard.container,
   },
   headerRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'baseline',
-    marginBottom: spacing.sm,
+    ...chartCard.headerRow,
   },
   title: {
-    ...type.bodyStrong,
-    color: colors.text,
+    ...chartCard.title,
   },
   subtitle: {
-    ...type.caption,
-    color: colors.textSecondary,
+    ...chartCard.subtitle,
   },
   empty: {
     ...type.caption,

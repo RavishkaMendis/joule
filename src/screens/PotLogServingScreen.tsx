@@ -45,6 +45,24 @@
 //      next to "Edit pot") — the ONLY way a pot becomes archived now; see
 //      potRepo.archivePot's own doc for why this replaced the old
 //      "auto-archive when the arithmetic hits zero" behavior.
+//
+// BACKFILL (owner report: "I forgot to log a meal yesterday and I can't
+// log a saved meal for yesterday"). This screen used to hardcode
+// `todayLocalISO()` for every serving it wrote, so a pot was the one food
+// source that could not be backfilled at all. It now takes a `date` param
+// (FoodsScreen's own date switcher supplies it) resolved through
+// `resolveCaptureDate`, and offers the same one-tap meal-type chip row
+// ConfirmSheet uses, so a pot serving lands in Breakfast/Lunch/Dinner/Snack
+// like any other entry instead of always in Unsorted. The screen states the
+// day it's writing to in one quiet line before the Log button, because
+// silently landing on the wrong day is a worse failure than refusing.
+//
+// The DateHeader that used to live on Today's pot row — and the "Hide from
+// Today" toggle here that was its reverse — are both gone: Today no longer
+// renders pots at all (see TodayScreen's header), so a dismissal control
+// would have been a button that hides nothing. `potActions`'s
+// dismiss/undismiss functions and their tests are deliberately left in
+// place; only the UI affordance was removed.
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useEffect, useState } from 'react';
@@ -55,9 +73,11 @@ import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
-import { todayLocalISO } from '../lib/localDate';
+import { relativeDayLabel, todayLocalISO } from '../lib/localDate';
+import { resolveCaptureDate } from '../lib/dateNav';
+import { defaultMealTypeForNow, MEAL_TYPES, MEAL_TYPE_LABEL } from '../lib/mealType';
 import * as potRepo from '../db/repositories/potRepo';
-import type { PotRow, PotContainerRow } from '../db/types';
+import type { PotRow, PotContainerRow, MealType } from '../db/types';
 import {
   computeNetServingGrams,
   logPotServing,
@@ -73,9 +93,6 @@ import {
   potFatPlausibility,
   isFatPlausibilityNoteDismissed,
   dismissFatPlausibilityNote,
-  isPotDismissedFromToday,
-  dismissPotFromToday,
-  undismissPotFromToday,
   isWeighedPot,
   finishPot,
   reopenPot,
@@ -94,6 +111,23 @@ export function PotLogServingScreen() {
   const navigation = useNavigation<Nav>();
   const route = useRoute<Route>();
   const { potId } = route.params;
+
+  // Backfill fix (owner report: "I forgot to log a meal yesterday") — the
+  // day this serving lands on, handed in by FoodsScreen's own date
+  // switcher and resolved through the same `resolveCaptureDate` choke
+  // point every other capture route uses, so an absent param (the FAB /
+  // "Cook this again" callers) falls back to today and a future-dated one
+  // can never reach `food_entry` (see dateNav.ts's header).
+  const date = resolveCaptureDate(route.params.date);
+
+  // The meal-type default is a time-of-day guess, which only means
+  // anything for TODAY — "it's 1pm so this is lunch" is nonsense for a
+  // serving being backfilled onto last Tuesday. On a past day this starts
+  // unset and stays Unsorted unless the user says otherwise, rather than
+  // writing a fabricated meal tag onto a backdated row.
+  const [mealType, setMealType] = useState<MealType | null>(() =>
+    date === todayLocalISO() ? defaultMealTypeForNow() : null
+  );
 
   const [pot, setPot] = useState<PotRow | null>(null);
   const [containers, setContainers] = useState<PotContainerRow[]>([]);
@@ -126,13 +160,6 @@ export function PotLogServingScreen() {
   // nothing rather than flash the note on for a beat).
   const [fatNoteDismissed, setFatNoteDismissed] = useState<boolean | null>(null);
 
-  // "Hide from Today" (task brief: dismiss from the home screen without
-  // deleting/finishing it) — same `null` = "not loaded yet" convention as
-  // the fat note above. This is the guaranteed-reachable reverse of
-  // ActivePotsRow's long-press: a pot dismissed there stays reachable and
-  // un-dismissable from here even if the user never sees that chip again.
-  const [dismissedFromToday, setDismissedFromToday] = useState<boolean | null>(null);
-
   // Container rename/delete UI (task brief: "the repo functions exist,
   // the screen doesn't expose them" — deleteContainer already did;
   // renameContainer is new, see potActions.ts/potRepo.ts). Collapsed
@@ -158,17 +185,15 @@ export function PotLogServingScreen() {
     let cancelled = false;
     (async () => {
       const db = await getDatabase();
-      const [row, savedContainers, dismissed, dismissedToday] = await Promise.all([
+      const [row, savedContainers, dismissed] = await Promise.all([
         potRepo.getPot(db, potId),
         potRepo.getContainers(db),
         isFatPlausibilityNoteDismissed(db, potId),
-        isPotDismissedFromToday(db, potId),
       ]);
       if (cancelled) return;
       setPot(row);
       setContainers(savedContainers);
       setFatNoteDismissed(dismissed);
-      setDismissedFromToday(dismissedToday);
     })();
     return () => {
       cancelled = true;
@@ -243,28 +268,13 @@ export function PotLogServingScreen() {
     try {
       const db = await getDatabase();
       const created = await duplicatePotForCookAgain(db, pot.id);
-      navigation.replace('PotLogServing', { potId: created.id });
+      // Carries the day through: if the user was backfilling onto a past
+      // date, "cook this again" is just as likely to be a backfill, and
+      // silently snapping the new pot back to today would be the same
+      // wrong-day trap this param exists to close.
+      navigation.replace('PotLogServing', { potId: created.id, date: route.params.date });
     } finally {
       setPotActionBusy(false);
-    }
-  };
-
-  /**
-   * "Hide from Today" / "Show on Today" toggle — the guaranteed-reachable
-   * reverse of ActivePotsRow's long-press (task brief: hiding a pot "must
-   * not make its logged servings unreachable" — nor the pot itself
-   * un-hideable). Low-stakes preference, same optimistic-update pattern as
-   * the fat-plausibility note dismissal above rather than a loading state.
-   */
-  const handleToggleDismissFromToday = async () => {
-    if (!pot || dismissedFromToday === null) return;
-    const next = !dismissedFromToday;
-    setDismissedFromToday(next); // optimistic
-    const db = await getDatabase();
-    if (next) {
-      await dismissPotFromToday(db, pot.id);
-    } else {
-      await undismissPotFromToday(db, pot.id);
     }
   };
 
@@ -378,11 +388,12 @@ export function PotLogServingScreen() {
 
       const result = await logPotServing(db, {
         potId: pot.id,
-        date: todayLocalISO(),
+        date,
         mode,
         scaleReadingG: parsedScaleReading.value as number,
         containerTareG: mode === 'container' ? containerTareG : undefined,
         containerId,
+        mealType,
       });
 
       if (!result.ok) {
@@ -594,19 +605,6 @@ export function PotLogServingScreen() {
     </Pressable>
   );
 
-  // "Hide from Today" / "Show on Today" (task brief: dismiss the pot from
-  // Today without finishing/deleting it) — only meaningful for an active
-  // pot (ActivePotsRow only ever renders active pots), so this link only
-  // exists on this side of the archived-branch return. `null` while the
-  // dismissal state hasn't loaded yet renders nothing rather than flash a
-  // wrong label for a beat, same convention as the fat-plausibility note.
-  const dismissTodayLink =
-    dismissedFromToday !== null ? (
-      <Pressable onPress={() => void handleToggleDismissFromToday()} accessibilityRole="button" hitSlop={8}>
-        <Text style={styles.editLink}>{dismissedFromToday ? 'Show on Today' : 'Hide from Today'}</Text>
-      </Pressable>
-    ) : null;
-
   // Task brief #1: "Capture the cooked weight at first serve if it's
   // missing — that's when the user is already holding a scale." A pot
   // created from ingredients alone has no kcal_per_g yet, so there's
@@ -624,7 +622,6 @@ export function PotLogServingScreen() {
               {editLink}
               {shareLink}
               {finishLink}
-              {dismissTodayLink}
             </View>
           </View>
           {shareModal}
@@ -688,7 +685,6 @@ export function PotLogServingScreen() {
             {editLink}
             {shareLink}
             {finishLink}
-            {dismissTodayLink}
           </View>
         </View>
           {shareModal}
@@ -701,6 +697,13 @@ export function PotLogServingScreen() {
             calories are backed by a scanned/database match, right where
             the user is about to trust a serving estimate from it. */}
         {confidenceSummary.totalKcal > 0 && <Text style={styles.confidenceSummary}>{formatPotConfidence(confidenceSummary)}</Text>}
+
+        {/* Backfill fix: say out loud which day is about to be written to.
+            The owner's report was that a past-day serving was impossible —
+            not that it silently landed on the wrong day, which is worse.
+            This is the one line that makes the answer checkable before the
+            tap rather than after. */}
+        <Text style={styles.loggingDateNote}>Logging to {relativeDayLabel(date)}</Text>
 
         {/* Task brief "Also" section: neutral, factual, dismissible —
             never a warning (PRD §10 forbids red/guilt). Shown right where
@@ -877,6 +880,31 @@ export function PotLogServingScreen() {
           <Text style={styles.errorText}>That container weight looks too high for this reading.</Text>
         )}
         {errorMessage && <Text style={styles.errorText}>{errorMessage}</Text>}
+
+        {/* Meal type — the same one-tap chip row ConfirmSheet uses (PRD:
+            "meal type, chosen at log time"), so a pot serving groups on
+            Today under Breakfast/Lunch/Dinner/Snack exactly like every
+            other entry rather than landing in Unsorted. Tapping the active
+            chip clears it back to Unsorted, which is a real state (Today
+            already renders it), not an error. */}
+        <Text style={styles.label}>Meal</Text>
+        <View style={styles.mealChipRow}>
+          {MEAL_TYPES.map((t) => {
+            const active = t === mealType;
+            return (
+              <Pressable
+                key={t}
+                onPress={() => setMealType(active ? null : t)}
+                style={({ pressed }) => [styles.mealChip, active && styles.mealChipActive, pressed && styles.mealChipPressed]}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                accessibilityLabel={`Set meal type to ${MEAL_TYPE_LABEL[t]}`}
+              >
+                <Text style={[styles.mealChipText, active && styles.mealChipTextActive]}>{MEAL_TYPE_LABEL[t]}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
 
         <View style={styles.actions}>
           <Pressable onPress={() => navigation.goBack()} style={styles.cancelButton} accessibilityRole="button">
@@ -1070,6 +1098,40 @@ const styles = StyleSheet.create({
     ...numeric,
     color: colors.textTertiary,
     marginTop: spacing.xs,
+  },
+  /** "Logging to Yesterday" — quiet, factual, sits with the other honesty lines rather than shouting. */
+  loggingDateNote: {
+    ...type.caption,
+    color: colors.textSecondary,
+    marginTop: spacing.sm,
+  },
+  mealChipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.xs,
+  },
+  mealChip: {
+    minHeight: minTouchTarget,
+    justifyContent: 'center',
+    paddingHorizontal: spacing.md,
+    borderRadius: radii.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+  },
+  mealChipActive: {
+    backgroundColor: colors.surfaceAlt,
+    borderColor: colors.accent,
+  },
+  mealChipPressed: {
+    backgroundColor: colors.surface,
+  },
+  mealChipText: {
+    ...type.caption,
+    color: colors.textSecondary,
+  },
+  mealChipTextActive: {
+    color: colors.accent,
+    fontWeight: '600',
   },
   label: {
     ...type.sectionLabel,

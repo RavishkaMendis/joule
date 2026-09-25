@@ -125,10 +125,35 @@ export type AtwaterCheckResult =
       toleranceKcal: number;
     };
 
-/** Standard Atwater general factors: 4 kcal/g protein, 4 kcal/g carbohydrate, 9 kcal/g fat. The same factors nutrition panels are themselves built from. */
-export function expectedKcalFromMacros(protein_g: number, carbs_g: number, fat_g: number): number {
-  return 4 * protein_g + 4 * carbs_g + 9 * fat_g;
-}
+// ── THE FACTORS THEMSELVES LIVE IN THE ENGINE ──────────────────────────
+//
+// `expectedKcalFromMacros` and the three 4/4/9 constants are declared in
+// `src/engine/atwater.ts` and re-exported here, so every existing
+// importer of these names is unaffected.
+//
+// The split is deliberate, and the direction of the dependency is forced:
+// they are a fact about nutrition that BOTH this check and
+// `engine/targets.ts` (which allocates a daily target with them) do
+// arithmetic with. Keeping a second copy here — which is what this module
+// used to have — meant the app could produce a target from one set of
+// factors and then flag that same target as inconsistent using another.
+// That is precisely the class of bug this module exists to catch, so it
+// should not be possible between two files that never knew about each
+// other.
+//
+// They cannot simply be declared here and imported from the engine:
+// eslint.config.js forbids `src/engine/**` from importing outside
+// `src/engine/` (PRD §3). See src/engine/atwater.ts's header for the full
+// reasoning. Everything BELOW this line — the tolerance, the verdict, the
+// wording — is app-layer policy and stays here.
+import { expectedKcalFromMacros } from '../engine/atwater';
+
+export {
+  KCAL_PER_G_CARB,
+  KCAL_PER_G_FAT,
+  KCAL_PER_G_PROTEIN,
+  expectedKcalFromMacros,
+} from '../engine/atwater';
 
 /** `max(20% of expectedKcal, 50 kcal)` — see module doc for the justification of both numbers. */
 export function atwaterToleranceKcal(expectedKcal: number): number {

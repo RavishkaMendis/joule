@@ -122,6 +122,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
+import { surfaceCard } from '../lib/cardStyle';
 import type { ConfirmSheetProps, EntryConfidence, PendingEntry, QuickAddPreset } from '../lib/pendingEntry';
 import {
   applyGramsEdit,
@@ -142,6 +143,8 @@ import { suggestMealName } from '../lib/mealName';
 import { defaultMealTypeForNow, MEAL_TYPES, MEAL_TYPE_LABEL } from '../lib/mealType';
 import type { MealType } from '../db/types';
 import { parseRequiredNumber } from '../lib/numericInput';
+import { inTransaction } from '../lib/transaction';
+import { confidenceLabel } from '../lib/confidenceLabels';
 
 /** Editable draft of a single row. Mirrors PendingEntry plus per-row UI-only state. */
 type RowDraft = PendingEntry & {
@@ -201,11 +204,12 @@ function toPendingEntry(row: RowDraft): PendingEntry {
   };
 }
 
+/** The sheet register of the one shared label vocabulary — see src/lib/confidenceLabels.ts for why the noun is present here and absent in dense lists. */
 const CONFIDENCE_LABEL: Record<EntryConfidence, string> = {
-  exact: 'Exact',
-  high: 'High confidence',
-  medium: 'Medium confidence',
-  low: 'Low confidence',
+  exact: confidenceLabel('exact'),
+  high: confidenceLabel('high'),
+  medium: confidenceLabel('medium'),
+  low: confidenceLabel('low'),
 };
 
 /**
@@ -243,10 +247,58 @@ function toggleUnitForRow(row: RowDraft): RowDraft {
   return { ...row, ...toggleDisplayUnit(row) };
 }
 
+/**
+ * Whether the primary action may fire. Pure, and exported, so the
+ * post-commit lockout is testable without a renderer (this repo's Jest
+ * config has no @testing-library/react-native — see macroProgress.test.ts).
+ *
+ * Three independent reasons to refuse, and `committedEver` is the one that
+ * is easy to lose:
+ *
+ *   - `canConfirm` false — the rows do not (yet) describe a real meal.
+ *   - `saving` — a save is already in flight; a second tap would run the
+ *     insert loop twice.
+ *   - `committedEver` — the rows ARE in `food_entry` and only the caller's
+ *     bookkeeping failed. Re-firing would re-insert every row with a fresh
+ *     id: a duplicated meal straight into `day_intake`, and from there into
+ *     the engine, with nothing on screen looking wrong. The error copy told
+ *     the owner not to do it; this makes it impossible.
+ *
+ * Kept as one predicate rather than three inlined copies of the same
+ * boolean across `disabled`, the pressed-style guard, and
+ * `accessibilityState` — three copies is three chances for them to drift,
+ * and a button that is visually disabled but still fires is worse than
+ * either state alone.
+ */
+export function canSubmitConfirm(state: {
+  canConfirm: boolean;
+  saving: boolean;
+  committedEver: boolean;
+}): boolean {
+  return state.canConfirm && !state.saving && !state.committedEver;
+}
+
 export function ConfirmSheet({ entries, date, onConfirm, onCancel, fallbackAction }: ConfirmSheetProps) {
   const insets = useSafeAreaInsets();
   const [rows, setRows] = useState<RowDraft[]>(() => entries.map(toDraft));
   const [saving, setSaving] = useState(false);
+  /**
+   * Set when `handleConfirm` fails. Until this existed the whole confirm
+   * path was a bare `try/finally` with no `catch` (and no error boundary
+   * anywhere above it), so a mid-loop failure left the sheet open, said
+   * nothing, and silently left the rows that HAD been written in the log —
+   * the user would either tap Confirm again and duplicate them, or back
+   * out believing nothing had saved. Neither is recoverable by hand.
+   */
+  const [saveError, setSaveError] = useState<string | null>(null);
+  /**
+   * True once a confirm has actually committed. Only used to relabel the
+   * dismiss button: after a commit, "Cancel" reads as "discard what I just
+   * logged", which is the opposite of what it now does. The failure path
+   * that makes this matter is "committed, but `onConfirm` then threw" —
+   * see `handleConfirm`.
+   */
+  const [committedEver, setCommittedEver] = useState(false);
 
   // Meal naming only makes sense for a multi-item capture — a single
   // barcode/label/manual entry must not demand a name (PRD §9.1's
@@ -303,6 +355,11 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, fallbackActio
         r.fat_g >= 0
     );
 
+  // Single source of truth for "may the primary action fire" — see
+  // `canSubmitConfirm`. `handleConfirm` checks it too, so the lockout
+  // holds even if a caller reaches the function another way.
+  const submitEnabled = canSubmitConfirm({ canConfirm, saving, committedEver });
+
   const updateRow = (index: number, patch: Partial<RowDraft>) => {
     setRows((prev) => prev.map((r, i) => (i === index ? { ...r, ...patch } : r)));
   };
@@ -357,8 +414,16 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, fallbackActio
   };
 
   const handleConfirm = async () => {
-    if (!canConfirm || saving) return;
+    if (!submitEnabled) return;
     setSaving(true);
+    setSaveError(null);
+
+    // Distinguishes "the write failed" from "the write landed but the
+    // caller's own bookkeeping failed" — the two need different words,
+    // because telling someone nothing saved when it did is as harmful as
+    // the silent case this replaced.
+    let committed = false;
+
     try {
       const db = await getDatabase();
       const loggedAt = Date.now();
@@ -374,58 +439,77 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, fallbackActio
       const mealGroupId = isMultiItem ? generateId('meal') : null;
       const trimmedMealName = mealName.trim();
 
-      for (const row of rows) {
-        await foodRepo.addEntry(db, {
-          id: generateId('entry'),
-          date,
-          logged_at: loggedAt,
-          name: row.name.trim(),
-          grams: row.grams,
-          kcal: row.kcal,
-          protein_g: row.protein_g,
-          carbs_g: row.carbs_g,
-          fat_g: row.fat_g,
-          source: row.source,
-          confidence: row.confidence,
-          raw_input: row.rawInput ?? null,
-          meal_type: mealType,
-          meal_group_id: mealGroupId,
-          meal_name: mealGroupId ? trimmedMealName || null : null,
-        });
-
-        if (row.saveToMyFoods && row.grams > 0) {
-          // Per-100g is multiplier-invariant: a multiplier scales grams and
-          // macros together, so kcal/grams is unchanged by ×2. Safe to
-          // derive from the row's current (possibly multiplied) values.
-          const per100 = row.per100g ?? scaleTo100(row);
-          // default_grams, however, is NOT invariant. It seeds future
-          // quick-add chips, so it must be the single-serve baseline, not
-          // today's multiplied amount — otherwise logging ×2 once makes
-          // every later one-tap quick-add of this food silently double.
-          const defaultGrams = getBaseline(row).grams || row.grams;
-          await foodRepo.addSavedFood(db, {
-            id: generateId('food'),
+      // ALL ROWS LAND, OR NONE DO. Neither `foodRepo.addEntry` nor the
+      // `intakeRepo.recomputeDay` it calls opens a transaction of its own,
+      // so without this a five-item capture failing on row 3 would leave
+      // rows 1-2 permanently in the log — a half-logged meal is worse than
+      // a failed save, because the day's rollup then feeds the TDEE engine
+      // a total that is quietly missing a meal and is marked complete.
+      // `inTransaction` is the single implementation of that idiom; see
+      // its header for why it exists as a module at all.
+      await inTransaction(db, async () => {
+        for (const row of rows) {
+          await foodRepo.addEntry(db, {
+            id: generateId('entry'),
+            date,
+            logged_at: loggedAt,
             name: row.name.trim(),
-            barcode: row.barcode ?? null,
-            kcal_per_100g: per100.kcal,
-            protein_per_100g: per100.protein_g,
-            carbs_per_100g: per100.carbs_g,
-            fat_per_100g: per100.fat_g,
-            default_grams: defaultGrams,
-            // The originating row's own confidence (schema v3) — NOT
-            // hardcoded 'exact'. A `low`-confidence meal-photo item saved
-            // here must stay tagged `low` when later quick-added, per PRD
-            // §10 ("Confidence always visible") — see logQuickAdd's doc in
-            // foodEntryActions.ts for the full reasoning.
+            grams: row.grams,
+            kcal: row.kcal,
+            protein_g: row.protein_g,
+            carbs_g: row.carbs_g,
+            fat_g: row.fat_g,
+            source: row.source,
             confidence: row.confidence,
+            raw_input: row.rawInput ?? null,
+            meal_type: mealType,
+            meal_group_id: mealGroupId,
+            meal_name: mealGroupId ? trimmedMealName || null : null,
           });
+
+          if (row.saveToMyFoods && row.grams > 0) {
+            // Per-100g is multiplier-invariant: a multiplier scales grams and
+            // macros together, so kcal/grams is unchanged by ×2. Safe to
+            // derive from the row's current (possibly multiplied) values.
+            const per100 = row.per100g ?? scaleTo100(row);
+            // default_grams, however, is NOT invariant. It seeds future
+            // quick-add chips, so it must be the single-serve baseline, not
+            // today's multiplied amount — otherwise logging ×2 once makes
+            // every later one-tap quick-add of this food silently double.
+            const defaultGrams = getBaseline(row).grams || row.grams;
+            await foodRepo.addSavedFood(db, {
+              id: generateId('food'),
+              name: row.name.trim(),
+              barcode: row.barcode ?? null,
+              kcal_per_100g: per100.kcal,
+              protein_per_100g: per100.protein_g,
+              carbs_per_100g: per100.carbs_g,
+              fat_per_100g: per100.fat_g,
+              default_grams: defaultGrams,
+              // The originating row's own confidence (schema v3) — NOT
+              // hardcoded 'exact'. A `low`-confidence meal-photo item saved
+              // here must stay tagged `low` when later quick-added, per PRD
+              // §10 ("Confidence always visible") — see logQuickAdd's doc in
+              // foodEntryActions.ts for the full reasoning.
+              confidence: row.confidence,
+            });
+          }
         }
-      }
+      });
+      committed = true;
+      setCommittedEver(true);
 
       // foodRepo.addEntry triggers intakeRepo.recomputeDay itself — do not
       // call it again here.
       const confirmed: PendingEntry[] = rows.map((row) => toPendingEntry(row));
       await onConfirm(confirmed);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setSaveError(
+        committed
+          ? `These entries were logged, but finishing up failed: ${message}. They're in your log — close this sheet rather than tapping Log again.`
+          : `Nothing was saved — the whole meal was rolled back. ${message}`
+      );
     } finally {
       setSaving(false);
     }
@@ -469,7 +553,7 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, fallbackActio
           <MealTypeSelector value={mealType} onChange={setMealType} />
 
           {isMultiItem && (
-            <View style={styles.mealNameSection}>
+            <View style={styles.mealNameCard}>
               <Text style={styles.mealNameLabel}>Meal name</Text>
               <TextInput
                 style={styles.mealNameInput}
@@ -508,33 +592,53 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, fallbackActio
         </ScrollView>
 
         <View style={[styles.actions, { paddingBottom: insets.bottom + spacing.md }]}>
-          <Pressable
-            onPress={onCancel}
-            style={({ pressed }) => [styles.cancelButton, pressed && styles.cancelButtonPressed]}
-            accessibilityRole="button"
-          >
-            <Text style={styles.cancelText}>Cancel</Text>
-          </Pressable>
-          <Pressable
-            onPress={() => void handleConfirm()}
-            disabled={!canConfirm || saving}
-            style={({ pressed }) => [
-              styles.confirmButton,
-              pressed && !(!canConfirm || saving) && styles.confirmButtonPressed,
-              (!canConfirm || saving) && styles.confirmButtonDisabled,
-            ]}
-            accessibilityRole="button"
-            accessibilityState={{ disabled: !canConfirm || saving, busy: saving }}
-          >
-            {saving ? (
-              <View style={styles.confirmLoadingRow}>
-                <ActivityIndicator size="small" color={colors.background} />
-                <Text style={styles.confirmText}>Saving…</Text>
-              </View>
-            ) : (
-              <Text style={styles.confirmText}>{`Log ${rows.length || ''}`.trim()}</Text>
-            )}
-          </Pressable>
+          {/*
+            A failed save is a DEFECT, not a feeling — PRD §10's "no red,
+            no guilt" rule governs how the app talks about the user's
+            eating, and has nothing to say about whether their data landed.
+            So this is stated plainly and sits directly above the button
+            that produced it, rather than being smoothed over. It stays
+            visible until the next attempt (cleared at the top of
+            handleConfirm) so it cannot scroll away unnoticed.
+          */}
+          {saveError && (
+            <View style={styles.saveError} accessibilityRole="alert" accessibilityLiveRegion="polite">
+              <Text style={styles.saveErrorText}>{saveError}</Text>
+            </View>
+          )}
+          <View style={styles.actionsRow}>
+            <Pressable
+              onPress={onCancel}
+              style={({ pressed }) => [styles.cancelButton, pressed && styles.cancelButtonPressed]}
+              accessibilityRole="button"
+            >
+              <Text style={styles.cancelText}>{committedEver ? 'Close' : 'Cancel'}</Text>
+            </Pressable>
+            {/* ⚠️ `committedEver` disables the primary action for good —
+                see `canSubmitConfirm` for all three refusal reasons. Cancel
+                is relabelled "Close" under the same condition, because once
+                the rows are written it is the only correct exit. */}
+            <Pressable
+              onPress={() => void handleConfirm()}
+              disabled={!submitEnabled}
+              style={({ pressed }) => [
+                styles.confirmButton,
+                pressed && submitEnabled && styles.confirmButtonPressed,
+                !submitEnabled && styles.confirmButtonDisabled,
+              ]}
+              accessibilityRole="button"
+              accessibilityState={{ disabled: !submitEnabled, busy: saving }}
+            >
+              {saving ? (
+                <View style={styles.confirmLoadingRow}>
+                  <ActivityIndicator size="small" color={colors.background} />
+                  <Text style={styles.confirmText}>Saving…</Text>
+                </View>
+              ) : (
+                <Text style={styles.confirmText}>{`Log ${rows.length || ''}`.trim()}</Text>
+              )}
+            </Pressable>
+          </View>
         </View>
       </View>
       </KeyboardAvoidingView>
@@ -765,13 +869,41 @@ function Field({
   /** Suppresses the internal divider on the grid's rightmost cell. */
   last?: boolean;
 }) {
+  /**
+   * What the user has typed so far, held only while this field has focus.
+   *
+   * `value` above is DERIVED from the row's number — and the row's number
+   * is a real `number`, not the text that produced it. Feeding that derived
+   * string straight back into the TextInput is what made decimals
+   * impossible to type: `Number('45.')` is a perfectly valid 45, so the
+   * moment the user typed the decimal point the row rescaled and the field
+   * re-rendered as "45" — the point vanished, and the next digit turned
+   * "45.5" into "455". From the user's side the numbers "don't calculate at
+   * all"; from here it's the display round-tripping through a rounded
+   * number mid-keystroke. Same class of trap `numericInput.ts` documents,
+   * one layer up.
+   *
+   * So while typing, show exactly what was typed. The parent's handler
+   * still runs on every keystroke (the recalculation is live — that part
+   * was always correct), it's only the echoed-back display that's held
+   * back. On blur the draft is dropped and the canonical, rounded value
+   * returns, so a field never keeps a stale string after the numbers
+   * change underneath it (a multiplier tap, the atwater "use N kcal"
+   * button, a fresh scan).
+   */
+  const [draft, setDraft] = useState<string | null>(null);
+
   return (
     <View style={[styles.field, !last && styles.fieldDivider]}>
       <Text style={styles.fieldLabel}>{label}</Text>
       <TextInput
         style={styles.fieldInput}
-        value={value}
-        onChangeText={onChange}
+        value={draft ?? value}
+        onChangeText={(v) => {
+          setDraft(v);
+          onChange(v);
+        }}
+        onBlur={() => setDraft(null)}
         keyboardType="decimal-pad"
         placeholder="0"
         placeholderTextColor={colors.textTertiary}
@@ -876,13 +1008,13 @@ const styles = StyleSheet.create({
     marginBottom: spacing.md,
   },
   title: {
-    ...type.h2,
+    ...type.h1,
     color: colors.text,
   },
   itemCount: {
     ...type.caption,
     ...numeric,
-    color: colors.textSecondary,
+    color: colors.textTertiary,
   },
   fallbackBanner: {
     backgroundColor: colors.surfaceAlt,
@@ -925,11 +1057,23 @@ const styles = StyleSheet.create({
     ...type.caption,
     color: colors.textSecondary,
   },
+  // Selected = accent BORDER + text-brightness fill, never accent text.
+  // design/Confirm.dc.html draws both this row and the multiplier row this
+  // way, and the same rule holds on Today: the accent colour marks the
+  // one active control, it does not colour the label of whatever happens
+  // to be selected — otherwise "selected" and "tappable link" read alike.
   mealTypeChipTextActive: {
-    color: colors.accent,
+    color: colors.text,
     fontWeight: '600',
   },
-  mealNameSection: {
+  // design/Confirm.dc.html: the meal name is a `surface` card with the
+  // 11px uppercase label INSIDE it, not a label floating above a field.
+  // It is the one thing on this sheet that names a group of rows, so it
+  // takes the same card treatment the entry cards below it take — same
+  // surface step, distinguished by position and by the label rather than
+  // by a second elevation.
+  mealNameCard: {
+    ...surfaceCard,
     marginBottom: spacing.md,
   },
   mealNameLabel: {
@@ -940,10 +1084,10 @@ const styles = StyleSheet.create({
   mealNameInput: {
     ...type.bodyStrong,
     color: colors.text,
-    backgroundColor: colors.surfaceAlt,
-    borderRadius: radii.sm,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.sm,
+    // No fill of its own: the card provides the surface step, and the
+    // artboard draws the name as plain text on it rather than as a
+    // second nested field.
+    paddingVertical: spacing.xs,
   },
   list: {
     flex: 1,
@@ -958,13 +1102,13 @@ const styles = StyleSheet.create({
     color: colors.textTertiary,
     paddingVertical: spacing.lg,
   },
+  // The shared primitive, not a hand-rolled copy of it — this was
+  // byte-identical to `surfaceCard` while `mealNameCard` below already
+  // spread it, so one "correct" edit to `surfaceCard` would have moved
+  // only half this sheet's cards.
   card: {
-    backgroundColor: colors.surface,
-    borderRadius: radii.md,
-    padding: spacing.md,
+    ...surfaceCard,
     marginBottom: spacing.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
   },
   cardHeader: {
     flexDirection: 'row',
@@ -1072,7 +1216,7 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
   },
   multiplierChipTextActive: {
-    color: colors.accent,
+    color: colors.text,
     fontWeight: '600',
   },
   multiplierChipTextQuiet: {
@@ -1180,15 +1324,35 @@ const styles = StyleSheet.create({
     ...type.body,
     color: colors.accent,
   },
+  // Column, not row: the save-error banner above is full-width and the
+  // two buttons below it keep the old right-aligned row (actionsRow).
   actions: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    gap: spacing.sm,
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.md,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
     backgroundColor: colors.background,
+  },
+  actionsRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: spacing.sm,
+  },
+  // Neutral chrome, not an alarm colour — see the render site for why this
+  // is stated plainly rather than styled as a warning. A hairline box and
+  // full-strength body text is already louder than anything else in the
+  // sheet, which is the right amount for "your food is not in the log".
+  saveError: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.textSecondary,
+    borderRadius: radii.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    marginBottom: spacing.md,
+  },
+  saveErrorText: {
+    ...type.caption,
+    color: colors.text,
   },
   cancelButton: {
     minHeight: minTouchTarget,

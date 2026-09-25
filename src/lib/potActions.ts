@@ -9,13 +9,14 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import type { Database } from '../db/database';
-import type { PotRow, FoodEntryRow, PotContainerRow, EntryConfidence } from '../db/types';
+import type { PotRow, FoodEntryRow, PotContainerRow, EntryConfidence, MealType } from '../db/types';
 import * as potRepo from '../db/repositories/potRepo';
 import { generateId } from './ids';
 import { scaleFromPer100g, type PendingEntry, type QuickAddPreset } from './pendingEntry';
 import type { PotIngredientDraftParam } from './navigation';
 import type { CascadeMissReason, CascadeResult } from './foodSources/lookupCascade';
 import { parseRequiredNumber } from './numericInput';
+import { isAtLeastAsConfident } from './confidenceLabels';
 
 export type NewPotInput = {
   name: string;
@@ -94,8 +95,7 @@ export async function reopenPot(db: Database, potId: string): Promise<PotRow> {
 // for the guarantee that actually matters here: this NEVER touches a
 // food_entry row, even one logged from this exact pot. That guarantee is
 // what makes "delete outright" safe to offer at all, distinct from
-// finishPot (which stops a pot showing as active but keeps the row) and
-// dismissPotFromToday below (which only ever affects what Today renders).
+// finishPot (which stops a pot showing as active but keeps the row).
 // ─────────────────────────────────────────────────────────────────────────
 
 /** Deletes a pot outright. Idempotent. Never touches food_entry — see potRepo.deletePot's own doc. */
@@ -275,11 +275,13 @@ export function potIngredientToDraftParam(ingredient: potRepo.PotIngredient, con
 // user" miss in this app (PRD §7.2).
 // ─────────────────────────────────────────────────────────────────────────
 
-const CONFIDENCE_RANK: Record<EntryConfidence, number> = { low: 0, medium: 1, high: 2, exact: 3 };
-
 /** The more-trusted of two confidences — never lets a scan downgrade a row that was already at least as trustworthy (e.g. re-scanning an already-'exact' row with a barcode whose OFF panel happens to be incomplete). */
 export function maxConfidence(a: EntryConfidence, b: EntryConfidence): EntryConfidence {
-  return CONFIDENCE_RANK[a] >= CONFIDENCE_RANK[b] ? a : b;
+  // `isAtLeastAsConfident`, not a local rank table: this file used to
+  // hold a byte-identical copy of EntryList.tsx's CONFIDENCE_RANK, so a
+  // reorder in either place would have quietly changed which confidence a
+  // pot reports (see src/lib/confidenceLabels.ts).
+  return isAtLeastAsConfident(a, b) ? a : b;
 }
 
 /** Resolves (or synthesizes) a per-100g basis for a PendingEntry that doesn't already carry one — mirrors the scaling every other per100g consumer in this app uses. */
@@ -790,91 +792,6 @@ export function resetPotFatNoteTableForTesting(): void {
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-// DISMISS FROM TODAY (task brief, the owner's own words: "I see the pot in
-// the home page right now, which can be removed too"). ActivePotsRow
-// surfaces every active pot on Today as a one-tap serving chip — this is
-// the explicit, reversible way to declutter that row for a pot the user is
-// still working through but doesn't want sitting there, WITHOUT finishing
-// it (finishPot/archivePot, above, is a different, stronger statement: "I'm
-// done with this batch"). A dismissed pot:
-//   - keeps is_active = 1 (still a normal active pot everywhere else —
-//     FoodsScreen's Active tab, PotQuickAccessScreen, PotLogServing);
-//   - simply doesn't render as a chip in ActivePotsRow (see that
-//     component's own load()).
-//
-// Same "small per-entity preference, not worth a schema migration" shape
-// and CREATE TABLE IF NOT EXISTS app_* convention as
-// app_pot_fat_note_dismissed/app_pot_nudge directly above/below this
-// section — deliberately a SEPARATE table from both: this is per-pot (like
-// the fat note) but reversible in both directions (unlike the fat note,
-// which is a one-way "never show again"; unlike the single-flag nudge,
-// which is app-wide). Toggled from two places: a long-press on the Today
-// chip itself (ActivePotsRow — the fast, "quick, not a trip through three
-// screens" path the task brief asks for) and an explicit "Hide from
-// Today"/"Show on Today" link on PotLogServingScreen (the guaranteed-
-// reachable path back, independent of ever touching that chip again).
-//
-// Deliberately never cleared as a side effect of anything else (not by
-// logServing, not by editing the pot) — same "explicit action, never an
-// inferred one" principle archivePot/reopenPot's own doc already commits
-// this codebase to for pot state changes.
-// ─────────────────────────────────────────────────────────────────────────
-
-const ENSURE_POT_TODAY_DISMISSED_TABLE_SQL = `
-CREATE TABLE IF NOT EXISTS app_pot_today_dismissed (
-  pot_id TEXT PRIMARY KEY,
-  dismissed_at INTEGER NOT NULL
-);
-`;
-
-let potTodayDismissedTableEnsured = false;
-
-async function ensurePotTodayDismissedTable(db: Database): Promise<void> {
-  if (potTodayDismissedTableEnsured) return;
-  await db.execAsync(ENSURE_POT_TODAY_DISMISSED_TABLE_SQL);
-  potTodayDismissedTableEnsured = true;
-}
-
-/** Whether this pot has been dismissed from the Today screen's active-pots row. */
-export async function isPotDismissedFromToday(db: Database, potId: string): Promise<boolean> {
-  await ensurePotTodayDismissedTable(db);
-  const row = await db.getFirstAsync<{ pot_id: string }>('SELECT pot_id FROM app_pot_today_dismissed WHERE pot_id = ?', [potId]);
-  return row !== null;
-}
-
-/**
- * Every dismissed pot id, in one query — what ActivePotsRow filters
- * `getActivePots()`'s result against, so rendering the row never costs one
- * query per pot.
- */
-export async function getPotsDismissedFromToday(db: Database): Promise<Set<string>> {
-  await ensurePotTodayDismissedTable(db);
-  const rows = await db.getAllAsync<{ pot_id: string }>('SELECT pot_id FROM app_pot_today_dismissed');
-  return new Set(rows.map((r) => r.pot_id));
-}
-
-/** Hides a pot from Today's active-pots row. Idempotent. Never touches is_active/remaining_g/anything else about the pot. */
-export async function dismissPotFromToday(db: Database, potId: string, dismissedAt: number = Date.now()): Promise<void> {
-  await ensurePotTodayDismissedTable(db);
-  await db.runAsync(
-    `INSERT INTO app_pot_today_dismissed (pot_id, dismissed_at) VALUES (?, ?)
-     ON CONFLICT(pot_id) DO UPDATE SET dismissed_at = excluded.dismissed_at`,
-    [potId, dismissedAt]
-  );
-}
-
-/** The explicit reverse — puts a pot back on Today's active-pots row. Idempotent. */
-export async function undismissPotFromToday(db: Database, potId: string): Promise<void> {
-  await ensurePotTodayDismissedTable(db);
-  await db.runAsync('DELETE FROM app_pot_today_dismissed WHERE pot_id = ?', [potId]);
-}
-
-/** Test-only: forget the "table ensured" cache so tests against fresh in-memory DBs re-create it. */
-export function resetPotTodayDismissedTableForTesting(): void {
-  potTodayDismissedTableEnsured = false;
-}
-
-// ─────────────────────────────────────────────────────────────────────────
 // SPICES & AROMATICS QUICK-ADD (task brief #2): "I use a lot of spices and
 // I think most of it is really small calories" — true (a teaspoon of
 // turmeric/cumin/chilli is 5-10 kcal each), but silently ignoring them
@@ -987,6 +904,14 @@ export type LogServingArgs = {
   containerTareG?: number;
   /** Saved container this reading came from, if any — bumped via potRepo.touchContainer on success so the picker's frequency ranking stays live. */
   containerId?: string;
+  /**
+   * Breakfast/lunch/dinner/snack for the resulting `food_entry` row
+   * (PotLogServingScreen's one-tap selector) — the same column every other
+   * logging path fills in. `null`/absent writes NULL, which Today renders
+   * as "Unsorted"; never guessed from the clock here, because a serving
+   * logged against a PAST day has no meaningful "what time is it now".
+   */
+  mealType?: MealType | null;
 };
 
 /**
@@ -1030,6 +955,7 @@ export async function logPotServing(
     date: args.date,
     loggedAt,
     tareG,
+    mealType: args.mealType ?? null,
   });
 
   if (args.mode === 'container' && args.containerId) {

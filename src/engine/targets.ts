@@ -8,6 +8,7 @@
 // anything beyond its two inputs.
 // ═══════════════════════════════════════════════════════════════════════
 
+import { KCAL_PER_G_CARB, KCAL_PER_G_FAT, KCAL_PER_G_PROTEIN } from './atwater';
 import type { TDEEResult, UserProfile } from './types';
 
 // ─── Sign convention for UserProfile.rate_kg_per_week (ambiguous in PRD §5) ───
@@ -58,17 +59,48 @@ export function absoluteCalorieFloor(sex: UserProfile['sex']): number {
 }
 
 
-/** Protein target range, g/kg of smoothed body weight (PRD §5). */
-const PROTEIN_G_PER_KG_MAINTAIN_GAIN = 1.6;
-const PROTEIN_G_PER_KG_CUT = 2.2;
+/**
+ * Protein target, g/kg of smoothed body weight (PRD §5): 2.2 while
+ * cutting, 1.6 maintaining or gaining. Exported alongside
+ * `derivedProteinAndFat` below so the hand-set-targets screen can name
+ * the figure it is quoting rather than hardcoding "2.2" in a caption.
+ */
+export const PROTEIN_G_PER_KG: Record<UserProfile['goal'], number> = {
+  cut: 2.2,
+  maintain: 1.6,
+  gain: 1.6,
+};
 
 /** Fat floor, g/kg of smoothed body weight (PRD §5, hormonal health). */
-const FAT_FLOOR_G_PER_KG = 0.8;
+export const FAT_FLOOR_G_PER_KG = 0.8;
 
-/** kcal per gram for each macro. */
-const KCAL_PER_G_PROTEIN = 4;
-const KCAL_PER_G_CARB = 4;
-const KCAL_PER_G_FAT = 9;
+/**
+ * The PRD §5 macro derivation from smoothed body weight and goal: protein
+ * at the g/kg figure above, fat at the 0.8 g/kg hormonal floor.
+ *
+ * Carbs are deliberately absent — they are not a derived-from-weight
+ * figure at all, they are whatever energy the calorie target has left
+ * after protein and fat are funded (see `computeTargets` below, and
+ * lib/targetMath.ts for the same arithmetic exposed to the targets
+ * screen).
+ *
+ * Exported because the hand-set-targets screen has to prefill exactly
+ * these two numbers and then say honestly whether what the user typed
+ * still matches the formula. `computeTargets` calls this same function
+ * rather than repeating the arithmetic, so the screen's "from the
+ * formula" caption cannot drift from what the formula actually says —
+ * which is the failure mode a second copy of "2.2 * weight" would
+ * eventually produce.
+ */
+export function derivedProteinAndFat(
+  smoothedWeightKg: number,
+  goal: UserProfile['goal']
+): { proteinG: number; fatG: number } {
+  return {
+    proteinG: PROTEIN_G_PER_KG[goal] * smoothedWeightKg,
+    fatG: FAT_FLOOR_G_PER_KG * smoothedWeightKg,
+  };
+}
 
 export type RailReason =
   | { rail: 'deficit_cap'; requestedKcal: number; cappedKcal: number; maxDeficitFraction: number }
@@ -133,13 +165,15 @@ export function computeTargets(tdeeResult: TDEEResult, profile: UserProfile): Ta
   const targetKcal = cappedKcal;
 
   // ─── Macro allocation, in order (PRD §5) ───
-  // 1. Protein: 1.6 g/kg (maintain/gain) to 2.2 g/kg (cut), off smoothed
-  //    weight, honouring a manual override.
-  const proteinGPerKg = profile.goal === 'cut' ? PROTEIN_G_PER_KG_CUT : PROTEIN_G_PER_KG_MAINTAIN_GAIN;
-  const proteinG = profile.protein_override ?? proteinGPerKg * smoothedWeightKg;
-
-  // 2. Fat floor.
-  const fatFloorG = FAT_FLOOR_G_PER_KG * smoothedWeightKg;
+  // 1. Protein: 2.2 g/kg cutting / 1.6 g/kg maintaining or gaining, off
+  //    smoothed weight, honouring a manual override.
+  // 2. Fat floor: 0.8 g/kg.
+  // Both come from `derivedProteinAndFat` rather than being recomputed
+  // here, so the targets screen's "from the formula" caption and this
+  // allocation are structurally the same arithmetic, not two copies of it.
+  const derived = derivedProteinAndFat(smoothedWeightKg, profile.goal);
+  const proteinG = profile.protein_override ?? derived.proteinG;
+  const fatFloorG = derived.fatG;
 
   // 3. Carbs absorb the remainder, after protein + fat floor are funded.
   const kcalAfterProtein = targetKcal - proteinG * KCAL_PER_G_PROTEIN;

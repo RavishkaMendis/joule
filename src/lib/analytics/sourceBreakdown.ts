@@ -11,6 +11,8 @@
 // trust?" rather than "how many taps were exact?".
 // ═══════════════════════════════════════════════════════════════════════
 
+import { ENTRY_CONFIDENCE_LEVELS } from '../confidenceLabels';
+
 export type SourceBreakdownEntry = {
   kcal: number;
   confidence: 'exact' | 'high' | 'medium' | 'low';
@@ -32,7 +34,8 @@ export type SourceBreakdownSummary = {
   trustedFraction: number | null;
 };
 
-const CONFIDENCE_ORDER: SourceBreakdownEntry['confidence'][] = ['exact', 'high', 'medium', 'low'];
+/** Most-trusted first — the shared order, not a local copy (src/lib/confidenceLabels.ts). */
+const CONFIDENCE_ORDER = ENTRY_CONFIDENCE_LEVELS;
 
 /**
  * Summarise how much logged intake (by kcal) came from each confidence
