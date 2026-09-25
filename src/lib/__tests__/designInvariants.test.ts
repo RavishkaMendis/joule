@@ -30,6 +30,14 @@
 import { colors, type as typeScale } from '../theme';
 import { computeMacroProgress } from '../macroProgress';
 import { ENTRY_CONFIDENCE_LEVELS, confidenceLabel } from '../confidenceLabels';
+import { statCardInverted } from '../cardStyle';
+import {
+  statAccessibilityLabel,
+  speakableUnit,
+  statFigureStyles,
+  statTextStyles,
+} from '../../components/StatFigure';
+import { segmentedStyles } from '../../components/SegmentedControl';
 
 /**
  * Relative luminance, sRGB, WCAG 2.1 §relative luminance. Used only to
@@ -67,6 +75,19 @@ function hue(hex: string): number | null {
   else if (max === g) h = 60 * ((b - r) / delta + 2);
   else h = 60 * ((r - g) / delta + 4);
   return (h + 360) % 360;
+}
+
+/**
+ * WCAG 2.1 contrast ratio between two opaque colours. Unlike `luminance`
+ * above (which only orders a ladder against itself), this one IS used
+ * against a real threshold — the 4.5:1 AA floor for normal text — so it
+ * has to be the standard formula rather than a relative comparison.
+ */
+function contrastRatio(a: string, b: string): number {
+  const la = luminance(a);
+  const lb = luminance(b);
+  const [hi, lo] = la > lb ? [la, lb] : [lb, la];
+  return (hi + 0.05) / (lo + 0.05);
 }
 
 /** Saturation, 0..1 (HSV). */
@@ -363,5 +384,149 @@ describe('typography: the redesign scale is actually in the tokens', () => {
     // fontSize without the tracking, the ratio drifts — this catches it.
     expect(typeScale.h1.letterSpacing).toBeCloseTo(typeScale.h1.fontSize * -0.02, 5);
     expect(typeScale.h2.letterSpacing).toBeCloseTo(typeScale.h2.fontSize * -0.02, 5);
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════
+// The broadcast type system — figure/unit/label, and the two shared
+// controls that render them.
+//
+// The regression these guard is not hypothetical. Before this, the
+// relationship "big number with a small qualifier" was hand-rolled three
+// times at three scales, and Trends rendered the app's most important
+// number at 13px — SMALLER than its own 16px panel label:
+//
+//   <Text style={chartCard.subtitle}>{tdee} ±{band} kcal</Text>
+//
+// Assertion 1 is the direct guard against that specific inversion.
+// ═══════════════════════════════════════════════════════════════════════
+
+describe('a figure is never out-scaled by the thing qualifying it', () => {
+  it('statUnit is smaller than every figure scale it pairs with', () => {
+    const scales = Object.entries(statFigureStyles);
+    // Vacuity guard: if the scale map ever stops producing entries, the
+    // loop below would pass while asserting nothing.
+    expect(scales.length).toBeGreaterThanOrEqual(4);
+
+    for (const [name, style] of scales) {
+      expect([name, style.fontSize]).toEqual([name, expect.any(Number)]);
+      expect([name, style.fontSize > typeScale.statUnit.fontSize]).toEqual([name, true]);
+    }
+  });
+
+  it('the unit is legible against the surfaces it sits on', () => {
+    // The unit qualifies a figure the user is READING, so it is held to
+    // the AA floor for normal text — being subordinate in size is fine,
+    // being illegible is not. This is the rule chartCard.ts:49-53 records
+    // as a measurement; here it is enforced rather than remembered.
+    expect(contrastRatio(colors.textSecondary, colors.surface)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.textSecondary, colors.surfaceAlt)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.textSecondary, colors.background)).toBeGreaterThanOrEqual(4.5);
+
+    // ...and the contrast is the reason the token exists, so prove the
+    // REJECTED option really is rejected. If someone "tidies" the unit
+    // down to textTertiary for tonal consistency, this fires.
+    expect(contrastRatio(colors.textTertiary, colors.surface)).toBeLessThan(4.5);
+
+    // ⚠️ The assertions above are against the PALETTE. This one is against
+    // the STYLE, and it is the one that actually reaches the screen — the
+    // palette pair could be perfectly legible while `statTextStyles.unit`
+    // pointed at something else entirely.
+    expect(statTextStyles.unit.color).toBe(colors.textSecondary);
+    expect(statTextStyles.unit.fontSize).toBe(typeScale.statUnit.fontSize);
+  });
+});
+
+describe('the inverted stat card is a composition change, not a colour change', () => {
+  it('draws only colours that are already palette members', () => {
+    // The point of the inverted card: it swaps `colors.text` into the
+    // surface slot and `colors.background` into the ink slot, so the hue
+    // and saturation sweeps at the top of this file stay authoritative
+    // over it without knowing it exists. A literal here — '#f2f2f2' typed
+    // out rather than referenced — would be invisible to those sweeps.
+    const paletteValues: string[] = Object.entries(colors)
+      .filter(([name]) => name !== 'confidence')
+      .map(([, value]) => String(value));
+
+    expect(paletteValues).toContain(String(statCardInverted.backgroundColor));
+    expect(String(statCardInverted.backgroundColor)).toBe(colors.text);
+    expect(paletteValues).toContain(colors.background);
+  });
+
+  it('is the same two members as the normal card, swapped — no third tone', () => {
+    // Inversion must be pure contrast. A tinted inverted card (a green
+    // "target down" card) is exactly the banned verdict — a cut and a
+    // bulk have to render identically.
+    expect(saturation(String(statCardInverted.backgroundColor))).toBeLessThanOrEqual(
+      NEUTRAL_SATURATION_CEILING,
+    );
+    const h = hue(String(statCardInverted.backgroundColor));
+    expect(h === null || (h >= COOL_GREY_HUE_RANGE[0] && h <= COOL_GREY_HUE_RANGE[1])).toBe(true);
+  });
+});
+
+describe('a range can never be announced without its band', () => {
+  it('builds the spoken label from label, value and unit — in that order', () => {
+    expect(statAccessibilityLabel({ label: 'Expenditure', value: '2,510', unit: '± 90 kcal' })).toBe(
+      'Expenditure, 2,510, plus or minus 90 kcal',
+    );
+  });
+
+  it('expands the range marker, because screen readers skip it', () => {
+    // `±` is read inconsistently or not at all, which is the precise
+    // failure this helper exists to prevent — a blind user hearing
+    // "2,510 kcal" believes a precision the engine explicitly disclaims.
+    expect(speakableUnit('± 90 kcal')).toBe('plus or minus 90 kcal');
+    // Only `±`. A blanket symbol replace would mangle a real unit: the
+    // Today screen's "/ 2,240" must survive untouched.
+    expect(speakableUnit('/ 2,240')).toBe('/ 2,240');
+    expect(speakableUnit('kg/wk')).toBe('kg/wk');
+  });
+
+  it('never emits a bare figure when a unit was supplied', () => {
+    // The load-bearing one. The label is DERIVED rather than a prop, so
+    // no call site can drop the band — this asserts the derivation
+    // actually holds for every unit shape the app uses.
+    for (const unit of ['± 90 kcal', '± 190 kcal', 'kg/wk', '/ 2,240', '%']) {
+      const spoken = statAccessibilityLabel({ value: '2,510', unit });
+      expect(spoken).toContain(speakableUnit(unit));
+      expect(spoken).not.toBe('2,510');
+    }
+  });
+
+  it('omits a blank or whitespace-only part rather than announcing a gap', () => {
+    expect(statAccessibilityLabel({ value: '2,510', unit: '', label: '  ' })).toBe('2,510');
+    expect(statAccessibilityLabel({ value: '2,510' })).toBe('2,510');
+  });
+});
+
+describe('the segmented control marks selection with a border, not colour', () => {
+  it('the active pill outlines itself instead of filling with accent', () => {
+    expect(segmentedStyles.pillActive.borderColor).toBe(colors.accent);
+    // The regression: WindowSelector filled the active pill with
+    // `colors.accent`, making a set-once filter the loudest object on the
+    // Train dashboard. An explicit assertion rather than a note, because
+    // "make the selected one pop more" is a request someone will make.
+    //
+    // Asserted as a whole key set rather than `backgroundColor === undefined`
+    // — the claim worth testing is that the active state adds ONLY a border,
+    // and that also catches a future `backgroundColor` or `opacity` addition
+    // this test would otherwise have to be told about one property at a time.
+    // (StyleSheet.create also narrows the type, so a direct property read
+    // here would not compile.)
+    expect(Object.keys(segmentedStyles.pillActive)).toEqual(['borderColor']);
+  });
+
+  it('the active label brightens to text — never to accent-coloured text', () => {
+    expect(segmentedStyles.pillTextActive.color).toBe(colors.text);
+    expect(segmentedStyles.pillTextActive.color).not.toBe(colors.accent);
+    expect(contrastRatio(segmentedStyles.pillTextActive.color, colors.surfaceAlt)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('clears the documented 44dp touch target', () => {
+    // WindowSelector shipped `minTouchTarget * 0.6` = 26.4dp with no
+    // hitSlop — under the floor theme.ts:85-91 documents. The
+    // consolidation fixes that; this stops it coming back.
+    expect(segmentedStyles.pill.minHeight).toBeGreaterThanOrEqual(44);
   });
 });

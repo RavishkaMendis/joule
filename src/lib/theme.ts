@@ -136,6 +136,28 @@ export const type = {
   caption: { fontSize: 13, fontWeight: '400' as const },
   small: { fontSize: 11, fontWeight: '400' as const },
   /**
+   * The small figure-qualifier that sits beside a large numeral — `± 90
+   * kcal`, `kg/wk`, `kg total volume`, `/ 2,240`. Same 13px step as
+   * `caption`, but its own token because it carries a different MEANING:
+   * a caption annotates prose, whereas this qualifies a headline figure
+   * and must never be allowed to outgrow it.
+   *
+   * ⚠️ Pair it with `colors.textSecondary`, never `textTertiary`. The
+   * measurement is recorded in charts/chartCard.ts: `#6b6b6e` at 13px is
+   * 3.41:1 against `colors.surface` — under the 4.5:1 WCAG AA floor for
+   * normal text — while `textSecondary` is 6.94:1. A unit that qualifies a
+   * read figure is read text; it may be subordinate in SIZE, never
+   * illegible. This token exists so that rule lives in one place instead
+   * of being re-derived (and re-forgotten) at each call site.
+   *
+   * Before this, the same idea was hand-rolled three ways at three
+   * scales — StatusBlock paired hero/64 with h2/20, WeeklyCheckIn paired
+   * display/40 with body/16, and DashboardHeadlineStats paired h2/20 with
+   * small/11. See designInvariants.test.ts, which asserts this stays
+   * strictly smaller than every scale it is paired with.
+   */
+  statUnit: { fontSize: 13, fontWeight: '400' as const },
+  /**
    * Section label: 11px / weight 600 / uppercase / ~0.06em tracking
    * (0.06 × 11 ≈ 0.66pt). Colour is deliberately NOT baked in here (use
    * `colors.textTertiary` at the call site) since a couple of call sites

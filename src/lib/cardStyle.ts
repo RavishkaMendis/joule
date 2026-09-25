@@ -37,6 +37,38 @@ export const accentBorderedCard = StyleSheet.create({
   },
 }).base;
 
+/**
+ * The inverted stat card: `colors.text` (#f2f2f2) as the SURFACE and
+ * `colors.background` (#000) as the ink. Adopted from Box Box Club's stat
+ * tiles, and used for exactly two moments in Joule — the weekly check-in's
+ * new target and a finished workout session's summary.
+ *
+ * ── Why this is safe ───────────────────────────────────────────────────
+ *
+ * It adds NO palette entry. Both colours are already members of `colors`,
+ * so the hue and saturation sweeps in designInvariants.test.ts (which
+ * assert that the only saturated hue is the accent and that every other
+ * colour is a cool-cast grey) remain authoritative over this card without
+ * needing to know it exists. It is a COMPOSITION change, not a colour
+ * change — which is precisely why it can be adopted without reopening the
+ * palette, whose neutrality is load-bearing (PRD §10: no red, no verdict).
+ *
+ * No border, deliberately: a hairline in `colors.border` (#2c2c2e) against
+ * a #f2f2f2 fill would be invisible, so the card separates from the page by
+ * being the brightest thing on it rather than by an outline.
+ *
+ * ⚠️ Never inside a list, and never more than once per screen. It marks a
+ * moment; a moment cannot be ambient. Two of these on one screen and it
+ * stops being emphasis and becomes just how the app looks.
+ */
+export const statCardInverted = StyleSheet.create({
+  base: {
+    backgroundColor: colors.text,
+    borderRadius: radii.md,
+    padding: spacing.md,
+  },
+}).base;
+
 /** 3px-wide, 34px-tall rounded confidence stripe — a per-row indicator, fill colour from `colors.confidence[tier]`. Used to the left of Today's meal-list rows and any other per-item confidence-tagged row. */
 export const confidenceStripe = {
   width: 3,
