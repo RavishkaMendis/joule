@@ -276,6 +276,26 @@ export function FoodsScreen() {
   );
 }
 
+/**
+ * ⚠️ Deliberately NOT `SegmentedControl`, despite being the control that
+ * component's own header names as its second original — so a later
+ * "consistency" pass does not swap it and quietly restyle this screen.
+ *
+ * The two are not the same control after all, in two ways that matter here:
+ * this pill fills `surfaceAlt` only when ACTIVE (an inactive tab is an
+ * outline), while `SegmentedControl` is `surfaceAlt` at rest and marks
+ * selection with the accent border alone; and this is `type.body` (16px)
+ * where that one is `type.caption` (13px). Adopting it would shrink the
+ * labels and grey every unselected tab — a real change to a browse surface
+ * the owner tuned for the 10-second test, and one nobody asked for. The
+ * reading-surface pass scoped itself to Today, Trends, Train and the
+ * check-in; this is not one of them.
+ *
+ * What the two DO share — `radii.pill`, a hairline `colors.border`, the
+ * 44dp `minTouchTarget` floor, and selection marked by a border rather
+ * than an accent fill — is already identical here. The convergence that
+ * mattered has happened; the remaining differences are choices.
+ */
 function TabButton({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
   return (
     <Pressable onPress={onPress} style={[styles.tabButton, active && styles.tabButtonActive]} accessibilityRole="button" accessibilityState={{ selected: active }}>
