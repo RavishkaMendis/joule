@@ -11,6 +11,11 @@
 //
 //   [Accept]  [Keep current]  [Adjust rate]
 //
+// The new-target line renders as an inverted StatCard (see the call site) —
+// the same figure and the same sentence as the PRD sketch above, with the
+// emphasis carried by scale and inversion. The delta is a supporting figure
+// under the card rather than the parenthesised aside it used to be.
+//
 // Hard requirements from the task brief:
 //  - THIS is the only screen that writes targets (via
 //    src/lib/targetsStore.ts's saveAcceptedTargets). "Accept" is the only
@@ -56,6 +61,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, numeric, radii, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
+import { StatCard } from '../components/StatCard';
 import { todayLocalISO } from '../lib/localDate';
 import { addDaysISO } from '../engine/date';
 import * as intakeRepo from '../db/repositories/intakeRepo';
@@ -309,19 +315,48 @@ export function WeeklyCheckInScreen() {
 
           <View style={styles.divider} />
 
-          <Text style={styles.newTargetSectionLabel}>New target</Text>
-          <View style={styles.heroRow}>
-            <Text style={styles.heroValue}>{Math.round(newTargets.targetKcal).toLocaleString()}</Text>
-            <Text style={styles.heroUnit}> kcal</Text>
-            {targetDelta !== null && (
-              <Text style={styles.newTargetDelta}>
-                {' '}
-                ({targetDelta >= 0 ? '+' : '−'}
-                {Math.round(Math.abs(targetDelta))})
-              </Text>
-            )}
-          </View>
+          {/* The app's highest-trust moment — when the target moves and the
+              owner decides whether to believe it — so it is the app's other
+              inverted card.
 
+              ⚠️ The drama comes from SCALE and INVERSION, never from colour.
+              The obvious move is to tint this green when the target falls
+              and red when it rises; that is exactly the banned verdict, and
+              it would be wrong twice over here, because a cut and a bulk are
+              both legitimate goals and a rising target is not a failure. A
+              cut and a bulk render identically. Same for the delta figure
+              below. Do not "fix" this later.
+
+              `prominent` keeps `radii.lg`, matching the sheet-level card
+              this sits inside rather than `surfaceCard`'s `radii.md` — the
+              check-in is a moment, not an inline panel. A later
+              "consistency" pass must not flatten it. */}
+          <StatCard
+            inverted
+            prominent
+            label="New target"
+            labelPosition="above"
+            value={Math.round(newTargets.targetKcal).toLocaleString()}
+            unit="kcal"
+            scale="display"
+            supports={
+              targetDelta !== null
+                ? [
+                    {
+                      value: `${targetDelta >= 0 ? '+' : '−'}${Math.round(Math.abs(targetDelta))}`,
+                      label: 'kcal change',
+                    },
+                  ]
+                : undefined
+            }
+          />
+
+          {/* "Always explain why the target moved, in one sentence"
+              (PRD §9.3) — directly beneath the number it explains, and
+              OUTSIDE the inverted card: the card is the figure, the sentence
+              is the reasoning, and running body text in dark-on-light
+              through a bright block would make the explanation shout as
+              loudly as the number. */}
           <Text style={styles.explanation}>{explanation}</Text>
 
           {newTargets.railReason && (
@@ -486,30 +521,6 @@ const styles = StyleSheet.create({
     height: StyleSheet.hairlineWidth,
     backgroundColor: colors.border,
     marginVertical: spacing.xl,
-  },
-  newTargetSectionLabel: {
-    ...type.sectionLabel,
-    color: colors.textTertiary,
-    marginBottom: spacing.sm,
-  },
-  heroRow: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    flexWrap: 'wrap',
-  },
-  heroValue: {
-    ...type.display,
-    ...numeric,
-    color: colors.text,
-  },
-  heroUnit: {
-    ...type.body,
-    color: colors.textSecondary,
-  },
-  newTargetDelta: {
-    ...type.body,
-    ...numeric,
-    color: colors.textSecondary,
   },
   explanation: {
     ...type.body,
