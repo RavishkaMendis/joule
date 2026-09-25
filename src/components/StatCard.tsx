@@ -95,8 +95,8 @@ export function StatCard({
   return (
     <View
       style={[
-        inverted ? statCardInverted : variant === 'tile' ? styles.tile : surfaceCard,
-        prominent && styles.prominent,
+        inverted ? statCardInverted : variant === 'tile' ? statCardStyles.tile : surfaceCard,
+        prominent && statCardStyles.prominent,
         style,
       ]}
     >
@@ -111,7 +111,7 @@ export function StatCard({
       />
 
       {supports && supports.length > 0 && (
-        <View style={styles.supports}>
+        <View style={statCardStyles.supports}>
           {supports.map((support) => (
             <StatFigure
               key={support.label}
@@ -129,7 +129,14 @@ export function StatCard({
   );
 }
 
-const styles = StyleSheet.create({
+/**
+ * Exported so designInvariants.test.ts can assert what this card actually
+ * PAINTS. Asserting on `colors.surfaceAlt` alone would keep passing after
+ * the tile style was repointed at `colors.surface` — the palette member and
+ * the rendered style are two different things, and only one reaches the
+ * screen.
+ */
+export const statCardStyles = StyleSheet.create({
   // The nested-tile surface (see `variant`). Deliberately NOT composed from
   // `surfaceCard`: that would be `colors.surface` inside a `colors.surface`
   // parent, and the hairline border on both would double up into a seam.

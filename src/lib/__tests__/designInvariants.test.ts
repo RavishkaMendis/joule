@@ -31,6 +31,7 @@ import { colors, type as typeScale } from '../theme';
 import { computeMacroProgress } from '../macroProgress';
 import { ENTRY_CONFIDENCE_LEVELS, confidenceLabel } from '../confidenceLabels';
 import { statCardInverted } from '../cardStyle';
+import { statCardStyles } from '../../components/StatCard';
 import {
   statAccessibilityLabel,
   speakableUnit,
@@ -88,6 +89,31 @@ function contrastRatio(a: string, b: string): number {
   const lb = luminance(b);
   const [hi, lo] = la > lb ? [la, lb] : [lb, la];
   return (hi + 0.05) / (lo + 0.05);
+}
+
+/**
+ * Composite a colour at `alpha` over an opaque backdrop, in sRGB channel
+ * space — the same arithmetic a native `opacity` on a Text resolves to.
+ * Needed because the inverted card's unit and label are drawn at 0.62, so
+ * their real colour on screen is neither `colors.background` nor
+ * `colors.text` but something between the two.
+ */
+function composite(fg: string, alpha: number, bg: string): string {
+  const parse = (hex: string) => {
+    const m = /^#([0-9a-f]{6})$/i.exec(hex);
+    if (!m) throw new Error(`not a 6-digit hex colour: ${hex}`);
+    const v = parseInt(m[1], 16);
+    return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+  };
+  const f = parse(fg);
+  const b = parse(bg);
+  return (
+    '#' +
+    f
+      .map((c, i) => Math.round(c * alpha + b[i] * (1 - alpha)))
+      .map((c) => c.toString(16).padStart(2, '0'))
+      .join('')
+  );
 }
 
 /** Saturation, 0..1 (HSV). */
@@ -453,15 +479,37 @@ describe('the inverted stat card is a composition change, not a colour change', 
     expect(paletteValues).toContain(colors.background);
   });
 
+  it('its unit and label stay legible at the 62% they are drawn at', () => {
+    // The unit is not drawn as `colors.background` — it is drawn as
+    // `colors.background` at 0.62 opacity over `colors.text`, which resolves
+    // to roughly #5c5c5c. Contrast has to be measured on THAT, not on the
+    // token: if someone raises the opacity for a bit more "hierarchy", the
+    // text gets dimmer against the bright card and this is the assertion
+    // that notices.
+    const ink = composite(colors.background, statTextStyles.invertedUnit.opacity as number, colors.text);
+    expect(contrastRatio(ink, colors.text)).toBeGreaterThanOrEqual(4.5);
+
+    // A guard on the guard: an opacity of 0 would composite to the card
+    // colour itself and the ratio above would collapse to 1:1 — true, and
+    // useless. Pinning the ink clearly darker than its surface keeps the
+    // measurement above meaningful.
+    expect(luminance(ink)).toBeLessThan(luminance(colors.text) * 0.5);
+  });
+
   it('the nested tile steps up one surface, and no further', () => {
     // `variant="tile"` is for a stat INSIDE another card (the Train grid).
-    // It must be `surfaceAlt` — one step above the `surface` card it sits
-    // in. At `surface` it would be invisible; at anything brighter it would
-    // compete with the inverted card, which is the one thing allowed to be
-    // the brightest object on a screen.
-    expect(colors.surfaceAlt).not.toBe(colors.surface);
-    expect(luminance(colors.surfaceAlt)).toBeGreaterThan(luminance(colors.surface));
-    expect(luminance(colors.surfaceAlt)).toBeLessThan(luminance(colors.text));
+    // Asserted on the STYLE, not the palette: `colors.surfaceAlt` being
+    // correctly placed says nothing if the tile style points elsewhere.
+    expect(statCardStyles.tile.backgroundColor).toBe(colors.surfaceAlt);
+
+    // ...and that step must be a real one, in the right direction: at
+    // `surface` the tile would be invisible inside its own parent card, and
+    // at anything as bright as `colors.text` it would compete with the
+    // inverted card, the one thing allowed to be the brightest object on a
+    // screen.
+    const tile = String(statCardStyles.tile.backgroundColor);
+    expect(luminance(tile)).toBeGreaterThan(luminance(colors.surface));
+    expect(luminance(tile)).toBeLessThan(luminance(colors.text));
   });
 
   it('is the same two members as the normal card, swapped — no third tone', () => {
