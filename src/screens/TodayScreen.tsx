@@ -71,6 +71,7 @@ import type { RootStackParamList } from '../lib/navigation';
 import { colors, radii, spacing, type, minTouchTarget } from '../lib/theme';
 import { getDatabase } from '../lib/db';
 import { useEngine } from '../lib/useEngine';
+import { CHECK_IN_DUE_MS, checkInCountdownLabel, daysUntilCheckIn } from '../lib/checkInLogic';
 import { todayLocalISO } from '../lib/localDate';
 import { clampToToday, previousDay } from '../lib/dateNav';
 import * as foodRepo from '../db/repositories/foodRepo';
@@ -105,15 +106,9 @@ import {
 } from '../lib/mealTemplateActions';
 
 const TEMPLATE_LIMIT = 6;
-/**
- * A check-in is "due" for the banner nudge once ~7 days have passed since
- * the last accepted snapshot (or immediately, if there has never been
- * one). This is ONLY a UI nudge to open WeeklyCheckInScreen — it never
- * auto-accepts anything itself (PRD §14 open question, deliberately left
- * unresolved per the task brief: no auto-accept-after-N-days behaviour
- * exists anywhere in this codebase).
- */
-const CHECK_IN_DUE_MS = 7 * 24 * 60 * 60 * 1000;
+// CHECK_IN_DUE_MS now lives in src/lib/checkInLogic.ts, beside
+// `daysUntilCheckIn` — the banner's gate and the countdown label must be
+// the same number, not two constants that happen to agree.
 
 /**
  * Minimum logged intake days (out of the engine's history window) before
@@ -253,6 +248,23 @@ export function TodayScreen() {
     isViewingToday &&
     hasEnoughHistoryForCheckIn &&
     (engine.targets === null || Date.now() - engine.targets.acceptedAt >= CHECK_IN_DUE_MS);
+
+  // The countdown to the next recalculation. Gated three ways:
+  //
+  //   - `isViewingToday`, matching `checkInDue` above — browsing a past day
+  //     hides the check-in entry point, so it must hide its countdown too.
+  //   - `!engine.targetsAreManual`, because with an owner override live the
+  //     accepted target is NOT what's in effect and the check-in will not
+  //     change it (it offers a hand-back instead — CLAUDE.md). "Target
+  //     updates in 4 days" would then simply be false. Silence is the
+  //     honest rendering; the override's own UI says what's going on.
+  //   - `daysUntilCheckIn` returns null when never checked in or already
+  //     due, so neither of those renders a fabricated or expired number.
+  const checkInCountdown = checkInCountdownLabel(
+    isViewingToday && !engine.targetsAreManual
+      ? daysUntilCheckIn(engine.targets?.acceptedAt ?? null, Date.now())
+      : null
+  );
 
   const loadDayData = useCallback(async () => {
     const db = await getDatabase();
@@ -562,6 +574,15 @@ export function TodayScreen() {
           onLogWeight={() => navigation.navigate('WeightEntry', { date: selectedDate })}
         />
 
+        {/* Sits directly under the status block it belongs to, at the
+            tight step — it annotates the target the block is showing, it is
+            not a new section. Deliberately quiet (caption/tertiary): it is
+            information about when the engine next reconsiders, and must not
+            read as a nag or a deadline. */}
+        {checkInCountdown && (
+          <Text style={styles.checkInCountdown}>{checkInCountdown}</Text>
+        )}
+
         {nextAction === 'weight' && (
           <>
             <View style={styles.tightSpacer} />
@@ -716,6 +737,17 @@ const styles = StyleSheet.create({
   // the screen reads as grouped content instead of one even stack.
   sectionSpacer: {
     height: spacing.xl,
+  },
+  // Tighter than tightSpacer: this annotates the status block above it
+  // rather than being the next same-group item, so it hugs. It carries its
+  // own `marginBottom` because it sits in the flow where WeightPrompt may
+  // follow — without it the two would collide when both are present.
+  checkInCountdown: {
+    ...type.caption,
+    color: colors.textTertiary,
+    paddingHorizontal: spacing.lg,
+    marginTop: spacing.xs,
+    marginBottom: spacing.sm,
   },
   bottomPadding: {
     height: 96,

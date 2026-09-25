@@ -252,13 +252,20 @@ const styles = StyleSheet.create({
     ...numeric,
     color: colors.text,
   },
-  // h2, not h1: the artboard pairs the consumed figure with its target at
-  // 20px so the two read as one fraction. At 28px the target became a
-  // second headline competing with the number it qualifies.
+  // `statUnit`, not h2. This is the same "/ 2,240" qualifier that Trends
+  // renders beside its expenditure figure and the check-in renders beside
+  // its new target — one relationship, so one scale. It was 20px here and
+  // 16px (type.body) on the check-in, which is why the same idea read as
+  // three different things across three screens.
+  //
+  // textSecondary, not textTertiary: at 13px the tertiary grey is 3.41:1
+  // on `colors.surface` — under the 4.5:1 AA floor. A figure's qualifier is
+  // read text; it may be subordinate in SIZE, never illegible. See
+  // `type.statUnit` in theme.ts, which is where that rule is encoded.
   headlineTarget: {
-    ...type.h2,
+    ...type.statUnit,
     ...numeric,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
   },
   remaining: {
     ...type.body,

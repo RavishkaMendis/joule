@@ -124,3 +124,61 @@ export function weekLabelFromDaysOfData(daysOfData: number): string {
   const week = Math.max(1, Math.ceil(daysOfData / 7));
   return `Week ${week}`;
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * A check-in is "due" once ~7 days have passed since the last accepted
+ * snapshot (or immediately, if there has never been one). This is ONLY a
+ * UI nudge to open WeeklyCheckInScreen — it never auto-accepts anything
+ * itself (PRD §14 open question, deliberately left unresolved per the task
+ * brief: no auto-accept-after-N-days behaviour exists anywhere in this
+ * codebase).
+ *
+ * Moved here from TodayScreen so `daysUntilCheckIn` below and the banner's
+ * own gate are literally the same number rather than two constants that
+ * happen to agree — the countdown saying "updates in 1 day" while the
+ * banner said "not yet" is exactly the kind of drift that erodes trust in
+ * a number the user is asked to act on.
+ */
+export const CHECK_IN_DUE_MS = 7 * DAY_MS;
+
+/**
+ * Whole days remaining until the next check-in, or `null` when there is no
+ * countdown to show.
+ *
+ * `null` covers two different situations that must both render as NOTHING
+ * rather than as a number:
+ *
+ *   - `acceptedAt === null` — there has never been a check-in. There is no
+ *     date to count down to, and "in 7 days" would be a fabricated one; the
+ *     check-in is simply due now, which the banner already says.
+ *   - Already due — a countdown to a moment that has passed is nonsense,
+ *     and the banner is on screen doing the same job.
+ *
+ * Rounds UP, so a partial day is still "1 day" rather than "0 days": the
+ * check-in genuinely has not arrived yet, and telling a user it updates in
+ * zero days while nothing updates is worse than a slightly generous
+ * estimate.
+ */
+export function daysUntilCheckIn(acceptedAt: number | null, now: number): number | null {
+  if (acceptedAt === null) return null;
+  const remainingMs = acceptedAt + CHECK_IN_DUE_MS - now;
+  if (remainingMs <= 0) return null;
+  return Math.ceil(remainingMs / DAY_MS);
+}
+
+/**
+ * Copy for the countdown, or `null` when there is nothing to say.
+ *
+ * ⚠️ Wording is load-bearing. This counts down to a RECALCULATION, never
+ * to a deadline: "Target updates in 4 days" is information about when the
+ * engine reconsiders. "You have 4 days left" is a deadline, and per
+ * CLAUDE.md any pressure to log dishonestly to protect a number poisons
+ * the engine's input — which is the whole reason this stays descriptive.
+ */
+export function checkInCountdownLabel(daysRemaining: number | null): string | null {
+  if (daysRemaining === null) return null;
+  if (daysRemaining === 1) return 'Target updates tomorrow';
+  return `Target updates in ${daysRemaining} days`;
+}
