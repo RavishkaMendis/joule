@@ -902,7 +902,12 @@ export type LogServingArgs = {
   scaleReadingG: number;
   /** Required (and only meaningful) when `mode === 'container'`. */
   containerTareG?: number;
-  /** Saved container this reading came from, if any — bumped via potRepo.touchContainer on success so the picker's frequency ranking stays live. */
+  /**
+   * Saved container this reading came from, if any. Its use_count/
+   * last_used are bumped as part of the same transaction that decrements
+   * the pot — so the picker's frequency ranking stays live exactly when
+   * the serving is logged, and never counts a serving that was rolled back.
+   */
   containerId?: string;
   /**
    * Breakfast/lunch/dinner/snack for the resulting `food_entry` row
@@ -956,11 +961,12 @@ export async function logPotServing(
     loggedAt,
     tareG,
     mealType: args.mealType ?? null,
+    // Handed to the repo rather than touched here afterwards, so the
+    // container bump commits or rolls back with the serving it belongs to
+    // (see potRepo.logServing). Only meaningful in container mode — a
+    // tared reading never came out of a saved container.
+    containerId: args.mode === 'container' ? (args.containerId ?? null) : null,
   });
-
-  if (args.mode === 'container' && args.containerId) {
-    await potRepo.touchContainer(db, args.containerId, loggedAt);
-  }
 
   return { ok: true, entry: result.entry, pot: result.pot };
 }

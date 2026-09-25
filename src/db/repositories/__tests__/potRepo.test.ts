@@ -141,6 +141,72 @@ describe('potRepo', () => {
     ).rejects.toThrow();
   });
 
+  // The container bump is part of the serving, not a follow-up to it.
+  //
+  // The failure has to be injected into the container write ITSELF, not
+  // into the serving: if the serving write fails the transaction rolls
+  // back, and a post-commit bump would simply never be reached — the two
+  // placements look identical from there. Dropping `pot_container` makes
+  // the UPDATE the one write that throws, which is the only way to observe
+  // WHERE it sits.
+  //
+  // Outside the transaction (where it used to be, issued by potActions
+  // after this call had already committed) the serving lands and is then
+  // reported as failed: the pot is lighter by a serving the user was told
+  // had not been logged, and logging it again debits it a second time.
+  it('rolls the container bump, and the serving with it, back when the bump fails', async () => {
+    await potRepo.createPot(db, {
+      id: 'pot1',
+      name: 'Batch',
+      created_at: 1000,
+      total_weight_g: 1000,
+      ingredients: [{ name: 'x', grams: 1000, kcal: 1500, protein_g: 100, carbs_g: 150, fat_g: 30 }],
+    });
+    await potRepo.saveContainer(db, { id: 'c1', name: 'Blue bowl', tareG: 250 });
+    await db.execAsync('DROP TABLE pot_container'); // the bump now throws
+
+    await expect(
+      potRepo.logServing(db, {
+        potId: 'pot1',
+        grams: 100,
+        entryId: 'serve1',
+        date: '2026-08-01',
+        loggedAt: 2000,
+        containerId: 'c1',
+      })
+    ).rejects.toThrow();
+
+    const pot = await potRepo.getPot(db, 'pot1');
+    expect(pot?.remaining_g).toBe(1000); // never debited
+    const entry = await db.getFirstAsync('SELECT id FROM food_entry WHERE id = ?', ['serve1']);
+    expect(entry).toBeNull(); // never logged
+  });
+
+  it('bumps the container inside that same transaction when the write succeeds', async () => {
+    await potRepo.createPot(db, {
+      id: 'pot1',
+      name: 'Batch',
+      created_at: 1000,
+      total_weight_g: 1000,
+      ingredients: [{ name: 'x', grams: 1000, kcal: 1500, protein_g: 100, carbs_g: 150, fat_g: 30 }],
+    });
+    const container = await potRepo.saveContainer(db, { id: 'c1', name: 'Blue bowl', tareG: 250 });
+
+    await potRepo.logServing(db, {
+      potId: 'pot1',
+      grams: 100,
+      entryId: 'serve1',
+      date: '2026-08-01',
+      loggedAt: 1000,
+      containerId: container.id,
+    });
+
+    const containers = await potRepo.getContainers(db);
+    const updated = containers.find((c) => c.id === container.id);
+    expect(updated?.use_count).toBe(1);
+    expect(updated?.last_used).toBe(1000); // the serving's loggedAt, not Date.now()
+  });
+
   describe('archivePot / reopenPot / getArchivedPots', () => {
     it('archivePot is the ONLY thing that moves a pot from active to archived, and is idempotent', async () => {
       await potRepo.createPot(db, {

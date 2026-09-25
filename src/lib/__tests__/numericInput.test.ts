@@ -1,4 +1,4 @@
-import { parseRequiredNumber, isBlankOrInvalidNumber } from '../numericInput';
+import { parseRequiredNumber, isBlankOrInvalidNumber, resolveNumericFieldText } from '../numericInput';
 
 describe('parseRequiredNumber', () => {
   it('rejects an empty string — blank is never a silent 0', () => {
@@ -83,5 +83,60 @@ describe('isBlankOrInvalidNumber', () => {
 
   it('is true for "Infinity"', () => {
     expect(isBlankOrInvalidNumber('Infinity')).toBe(true);
+  });
+});
+
+// The ConfirmSheet trap this closes: a numeric field holds the raw text the
+// user is typing, but tapping a multiplier chip or the Atwater "use N kcal
+// instead" button moves the row underneath it WITHOUT blurring the field
+// (Pressables do not take focus on React Native). The held text then
+// describes a number the row no longer contains.
+describe('resolveNumericFieldText — a held draft vs. the row underneath it', () => {
+  it('shows the canonical value when nothing is being typed', () => {
+    expect(resolveNumericFieldText(null, '45')).toBe('45');
+    expect(resolveNumericFieldText(null, '')).toBe('');
+  });
+
+  it('keeps a trailing decimal point — the reason the draft exists at all', () => {
+    // Number('45.') is 45, so the row already holds 45 while the user is
+    // mid-way through typing "45.5". Echoing the row back would delete the
+    // point and turn the next keystroke into 455.
+    expect(resolveNumericFieldText('45.', '45')).toBe('45.');
+  });
+
+  it('keeps a draft the canonical value only rounds — kcal is drawn rounded', () => {
+    // kcal renders as String(Math.round(row.kcal)); a strict equality check
+    // would yank "300.5" back as "301" mid-keystroke.
+    expect(resolveNumericFieldText('300.5', '301')).toBe('300.5');
+  });
+
+  it('drops a draft the row has moved away from — a multiplier tap', () => {
+    // Grams box focused and mid-edit at 45.5, then ×2 lands: the row is 91.
+    expect(resolveNumericFieldText('45.5', '91')).toBe('91');
+  });
+
+  it('drops a draft when the Atwater button replaces the kcal value', () => {
+    expect(resolveNumericFieldText('420', '385')).toBe('385');
+  });
+
+  it('drops a draft when the row is cleared from outside', () => {
+    expect(resolveNumericFieldText('45.5', '')).toBe('');
+  });
+
+  it('keeps an empty draft against an empty row — a field being emptied by hand', () => {
+    expect(resolveNumericFieldText('', '')).toBe('');
+    expect(resolveNumericFieldText('   ', '')).toBe('   ');
+  });
+
+  it('drops an empty draft once the row gains a number', () => {
+    expect(resolveNumericFieldText('', '250')).toBe('250');
+  });
+
+  it('treats a whole gram off as a different number, not rounding', () => {
+    expect(resolveNumericFieldText('45', '46')).toBe('46');
+  });
+
+  it('agrees across a comma decimal, the app-wide convention', () => {
+    expect(resolveNumericFieldText('1,5', '1.5')).toBe('1,5');
   });
 });

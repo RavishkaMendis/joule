@@ -42,3 +42,42 @@ export function parseRequiredNumber(text: string): NumberFieldValidity {
 export function isBlankOrInvalidNumber(text: string): boolean {
   return !parseRequiredNumber(text).valid;
 }
+
+/**
+ * Which text a numeric field should DISPLAY while it holds a draft the user
+ * is part-way through typing: that draft, or the canonical value that has
+ * just arrived from the row underneath it.
+ *
+ * A field keeps the raw typed text in state (see this module's header —
+ * `Number('45.')` is 45, so echoing the parsed number back mid-keystroke is
+ * what makes a decimal point impossible to type). But holding that text is
+ * only correct while the row still holds the number the text spells. When
+ * the row moves for any other reason — a one-tap ×2 multiplier, the Atwater
+ * "use N kcal instead" button, a fresh scan landing — the held text is no
+ * longer a description of anything, and the field silently contradicts the
+ * figures beside it: the macros double while the grams box still reads the
+ * old weight.
+ *
+ * The field cannot see who caused the change, so it compares instead. The
+ * comparison is deliberately tolerant by exactly the display's own
+ * rounding: `kcal` is rendered as `String(Math.round(row.kcal))`, so a draft
+ * of "300.5" legitimately describes a canonical "301", and demanding strict
+ * equality would yank the text back mid-keystroke — the very bug the draft
+ * exists to prevent. A whole gram off is a different number; half a kcal is
+ * the same one, drawn smaller.
+ */
+export function resolveNumericFieldText(draft: string | null, canonical: string): string {
+  if (draft === null) return canonical;
+
+  const typed = parseRequiredNumber(draft);
+  const stored = parseRequiredNumber(canonical);
+
+  // A blank field: the draft describes an empty row, and an empty row is
+  // what a blank canonical means too. Only a row that has since gained a
+  // number counts as the draft having gone stale.
+  if (!typed.valid) return stored.valid ? canonical : draft;
+  if (!stored.valid) return canonical;
+
+  if (typed.value === stored.value) return draft;
+  return Math.round(typed.value) === stored.value ? draft : canonical;
+}

@@ -355,6 +355,12 @@ export async function logServing(
      * (see mealGrouping/TodayScreen) — never a silently guessed meal.
      */
     mealType?: MealType | null;
+    /**
+     * Saved container the reading was taken in, if any. Its use_count/
+     * last_used are bumped INSIDE the transaction below, not by the caller
+     * afterwards — see the note on the container update.
+     */
+    containerId?: string | null;
   }
 ): Promise<{ entry: FoodEntryRow; pot: PotRow }> {
   const pot = await getPot(db, args.potId);
@@ -428,6 +434,17 @@ export async function logServing(
         args.mealType ?? null,
       ]
     );
+
+    // The container's use_count/last_used belong to the same event as the
+    // serving. They used to be a fourth write issued by the CALLER, after
+    // this transaction had already committed: a failure there left a
+    // logged serving that the container picker had not counted, so the
+    // "most recently used" ordering quietly disagreed with what the user
+    // had actually done. `touchContainer` is a plain runAsync on the same
+    // connection, so calling it here puts it under this BEGIN rather than
+    // opening one of its own — which `inTransaction` forbids (see the ⚠️
+    // above).
+    if (args.containerId) await touchContainer(db, args.containerId, args.loggedAt);
 
     await intakeRepo.recomputeDay(db, args.date);
   });

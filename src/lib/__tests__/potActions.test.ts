@@ -207,6 +207,25 @@ describe('logPotServing — end-to-end tare/container equivalence and bookkeepin
     expect(updated?.use_count).toBe(1);
     expect(updated?.last_used).not.toBeNull();
   });
+
+  it('does not bump a container for a tared serving, even if one is passed', async () => {
+    // A tared reading was never taken in the container — the scale was
+    // zeroed on the food itself. Counting it against a saved container
+    // would make the picker's "most recently used" ordering describe
+    // something the user did not do.
+    const container = await saveContainer(db, 'Blue bowl', 250);
+
+    await logPotServing(db, {
+      potId: 'pot1',
+      date: '2026-08-01',
+      mode: 'tared',
+      scaleReadingG: 300,
+      containerId: container.id,
+    });
+
+    const containers = await getContainers(db);
+    expect(containers.find((c) => c.id === container.id)?.use_count).toBe(0);
+  });
 });
 
 describe('pendingEntryToPotIngredient', () => {

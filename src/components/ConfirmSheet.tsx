@@ -142,7 +142,7 @@ import { checkAtwaterConsistency, formatAtwaterNote } from '../lib/atwaterCheck'
 import { suggestMealName } from '../lib/mealName';
 import { defaultMealTypeForNow, MEAL_TYPES, MEAL_TYPE_LABEL } from '../lib/mealType';
 import type { MealType } from '../db/types';
-import { parseRequiredNumber } from '../lib/numericInput';
+import { parseRequiredNumber, resolveNumericFieldText } from '../lib/numericInput';
 import { inTransaction } from '../lib/transaction';
 import { confidenceLabel } from '../lib/confidenceLabels';
 
@@ -886,10 +886,18 @@ function Field({
    * So while typing, show exactly what was typed. The parent's handler
    * still runs on every keystroke (the recalculation is live — that part
    * was always correct), it's only the echoed-back display that's held
-   * back. On blur the draft is dropped and the canonical, rounded value
-   * returns, so a field never keeps a stale string after the numbers
-   * change underneath it (a multiplier tap, the atwater "use N kcal"
-   * button, a fresh scan).
+   * back.
+   *
+   * ⚠️ Blur alone was NOT enough, and this comment used to claim it was.
+   * Tapping a Pressable does not blur a TextInput on React Native, so the
+   * multiplier chips and the Atwater "use N kcal instead" button all fire
+   * while this field still holds its draft — and the sheet then contradicts
+   * itself: the macros double, the grams box still reads the old weight,
+   * and Confirm stores the doubled row while the user is looking at the
+   * number they typed. The draft is therefore dropped whenever the row
+   * stops holding the number it spells, whoever moved it —
+   * `resolveNumericFieldText` decides that, and it is pure and tested.
+   * On blur the draft is dropped unconditionally, as before.
    */
   const [draft, setDraft] = useState<string | null>(null);
 
@@ -898,7 +906,7 @@ function Field({
       <Text style={styles.fieldLabel}>{label}</Text>
       <TextInput
         style={styles.fieldInput}
-        value={draft ?? value}
+        value={resolveNumericFieldText(draft, value)}
         onChangeText={(v) => {
           setDraft(v);
           onChange(v);
