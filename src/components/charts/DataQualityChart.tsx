@@ -12,6 +12,7 @@
 import { View, Text, StyleSheet } from 'react-native';
 import { colors, numeric, spacing, type } from '../../lib/theme';
 import { chartCard } from './chartCard';
+import { StatFigure } from '../StatFigure';
 import type { SourceBreakdownSummary } from '../../lib/analytics/sourceBreakdown';
 
 type Props = {
@@ -45,7 +46,10 @@ export function DataQualityChart({ summary }: Props) {
       <View style={chartCard.headerRow}>
         <Text style={chartCard.title}>Data quality</Text>
         {summary.trustedFraction !== null && (
-          <Text style={chartCard.subtitle}>{Math.round(summary.trustedFraction * 100)}% exact/high confidence</Text>
+          <StatFigure
+            value={`${Math.round(summary.trustedFraction * 100)}%`}
+            unit="exact/high confidence"
+          />
         )}
       </View>
 

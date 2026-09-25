@@ -18,9 +18,9 @@ import { View, Text, StyleSheet } from 'react-native';
 import Svg, { Rect, Line } from 'react-native-svg';
 import { colors, spacing, type } from '../../lib/theme';
 import { chartCard } from './chartCard';
+import { StatFigure } from '../StatFigure';
 import { linearScale, numericExtent } from '../../lib/chartScale';
 import type { AdherenceDay } from '../../lib/adherenceSeries';
-import { adherenceLabel } from '../../lib/checkInLogic';
 
 type Props = {
   series: AdherenceDay[];
@@ -61,7 +61,12 @@ export function AdherenceChart({ series, height = 140 }: Props) {
     <View style={chartCard.container}>
       <View style={chartCard.headerRow}>
         <Text style={chartCard.title}>Intake adherence</Text>
-        <Text style={chartCard.subtitle}>{adherenceLabel(loggedCount, series.length)}</Text>
+        {/* Deliberately NOT `adherenceLabel(...)`, which formats the whole
+            "Logged 18/21 days" sentence. That helper is shared with the
+            weekly check-in's `Row`, where a sentence is right; here the
+            ratio is the figure, so it is split rather than the helper being
+            changed for both callers. */}
+        <StatFigure value={`${loggedCount}/${series.length}`} unit="days logged" />
       </View>
       <Svg width={width} height={height}>
         {targetKcal !== null && (

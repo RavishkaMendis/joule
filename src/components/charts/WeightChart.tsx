@@ -13,6 +13,7 @@ import { View, Text, StyleSheet } from 'react-native';
 import Svg, { Circle, Polyline } from 'react-native-svg';
 import { colors, numeric, spacing, type } from '../../lib/theme';
 import { chartCard } from './chartCard';
+import { StatFigure } from '../StatFigure';
 import { linearScale, numericExtent, padDomain } from '../../lib/chartScale';
 import type { WeightChartPoint } from '../../lib/useTrendsData';
 
@@ -55,7 +56,10 @@ export function WeightChart({ series, height = 160 }: Props) {
     <View style={chartCard.container}>
       <View style={chartCard.headerRow}>
         <Text style={chartCard.title}>Weight</Text>
-        <Text style={chartCard.subtitle}>{last.smoothedKg.toFixed(1)} kg smoothed</Text>
+        {/* The Kalman-smoothed weight is the figure; "smoothed" is what
+            distinguishes it from the raw dots below, so it belongs in the
+            unit rather than being dropped. */}
+        <StatFigure value={last.smoothedKg.toFixed(1)} unit="kg smoothed" />
       </View>
       <Svg width={width} height={height}>
         {/* Raw readings: faint dots — the "noise cloud" PRD §9.2 wants visible. */}

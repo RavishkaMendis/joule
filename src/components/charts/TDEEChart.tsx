@@ -18,10 +18,11 @@
 // precision of a narrow band.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text, Pressable, StyleSheet } from 'react-native';
 import Svg, { Line, Polygon, Polyline } from 'react-native-svg';
 import { colors, numeric, spacing, type } from '../../lib/theme';
 import { chartCard } from './chartCard';
+import { StatCard } from '../StatCard';
 import { linearScale, numericExtent, padDomain } from '../../lib/chartScale';
 import { dayOffset } from '../../engine/date';
 import type { TDEEChartPoint, ZeppChartPoint } from '../../lib/useTrendsData';
@@ -35,6 +36,12 @@ type Props = {
   zeppSeries?: ZeppChartPoint[];
   strapBias?: StrapBiasResult;
   height?: number;
+  /**
+   * Opens the TDEE explainer. Rendered inside the hero card, directly under
+   * the figure it explains — it used to sit BELOW the whole card on
+   * TrendsScreen, explaining a number the user had already scrolled past.
+   */
+  onExplain?: () => void;
 };
 
 const CHART_PADDING = { top: 12, bottom: 12, left: 8, right: 8 };
@@ -61,7 +68,7 @@ function strapBiasLabel(bias: StrapBiasResult | undefined): string | null {
   return `Strap bias: ${sign}${bias.biasPercent}% (avg over ${bias.overlapDays} measured days)`;
 }
 
-export function TDEEChart({ series, latest, zeppSeries = [], strapBias, height = 160 }: Props) {
+export function TDEEChart({ series, latest, zeppSeries = [], strapBias, height = 160, onExplain }: Props) {
   if (series.length === 0 || !latest) {
     return (
       <View style={chartCard.container}>
@@ -114,12 +121,30 @@ export function TDEEChart({ series, latest, zeppSeries = [], strapBias, height =
   const biasLabel = strapBiasLabel(strapBias);
 
   return (
-    <View style={chartCard.container}>
-      <View style={chartCard.headerRow}>
-        <Text style={chartCard.title}>TDEE</Text>
-        <Text style={chartCard.subtitle}>
-          {Math.round(latest.tdee)} ±{bandHalfWidth} kcal
-        </Text>
+    // The expenditure hero — the one figure on Trends, at `display` scale.
+    //
+    // This panel used to render `{tdee} ±{band} kcal` in `chartCard.subtitle`
+    // (13px), which made the app's single most important number SMALLER than
+    // its own 16px label. Trends answers "what is true about me", and the
+    // answer is this estimate and its narrowing band — so it leads, and the
+    // band chart sits directly beneath it as the evidence for the figure
+    // rather than as the first of eight peer panels.
+    //
+    // Today's hero stays 64px and this is 40px, so Today remains the loudest
+    // screen in the app: 40 answers "what is true", 64 answers "what do I do
+    // now", and the second one is the one you open the app for.
+    <StatCard
+      style={chartCard.panel}
+      value={Math.round(latest.tdee).toLocaleString()}
+      unit={`± ${bandHalfWidth.toLocaleString()} kcal`}
+      label="Expenditure"
+      labelPosition="above"
+      scale="display"
+    >
+      <View style={styles.explainerRow}>
+        <Pressable onPress={onExplain} hitSlop={8} disabled={!onExplain}>
+          <Text style={styles.explainerLink}>How this number works →</Text>
+        </Pressable>
       </View>
       <Svg width={width} height={height}>
         {/* Confidence band (design/Trends.dc.html): a solid surfaceAlt
@@ -155,11 +180,24 @@ export function TDEEChart({ series, latest, zeppSeries = [], strapBias, height =
         </Text>
       )}
       {biasLabel && <Text style={styles.biasLabel}>{biasLabel}</Text>}
-    </View>
+    </StatCard>
   );
 }
 
 const styles = StyleSheet.create({
+  // 4 above / 8 below: the link must sit closer to the figure it explains
+  // than to the chart beneath it, so the grouping reads
+  // figure → link → chart rather than figure → (link + chart as one block).
+  // Accent is correct here and only here — theme.ts scopes it to "the FAB,
+  // links, active tab", and this is a link.
+  explainerRow: {
+    marginTop: spacing.xs,
+    marginBottom: spacing.sm,
+  },
+  explainerLink: {
+    ...type.caption,
+    color: colors.accent,
+  },
   qualityLabel: {
     ...type.small,
     color: colors.textTertiary,

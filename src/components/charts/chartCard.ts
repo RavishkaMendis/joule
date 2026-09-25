@@ -22,16 +22,28 @@ import { StyleSheet } from 'react-native';
 import { colors, numeric, spacing, type } from '../../lib/theme';
 import { surfaceCard } from '../../lib/cardStyle';
 
+/**
+ * The section rhythm every Trends panel sits on — the outer margins, with
+ * no surface. Split out from `container` so a caller that supplies its own
+ * chrome (the expenditure hero, which is a `StatCard` rather than a plain
+ * card) can line up with the other panels without applying `surfaceCard`
+ * twice and relying on the duplicate being harmless.
+ */
+const panelRhythm = {
+  marginHorizontal: spacing.lg,
+  // design/Trends.dc.html stacks its panels on a 32px gap
+  // (design/canvas.json: 8 within a group / 24 between blocks / 32
+  // between sections). These eight panels are peer sections, so they
+  // get the section step — a uniform 16 here is what made the page
+  // read as one undifferentiated column.
+  marginBottom: spacing.xl,
+} as const;
+
 export const chartCard = StyleSheet.create({
+  panel: panelRhythm,
   container: {
     ...surfaceCard,
-    marginHorizontal: spacing.lg,
-    // design/Trends.dc.html stacks its panels on a 32px gap
-    // (design/canvas.json: 8 within a group / 24 between blocks / 32
-    // between sections). These eight panels are peer sections, so they
-    // get the section step — a uniform 16 here is what made the page
-    // read as one undifferentiated column.
-    marginBottom: spacing.xl,
+    ...panelRhythm,
   },
   headerRow: {
     flexDirection: 'row',

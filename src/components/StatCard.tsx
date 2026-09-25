@@ -27,7 +27,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import type { ReactNode } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { radii, spacing } from '../lib/theme';
 import { statCardInverted, surfaceCard } from '../lib/cardStyle';
 import { StatFigure, type StatScale } from './StatFigure';
@@ -57,6 +57,12 @@ export type StatCardProps = {
   align?: 'left' | 'center';
   /** Small figures beneath the headline one (set/exercise counts, macro splits). */
   supports?: StatSupport[];
+  /**
+   * Layout only — margins and rhythm. Applied after the surface, so a
+   * caller adds outer spacing without re-declaring the card chrome (which
+   * is what `chartCard.panel` exists for on Trends).
+   */
+  style?: StyleProp<ViewStyle>;
   children?: ReactNode;
 };
 
@@ -70,6 +76,7 @@ export function StatCard({
   prominent = false,
   align = 'left',
   supports,
+  style,
   children,
 }: StatCardProps) {
   return (
@@ -77,6 +84,7 @@ export function StatCard({
       style={[
         inverted ? statCardInverted : surfaceCard,
         prominent && styles.prominent,
+        style,
       ]}
     >
       <StatFigure

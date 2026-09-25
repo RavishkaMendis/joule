@@ -38,6 +38,7 @@ import { View, Text, StyleSheet } from 'react-native';
 import Svg, { Polyline, Polygon } from 'react-native-svg';
 import { colors, spacing, type } from '../../lib/theme';
 import { chartCard } from './chartCard';
+import { StatFigure } from '../StatFigure';
 import { linearScale, numericExtent, padDomain } from '../../lib/chartScale';
 import type { EnergyBalancePoint } from '../../lib/analytics/energyBalance';
 
@@ -150,10 +151,13 @@ export function EnergyBalanceChart({ series, height = 170 }: Props) {
       <View style={chartCard.headerRow}>
         <Text style={chartCard.title}>Energy balance</Text>
         {avgBalance !== null && (
-          <Text style={chartCard.subtitle}>
-            avg {avgBalance >= 0 ? '+' : ''}
-            {Math.round(avgBalance)} kcal/day
-          </Text>
+          // The sign stays ON the figure — it is part of the number, not a
+          // qualifier. `+320` and `320` are opposite claims about the energy
+          // balance, so a reader skimming must not have to reach the unit.
+          <StatFigure
+            value={`${avgBalance >= 0 ? '+' : ''}${Math.round(avgBalance).toLocaleString()}`}
+            unit="kcal/day avg"
+          />
         )}
       </View>
       <Svg width={width} height={height}>

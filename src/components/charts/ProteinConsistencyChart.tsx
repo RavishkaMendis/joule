@@ -14,6 +14,7 @@ import { View, Text, StyleSheet } from 'react-native';
 import Svg, { Rect } from 'react-native-svg';
 import { colors, numeric, spacing, type } from '../../lib/theme';
 import { chartCard } from './chartCard';
+import { StatFigure } from '../StatFigure';
 import { linearScale } from '../../lib/chartScale';
 import type { ProteinConsistencySummary } from '../../lib/analytics/proteinConsistency';
 
@@ -36,15 +37,18 @@ export function ProteinConsistencyChart({ summary, height = 130 }: Props) {
     );
   }
 
-  const avgLabel = summary.avgProteinG !== null ? `avg ${Math.round(summary.avgProteinG)}g/day` : '';
-
   const showHistogram = summary.histogram.length > 0 && summary.loggedDays >= MIN_LOGGED_DAYS_FOR_HISTOGRAM;
 
   return (
     <View style={chartCard.container}>
       <View style={chartCard.headerRow}>
         <Text style={chartCard.title}>Protein consistency</Text>
-        <Text style={chartCard.subtitle}>{avgLabel}</Text>
+        {/* The null guard is load-bearing, not defensive: with no protein
+            logged there is no figure, but `unit="per day avg"` would still
+            render — labelling a number that isn't there. */}
+        {summary.avgProteinG !== null && (
+          <StatFigure value={`${Math.round(summary.avgProteinG)}g`} unit="per day avg" />
+        )}
       </View>
 
       {summary.hitRateFraction !== null ? (

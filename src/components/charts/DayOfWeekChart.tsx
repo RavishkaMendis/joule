@@ -13,6 +13,7 @@ import { View, Text, StyleSheet } from 'react-native';
 import Svg, { Rect } from 'react-native-svg';
 import { colors, spacing, type } from '../../lib/theme';
 import { chartCard } from './chartCard';
+import { StatFigure } from '../StatFigure';
 import { linearScale } from '../../lib/chartScale';
 import type { DayOfWeekPoint } from '../../lib/analytics/dayOfWeekPattern';
 
@@ -52,7 +53,9 @@ export function DayOfWeekChart({ pattern, height = 150 }: Props) {
     <View style={chartCard.container}>
       <View style={chartCard.headerRow}>
         <Text style={chartCard.title}>By day of week</Text>
-        <Text style={chartCard.subtitle}>avg {Math.round(overallAvg)} kcal</Text>
+        {/* Thousands-separated: this is a headline figure now, and `2180`
+            reads as a different order of magnitude than `2,180` at 20px. */}
+        <StatFigure value={Math.round(overallAvg).toLocaleString()} unit="kcal avg" />
       </View>
       <Svg width={width} height={height}>
         {pattern.map((day, i) => {
