@@ -2,6 +2,7 @@ import { runMigrations } from '../../migrations';
 import { createTestDatabase } from '../../__tests__/testDb';
 import * as workoutRepo from '../workoutRepo';
 import * as workoutExerciseRepo from '../workoutExerciseRepo';
+import * as programRepo from '../programRepo';
 import type { Database } from '../../database';
 
 async function freshDb(): Promise<Database> {
@@ -48,6 +49,155 @@ describe('workoutExerciseRepo', () => {
     const custom = await workoutExerciseRepo.addCustomExercise(db, { id: 'my-ex-2', name: 'Mystery Machine' });
     expect(custom.category).toBeNull();
     expect(custom.equipment).toBeNull();
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════
+// Renaming and deleting a CUSTOM exercise.
+//
+// The interesting cases are all refusals. `PRAGMA foreign_keys = ON`
+// (src/db/migrations.ts:120) is live in these tests, exactly as it is on
+// device — so a delete that skipped its usage check would not merely orphan
+// history here, it would THROW. These tests are what stop that being
+// discovered by a user.
+// ═══════════════════════════════════════════════════════════════════════
+describe('workoutExerciseRepo — editing custom exercises', () => {
+  /** A custom exercise, plus a session to hang sets off. */
+  async function customWithSession(db: Database) {
+    const exercise = await workoutExerciseRepo.addCustomExercise(db, {
+      id: 'my-ex',
+      name: 'Sled Push',
+      category: 'legs',
+      equipment: 'machine',
+    });
+    await workoutRepo.startSession(db, { id: 's1', date: '2026-09-05', started_at: 1000 });
+    return exercise;
+  }
+
+  async function logOneSet(db: Database, exerciseId: string) {
+    return workoutRepo.addSet(db, {
+      id: 'set-1',
+      session_id: 's1',
+      exercise_id: exerciseId,
+      set_index: 0,
+      weight_kg: 40,
+      reps: 10,
+      logged_at: 1000,
+    });
+  }
+
+  /** A saved program with one day that prescribes the given exercise. */
+  async function programUsing(db: Database, exerciseId: string) {
+    await programRepo.createProgram(db, { id: 'p1', name: 'My Program', created_at: 1000 });
+    await programRepo.createProgramDay(db, { id: 'd1', program_id: 'p1', order_index: 0, label: 'Day 1' });
+    await programRepo.createProgramExercise(db, {
+      id: 'pe1',
+      program_day_id: 'd1',
+      exercise_id: exerciseId,
+      order_index: 0,
+      target_sets: 3,
+      rep_low: 8,
+      rep_high: 12,
+    });
+  }
+
+  it('renames a custom exercise', async () => {
+    const db = await freshDb();
+    await customWithSession(db);
+
+    await workoutExerciseRepo.renameCustomExercise(db, 'my-ex', 'Sled Push (heavy)');
+
+    expect((await workoutExerciseRepo.getExercise(db, 'my-ex'))?.name).toBe('Sled Push (heavy)');
+  });
+
+  it('a rename carries the logged history with it, because sets point at the id', async () => {
+    // This is why rename is safe at any time and needs no usage check: the
+    // name is not stored on the set. If a future schema ever denormalised
+    // the name onto workout_set, this test is the one that should fail.
+    const db = await freshDb();
+    await customWithSession(db);
+    await logOneSet(db, 'my-ex');
+
+    await workoutExerciseRepo.renameCustomExercise(db, 'my-ex', 'Renamed');
+
+    const sets = await workoutRepo.getSetsForExercise(db, 'my-ex');
+    expect(sets).toHaveLength(1);
+    expect(sets[0].weight_kg).toBe(40);
+  });
+
+  it('REFUSES to rename a seeded exercise, and changes nothing', async () => {
+    const db = await freshDb();
+
+    await expect(
+      workoutExerciseRepo.renameCustomExercise(db, 'seed_back_squat', 'My Squat')
+    ).rejects.toThrow(/no custom exercise/i);
+
+    // The refusal must be real, not merely reported.
+    expect((await workoutExerciseRepo.getExercise(db, 'seed_back_squat'))?.name).toBe('Back Squat');
+  });
+
+  it('deletes a custom exercise that nothing references', async () => {
+    const db = await freshDb();
+    await customWithSession(db);
+
+    await workoutExerciseRepo.deleteCustomExercise(db, 'my-ex');
+
+    expect(await workoutExerciseRepo.getExercise(db, 'my-ex')).toBeNull();
+  });
+
+  it('REFUSES to delete an exercise with a logged set, and the set survives', async () => {
+    // The load-bearing case. Without the usage check this does not lose a
+    // row — `foreign_keys = ON` makes the DELETE itself throw an FK error,
+    // which would surface as an unhandled crash from the settings screen.
+    const db = await freshDb();
+    await customWithSession(db);
+    await logOneSet(db, 'my-ex');
+
+    await expect(workoutExerciseRepo.deleteCustomExercise(db, 'my-ex')).rejects.toThrow(
+      /still referenced by 1 logged set/i
+    );
+
+    // Refused means refused: the exercise AND the training history are both
+    // still there. This app's promise is that history is never destroyed.
+    expect(await workoutExerciseRepo.getExercise(db, 'my-ex')).not.toBeNull();
+    expect(await workoutRepo.getSetsForExercise(db, 'my-ex')).toHaveLength(1);
+  });
+
+  it('REFUSES to delete an exercise that a saved program still uses', async () => {
+    const db = await freshDb();
+    await customWithSession(db);
+    await programUsing(db, 'my-ex');
+
+    await expect(workoutExerciseRepo.deleteCustomExercise(db, 'my-ex')).rejects.toThrow(
+      /1 program slot/i
+    );
+
+    expect(await workoutExerciseRepo.getExercise(db, 'my-ex')).not.toBeNull();
+  });
+
+  it('refuses a SEEDED exercise for being seeded, not for being referenced', async () => {
+    // Both reasons are true of a seeded exercise — every one of them is in
+    // the seeded programs — so the order of the checks decides which
+    // sentence the user reads. "Referenced by 400 logged sets" is the wrong
+    // explanation for a row that was never theirs to delete.
+    const db = await freshDb();
+
+    await expect(workoutExerciseRepo.deleteCustomExercise(db, 'seed_back_squat')).rejects.toThrow(
+      /seeded library exercise/i
+    );
+    expect(await workoutExerciseRepo.getExercise(db, 'seed_back_squat')).not.toBeNull();
+  });
+
+  it('counts both kinds of reference, so the screen can state the real number', async () => {
+    const db = await freshDb();
+    await customWithSession(db);
+    await logOneSet(db, 'my-ex');
+    await programUsing(db, 'my-ex');
+
+    expect(await workoutExerciseRepo.countExerciseUsage(db, 'my-ex')).toEqual({
+      sets: 1,
+      programSlots: 1,
+    });
   });
 });
 

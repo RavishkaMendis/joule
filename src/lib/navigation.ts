@@ -56,12 +56,17 @@ export type PotIngredientDraftParam = {
   per100g?: { kcal: number; protein_g: number; carbs_g: number; fat_g: number };
 };
 
-/** Bottom tab routes — the persistent, always-visible navigation surface. */
+/**
+ * Bottom tab routes — the persistent, always-visible navigation surface.
+ *
+ * ⚠️ THREE TABS, NOT FOUR (2026-09-26). `Foods` was a tab here and is now a
+ * pushed stack route instead — see the note on `Foods` in
+ * RootStackParamList below for why.
+ */
 export type TabParamList = {
   Today: undefined;
   Trends: undefined;
   Train: undefined;
-  Foods: undefined;
 };
 
 /**
@@ -74,7 +79,41 @@ export type TabParamList = {
  */
 export type RootStackParamList = {
   Tabs: NavigatorScreenParams<TabParamList>;
+  /**
+   * Saved foods and pots — **no longer a tab** (2026-09-26).
+   *
+   * It was the fourth tab and the owner never used it: "Im still not happy…
+   * I haven't utilized it at all. I have 1 saved food and had a saved pot."
+   * The tab was not the problem; the LACK OF AN ACQUISITION PATH was. A
+   * library that nothing ever offers to fill stays empty, and an empty tab
+   * is a destination with no reason to exist — so the tab is gone and this
+   * screen is now reached from the `+` menu, which is where logging
+   * actually starts and therefore the only place a "use what I saved"
+   * option means anything.
+   *
+   * The screen itself is unchanged, including its own DateHeader — it is
+   * still exactly the right place to add a meal you forgot to log
+   * yesterday. Only its address moved. The other half of the fix is
+   * `ConfirmSheet`'s "Save this for later", which is what finally puts
+   * anything IN the library.
+   */
+  Foods: undefined;
   WeightEntry: { date?: string } | undefined;
+  /**
+   * The weight history list — every reading, newest first, each row
+   * editable and deletable (task: "clicking on the current weight we can
+   * manage and edit weights or add new weight").
+   *
+   * This screen is also **the app's only door to weight logging**. Before
+   * it existed, both routes into WeightEntryScreen were on Today (the
+   * WeightPrompt card and StatusBlock's permanent weight row), and both
+   * were removed when weight moved to Trends. Trends' weight figure now
+   * pushes this screen, and this screen pushes WeightEntry — so the chain
+   * from "the number I can see" to "change it" is never broken. If you
+   * ever remove the entry point here, put one back somewhere first: with
+   * no door, the engine silently starves of the input it most needs.
+   */
+  WeightHistory: undefined;
   FoodEntry: { date?: string; entryId?: string } | undefined;
   WeeklyCheckIn: undefined;
   Onboarding: undefined;

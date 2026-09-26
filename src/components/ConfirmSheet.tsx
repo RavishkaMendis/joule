@@ -44,8 +44,10 @@
 //     absolute values, not a fixed per-100g basis — that's what makes it
 //     catch an error that only becomes a large absolute discrepancy once
 //     scaled to the quantity actually being logged.
-//   - Per-row "Save to my foods" toggle — writes `saved_food` on confirm
-//     so the personal library grows (PRD §7.3).
+//   - Per-row "Save for next time" toggle — writes `saved_food` on confirm
+//     so the personal library grows (PRD §7.3). Rendered with the NAME,
+//     not at the foot of the row — see the comment at its render site for
+//     why its old position made it invisible in practice.
 //   - `fallbackAction` rendered prominently so a barcode miss can offer
 //     label OCR in the same flow rather than dead-ending (PRD §7.2).
 //   - Confirm writes via foodRepo.addEntry (+ addSavedFood for toggled
@@ -718,6 +720,39 @@ function EntryRow({
         </View>
       </View>
 
+      {/*
+        "Save for next time" sits with the NAME, not at the bottom of the
+        row (2026-09-26).
+
+        ⚠️ This control already existed and already worked — it was simply
+        never seen. It used to render last, after Grams / kcal / Protein /
+        Carbs / Fat, i.e. below the fold behind the sheet's pinned
+        Cancel/Log footer. The sheet is a fast confirm whose numbers are
+        normally already right, so nothing ever gave the user a reason to
+        scroll — a control past the last number is a control that does not
+        exist in practice. That is why the owner's library held exactly one
+        food despite the acquisition path being fully built.
+
+        The name is the row's IDENTITY ("what is this thing"), and saving
+        for later is an identity-level decision — it does not depend on
+        today's grams. So it belongs beside the name, where the eye already
+        is, and not beside the numbers. The hint names the destination out
+        loud because the Foods screen is no longer a tab (see
+        navigation.ts) and would otherwise be nowhere the user has ever
+        been.
+      */}
+      <View style={styles.saveRow}>
+        <View style={styles.saveText}>
+          <Text style={styles.saveLabel}>Save for next time</Text>
+          <Text style={styles.saveHint}>Log it in one tap from ＋ → Saved</Text>
+        </View>
+        <Switch
+          value={row.saveToMyFoods}
+          onValueChange={onToggleSave}
+          trackColor={{ true: colors.accent, false: colors.border }}
+        />
+      </View>
+
       {row.assumptions && (
         <Text style={styles.assumptions}>
           {'ⓘ'} {row.assumptions}
@@ -834,15 +869,8 @@ function EntryRow({
         />
       </View>
 
-      <View style={styles.saveRow}>
-        <Text style={styles.saveLabel}>Save to my foods</Text>
-        <Switch
-          value={row.saveToMyFoods}
-          onValueChange={onToggleSave}
-          trackColor={{ true: colors.accent, false: colors.border }}
-        />
-      </View>
-
+      {/* The "Save for next time" control is no longer here — see its
+          comment beside the name field above for why it moved. */}
       {removable && (
         <Pressable
           onPress={onRemove}
@@ -1269,15 +1297,31 @@ const styles = StyleSheet.create({
     color: colors.text,
     padding: 0,
   },
+  // Sits directly under the name/confidence header, above the numbers.
+  // `marginTop: spacing.xs` (not `md`) so it groups visually with the name
+  // it belongs to rather than floating between the name and the macros.
   saveRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginTop: spacing.md,
+    gap: spacing.sm,
+    marginTop: spacing.xs,
+    minHeight: minTouchTarget * 0.8,
+  },
+  saveText: {
+    flex: 1,
   },
   saveLabel: {
-    ...type.caption,
-    color: colors.textSecondary,
+    ...type.body,
+    color: colors.text,
+  },
+  // Names the destination rather than describing the feature. The Foods
+  // screen stopped being a tab on 2026-09-26, so "Saved" is a place the
+  // user has never been — saying where it lives is the whole point of
+  // this line (and the same reason InputMethodMenu's Saved row exists).
+  saveHint: {
+    ...type.small,
+    color: colors.textTertiary,
   },
   removeButton: {
     minHeight: minTouchTarget,

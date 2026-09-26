@@ -565,7 +565,14 @@ export function FoodEntryScreen() {
 
         {!isEditing && (
           <View style={styles.saveToggleRow}>
-            <Text style={styles.label}>Save to my foods</Text>
+            {/* Same words as ConfirmSheet's identical control — one action,
+                one vocabulary. It names the destination because Foods
+                stopped being a tab on 2026-09-26 (see navigation.ts), so
+                "Saved" is otherwise a place the user has never been. */}
+            <View style={styles.saveToggleText}>
+              <Text style={styles.label}>Save for next time</Text>
+              <Text style={styles.saveToggleHint}>Log it in one tap from ＋ → Saved</Text>
+            </View>
             <Switch
               value={saveToMyFoods}
               onValueChange={setSaveToMyFoods}
@@ -827,7 +834,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: spacing.sm,
     marginTop: spacing.lg,
+  },
+  saveToggleText: {
+    flex: 1,
+  },
+  saveToggleHint: {
+    ...type.small,
+    color: colors.textTertiary,
   },
   actions: {
     flexDirection: 'row',

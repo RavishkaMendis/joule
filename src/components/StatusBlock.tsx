@@ -37,24 +37,24 @@
 // "failing" or "done" against a target that does not exist (PRD §10: a
 // missing target is data-neutral, not a failure state).
 //
-// Weight row (task: "the owner can only log his weight when the app
-// decides to offer it" — WeightPrompt only appears when nothing is
-// logged yet for the selected day, and only until it is). This row is
-// the permanent second door: always rendered regardless of whether a
-// reading exists, so a past reading can always be corrected too (PRD
-// §10 "everything editable forever"). It shares the bottom bordered
-// section with the expenditure/trend line rather than opening a new one, since
-// both read off the same weight_log history and existing spacing tokens
-// (spacing.lg/md/sm, the hairline border) are reused as-is rather than
-// introducing new values.
+// ⚠️ THE WEIGHT ROW IS GONE (task: "Weight is also not required here
+// because we have our Trends dashboard. Current weight can be displayed
+// there"). It used to be the permanent second door into WeightEntryScreen,
+// sharing this bottom bordered section with the expenditure line.
+//
+// Weight logging is NOT unreachable for this — it moved, it did not
+// disappear. Trends' weight figure opens WeightHistoryScreen, which is now
+// the app's only door (see that screen's header, and
+// src/components/__tests__/WeightDoor.test.tsx, which pins the guarantee
+// that used to be pinned here). What remains below is the expenditure line
+// alone, keeping the border it shared.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { Pressable, Text, View, StyleSheet } from 'react-native';
-import { colors, minTouchTarget, numeric, spacing, type } from '../lib/theme';
+import { Text, View, StyleSheet } from 'react-native';
+import { colors, numeric, spacing, type } from '../lib/theme';
 import type { TDEEResult } from '../engine/types';
 import type { StoredTargets } from '../lib/targetsStore';
-import { computeMacroProgress } from '../lib/macroProgress';
-import { formatWeightRow } from '../lib/weightEntryActions';
+import { MacroTiles } from './MacroTiles';
 
 type MacroTotals = {
   kcal: number;
@@ -76,10 +76,6 @@ type Props = {
    */
   targetsAreManual?: boolean;
   tdee: TDEEResult | null;
-  /** The selected day's reading, or null if none is logged yet. Never imputed. */
-  weightKg: number | null;
-  /** Opens WeightEntryScreen for whichever date this block is showing. */
-  onLogWeight: () => void;
 };
 
 function round(n: number): number {
@@ -93,10 +89,9 @@ function tdeeQualityLabel(quality: TDEEResult['dataQuality']): string | null {
   return null;
 }
 
-export function StatusBlock({ totals, targets, targetsAreManual = false, tdee, weightKg, onLogWeight }: Props) {
+export function StatusBlock({ totals, targets, targetsAreManual = false, tdee }: Props) {
   const targetKcal = targets?.targetKcal ?? null;
   const remaining = targetKcal !== null ? targetKcal - totals.kcal : null;
-  const weightRow = formatWeightRow(weightKg);
 
   return (
     <View style={styles.container}>
@@ -133,34 +128,13 @@ export function StatusBlock({ totals, targets, targetsAreManual = false, tdee, w
       )}
 
       <View style={styles.macroBlock}>
-        <ProteinStat value={totals.protein_g} target={targets?.proteinG ?? null} />
-        <View style={styles.secondaryMacroRow}>
-          <MacroStat label="C" value={totals.carbs_g} target={targets?.carbsG ?? null} />
-          <MacroStat label="F" value={totals.fat_g} target={targets?.fatG ?? null} />
-        </View>
+        <MacroTiles totals={totals} targets={targets} />
       </View>
 
-      {/* Permanent second door to WeightEntryScreen (task: "the owner can
-          only log his weight when the app decides to offer it") — always
-          rendered, independent of WeightPrompt above and of whether `tdee`
-          has anything to show, so a reading for the selected day can
-          always be added or corrected in one tap. Shares this bordered
-          section with the TDEE row below rather than adding a second
-          hairline border. */}
+      {/* The expenditure line, on its own now that the weight row above it
+          is gone. Keeps the same bordered section it always shared, so the
+          separation from the macro block is unchanged. */}
       <View style={styles.bottomSection}>
-        <Pressable
-          onPress={onLogWeight}
-          style={({ pressed }) => [styles.weightRow, pressed && styles.weightRowPressed]}
-          accessibilityRole="button"
-          accessibilityLabel={weightRow.a11yLabel}
-        >
-          <Text style={styles.weightLabel}>Weight</Text>
-          <View style={styles.weightValueRow}>
-            <Text style={[styles.weightValue, weightKg === null && styles.weightValueEmpty]}>{weightRow.value}</Text>
-            <Text style={styles.weightChevron}>{'>'}</Text>
-          </View>
-        </Pressable>
-
         {tdee && (
           <View style={styles.tdeeRow}>
             {/* Label left / figures right, per the Main artboard's
@@ -184,51 +158,6 @@ export function StatusBlock({ totals, targets, targetsAreManual = false, tdee, w
           </View>
         )}
       </View>
-    </View>
-  );
-}
-
-/**
- * Protein's own full-width row — deliberately larger type (h2, vs. body
- * for carbs/fat) and a taller fill bar, per PRD §9.1's instruction that
- * protein is "the macro that matters and the one most often missed."
- * Same neutral colour and same clamp-at-full treatment as the secondary
- * macros — weighted by size/position, never by a different
- * (alarm-adjacent) colour.
- */
-function ProteinStat({ value, target }: { value: number; target: number | null }) {
-  const progress = computeMacroProgress(value, target);
-  return (
-    <View style={styles.proteinStat}>
-      <View style={styles.proteinTextRow}>
-        <Text style={styles.proteinLabel}>Protein</Text>
-        <Text style={styles.proteinValue}>
-          {round(value)}
-          <Text style={styles.proteinTarget}>{target !== null ? ` / ${round(target)}` : ' / —'}</Text>
-        </Text>
-      </View>
-      {target !== null && (
-        <View style={styles.fillTrack} accessibilityElementsHidden importantForAccessibility="no">
-          <View style={[styles.fillBar, { width: `${progress.fillFraction * 100}%` }]} />
-        </View>
-      )}
-    </View>
-  );
-}
-
-function MacroStat({ label, value, target }: { label: string; value: number; target: number | null }) {
-  const progress = computeMacroProgress(value, target);
-  return (
-    <View style={styles.macroStat}>
-      <Text style={styles.macroText}>
-        {label} {round(value)}
-        <Text style={styles.macroTarget}>{target !== null ? `/${round(target)}` : '/—'}</Text>
-      </Text>
-      {target !== null && (
-        <View style={styles.fillTrackSmall} accessibilityElementsHidden importantForAccessibility="no">
-          <View style={[styles.fillBarSmall, { width: `${progress.fillFraction * 100}%` }]} />
-        </View>
-      )}
     </View>
   );
 }
@@ -283,116 +212,21 @@ const styles = StyleSheet.create({
     color: colors.textTertiary,
     marginTop: spacing.xs,
   },
+  // Wraps MacroTiles — the `xl` step separates the day's macro reading
+  // from the hero above it, matching the gap this block used to give the
+  // old macro rows.
   macroBlock: {
     marginTop: spacing.xl,
   },
-  proteinStat: {
-    marginBottom: spacing.md,
-  },
-  proteinTextRow: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    justifyContent: 'space-between',
-  },
-  // Weighted by size and brightness, never by hue (PRD §10). Protein's
-  // label is full-brightness bodyStrong where carbs/fat get 13px
-  // textSecondary — that gap is the whole "protein first" signal, and it
-  // is why the label could not simply be left at caption weight.
-  proteinLabel: {
-    ...type.bodyStrong,
-    color: colors.text,
-  },
-  proteinValue: {
-    ...type.body,
-    ...numeric,
-    color: colors.text,
-  },
-  proteinTarget: {
-    ...type.body,
-    ...numeric,
-    color: colors.textTertiary,
-  },
-  secondaryMacroRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    gap: spacing.lg,
-    marginTop: spacing.xs,
-  },
-  macroStat: {
-    flex: 1,
-  },
-  macroText: {
-    ...type.caption,
-    ...numeric,
-    color: colors.textSecondary,
-  },
-  macroTarget: {
-    color: colors.textTertiary,
-  },
-  fillTrack: {
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: colors.surfaceAlt,
-    marginTop: spacing.xs,
-    overflow: 'hidden',
-  },
-  fillBar: {
-    height: '100%',
-    borderRadius: 2,
-    backgroundColor: colors.textSecondary,
-  },
-  fillTrackSmall: {
-    height: 3,
-    borderRadius: 1.5,
-    backgroundColor: colors.surfaceAlt,
-    marginTop: 6,
-    overflow: 'hidden',
-  },
-  fillBarSmall: {
-    height: '100%',
-    borderRadius: 1.5,
-    backgroundColor: colors.textTertiary,
-  },
-  // Wraps the permanent weight row and (when present) the TDEE row —
-  // this is the section's one hairline border/marginTop, reusing the
-  // exact values the TDEE row used to carry on its own so the section
-  // reads identically whether or not `tdee` has anything to show.
+  // Wraps the expenditure line — this is the section's one hairline
+  // border/marginTop. Kept identical to the values it carried when the
+  // weight row shared it, so removing that row changed what this section
+  // contains without changing where it starts.
   bottomSection: {
     marginTop: spacing.lg,
     paddingTop: spacing.md,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
-  },
-  weightRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    minHeight: minTouchTarget,
-  },
-  weightRowPressed: {
-    opacity: 0.6,
-  },
-  weightLabel: {
-    ...type.caption,
-    color: colors.textSecondary,
-  },
-  weightValueRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.xs,
-  },
-  weightValue: {
-    ...type.caption,
-    ...numeric,
-    color: colors.text,
-  },
-  // Not a failure state (PRD §10) — same tone family as the "no target
-  // yet" hint above, never red/dimmed-as-warning.
-  weightValueEmpty: {
-    color: colors.textTertiary,
-  },
-  weightChevron: {
-    color: colors.textTertiary,
   },
   tdeeRow: {
     marginTop: spacing.sm,

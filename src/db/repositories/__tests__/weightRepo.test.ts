@@ -1,6 +1,7 @@
 import * as weightRepo from '../weightRepo';
 import { freshDb } from './testHelpers';
 import type { Database } from '../../database';
+import { runKalmanFilter } from '../../../engine/kalman';
 
 describe('weightRepo', () => {
   let db: Database;
@@ -49,6 +50,42 @@ describe('weightRepo', () => {
 
     await weightRepo.clearConfounder(db, '2026-08-01');
     expect((await weightRepo.getByDate(db, '2026-08-01'))?.confounder).toBeNull();
+  });
+
+  // ⚠️ This test exists because WeightHistoryScreen TELLS THE USER, in its
+  // delete confirmation, that "the trend will carry on without it — a
+  // missing day is just a missing day to the engine, never a zero". That
+  // is a factual claim made to a person about to delete their own data,
+  // and until now nothing verified it. If the engine ever started imputing
+  // a removed reading as 0 kg, the smoothed line would collapse toward
+  // zero on that day and the copy would be a lie — in the one place a lie
+  // costs the user real data.
+  it('deleting a reading leaves the trend treating that day as MISSING, never as 0 kg', async () => {
+    for (const [date, kg] of [
+      ['2026-08-01', 80.0],
+      ['2026-08-02', 80.1],
+      ['2026-08-03', 80.2],
+      ['2026-08-04', 80.1],
+      ['2026-08-05', 80.0],
+    ] as const) {
+      await weightRepo.upsertWeight(db, { date, weight_kg: kg });
+    }
+
+    await weightRepo.deleteWeight(db, '2026-08-03');
+
+    const remaining = await weightRepo.getAll(db);
+    expect(remaining.map((r) => r.date)).not.toContain('2026-08-03');
+
+    const { series } = runKalmanFilter(remaining);
+    const deletedDay = series.find((d) => d.date === '2026-08-03');
+    // The day is still ON the axis (the filter runs a prediction step for
+    // it rather than skipping it) — that is the correct behaviour, and the
+    // distinction this test is really about.
+    expect(deletedDay).toBeDefined();
+    // The point: its smoothed value is carried by its neighbours, nowhere
+    // near the 0 kg an imputed zero would drag it toward.
+    expect(deletedDay!.smoothedWeightKg).toBeGreaterThan(78);
+    expect(deletedDay!.smoothedWeightKg).toBeLessThan(82);
   });
 
   it('editing a 3-week-old reading updates it in place (PRD §10)', async () => {

@@ -1,7 +1,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 // APP ROOT — navigator wiring.
 //
-// Tab navigator (Today / Trends / Foods) nested inside a root stack that
+// Tab navigator (Today / Trends / Train) nested inside a root stack that
 // layers modal routes on top (weight entry, food entry, weekly check-in,
 // onboarding, restore offer, settings, pot create/serve) — matches the
 // route shape declared in src/lib/navigation.ts.
@@ -58,6 +58,7 @@ import { TodayScreen } from './src/screens/TodayScreen';
 import { TrendsScreen } from './src/screens/TrendsScreen';
 import { FoodsScreen } from './src/screens/FoodsScreen';
 import { WeightEntryScreen } from './src/screens/WeightEntryScreen';
+import { WeightHistoryScreen } from './src/screens/WeightHistoryScreen';
 import { FoodEntryScreen } from './src/screens/FoodEntryScreen';
 import { WeeklyCheckInScreen } from './src/screens/WeeklyCheckInScreen';
 import { OnboardingScreen } from './src/screens/OnboardingScreen';
@@ -132,7 +133,6 @@ const TAB_ICONS: Record<keyof TabParamList, { active: IoniconName; inactive: Ion
   Today: { active: 'home', inactive: 'home-outline' },
   Trends: { active: 'stats-chart', inactive: 'stats-chart-outline' },
   Train: { active: 'barbell', inactive: 'barbell-outline' },
-  Foods: { active: 'restaurant', inactive: 'restaurant-outline' },
   // Registration point: if a new tab is added later (e.g. a dedicated
   // "Scan" tab for barcode/photo capture), add its icon names here — do
   // not guess at the route name until it's actually wired into
@@ -159,7 +159,6 @@ function TabNavigator() {
       <Tab.Screen name="Today" component={TodayScreen} />
       <Tab.Screen name="Trends" component={TrendsScreen} />
       <Tab.Screen name="Train" component={WorkoutHomeScreen} />
-      <Tab.Screen name="Foods" component={FoodsScreen} />
     </Tab.Navigator>
   );
 }
@@ -269,6 +268,13 @@ export default function App() {
           >
             <Stack.Screen name="Tabs" component={TabNavigator} options={{ headerShown: false }} />
             <Stack.Screen name="WeightEntry" component={WeightEntryScreen} options={{ presentation: 'modal', title: 'Weight' }} />
+            {/* The weight history/manage list — and, since weight moved off
+                Today, the app's only door to WeightEntryScreen. See
+                WeightHistoryScreen's header before moving or removing it. */}
+            <Stack.Screen name="WeightHistory" component={WeightHistoryScreen} options={{ title: 'Weight history' }} />
+            {/* Saved foods and pots — moved off the tab bar (see
+                navigation.ts's Foods doc). Reached from the `+` menu. */}
+            <Stack.Screen name="Foods" component={FoodsScreen} options={{ title: 'Saved' }} />
             <Stack.Screen name="FoodEntry" component={FoodEntryScreen} options={{ presentation: 'modal', title: 'Food entry' }} />
             <Stack.Screen name="WeeklyCheckIn" component={WeeklyCheckInScreen} options={{ presentation: 'fullScreenModal', headerShown: false }} />
             <Stack.Screen name="Onboarding" component={OnboardingScreen} options={{ headerShown: false, gestureEnabled: false }} />

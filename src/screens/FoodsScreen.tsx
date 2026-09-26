@@ -49,7 +49,6 @@
 import { useCallback, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, numeric, radii, spacing, type, minTouchTarget } from '../lib/theme';
@@ -78,7 +77,9 @@ type PotFilter = 'active' | 'finished';
 
 export function FoodsScreen() {
   const navigation = useNavigation<Nav>();
-  const insets = useSafeAreaInsets();
+  // No `useSafeAreaInsets` here any more: this screen is a pushed stack
+  // route since 2026-09-26 (see navigation.ts's Foods doc), so the stack
+  // header already owns the top inset.
   const [tab, setTab] = useState<Tab>('foods');
   const [potFilter, setPotFilter] = useState<PotFilter>('active');
   const [query, setQuery] = useState('');
@@ -170,7 +171,12 @@ export function FoodsScreen() {
   }, [confirmFood, loadFoods, query]);
 
   return (
-    <View style={[styles.screen, { paddingTop: insets.top + spacing.md }]}>
+    // ⚠️ `insets.top` is deliberately NOT added here any more. This screen
+    // was a bottom tab with no navigation header, so it had to clear the
+    // status bar itself; it is now a pushed stack route with a real header
+    // ("Saved"), and adding the inset on top of that header would push the
+    // content down by a second status bar's worth of dead space.
+    <View style={[styles.screen, { paddingTop: spacing.md }]}>
       <Text style={styles.header}>Foods &amp; Pots</Text>
 
       {/* Owns BOTH tabs' date: a saved food tapped on the Foods tab logs

@@ -30,7 +30,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { colors, minTouchTarget, radii, spacing, type } from '../lib/theme';
 import { hasGeminiApiKey } from '../lib/ai/apiKey';
 
-export type InputMethod = 'pot' | 'barcode' | 'label' | 'photo' | 'manual';
+export type InputMethod = 'saved' | 'pot' | 'barcode' | 'label' | 'photo' | 'manual';
 
 type Props = {
   visible: boolean;
@@ -48,6 +48,20 @@ type Option = {
 };
 
 const OPTIONS: Option[] = [
+  {
+    // First, and it is the fastest path in the menu when it applies: a
+    // saved food is a repeat meal whose numbers are already known, which is
+    // the case the 10-second test is actually about. It replaced the Foods
+    // TAB (see navigation.ts's Foods doc) — the library was always empty
+    // because nothing offered to fill it, so it is now offered at the
+    // moment of logging, next to the other input paths, rather than parked
+    // on a tab bar.
+    method: 'saved',
+    icon: 'bookmark-outline',
+    label: 'Saved',
+    hint: 'A food or pot you saved before',
+    needsAi: false,
+  },
   {
     method: 'pot',
     icon: 'restaurant-outline',

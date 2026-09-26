@@ -13,6 +13,7 @@
 
 import {
   deriveCarbsG,
+  describeCarbDerivation,
   fatGToFit,
   isOverFunded,
   kcalToFit,
@@ -144,6 +145,70 @@ describe('the Atwater factors are shared, not re-written', () => {
     expect(KCAL_PER_G_CARB).toBe(4);
     expect(KCAL_PER_G_FAT).toBe(9);
     expect(deriveCarbsG(KCAL_PER_G_CARB * 100, 0, 0)).toBeCloseTo(100, 6);
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════
+// The derivation, written out for the screen.
+//
+// The layout change this line accompanies is the point: the targets screen
+// used to show protein, fat and carbs as three equal columns, which states
+// that they are three peer numbers. They are not — carbs are the OUTPUT of
+// the other two against the calorie anchor. This string is that dependency
+// made literal, so it has to be arithmetic a reader can check, not a
+// summary.
+// ═══════════════════════════════════════════════════════════════════════
+describe('describeCarbDerivation', () => {
+  it('writes out the equation with the numbers the owner actually set', () => {
+    // 2,240 − 4×165 − 9×62 = 1,022 kcal → 256 g. Every figure the owner
+    // typed appears in the line; nothing is summarised away.
+    expect(describeCarbDerivation(2240, 165, 62)).toBe('2,240 − 4×165 − 9×62 = 1,022 kcal → 256 g');
+  });
+
+  it('prints the remainder SIGNED, so an over-funded target explains its own zero', () => {
+    // Without the minus this reads "0 kcal → 0 g", which looks like a carb
+    // target of zero rather than an arithmetic that does not fit. The sign
+    // is the whole difference between those two statements.
+    //
+    // 155 g of fat, not 62: at 2,000 kcal with 165 g of protein the
+    // remainder is positive until fat passes (2,000 − 660) / 9 ≈ 149 g, so
+    // a smaller fat figure would test the ordinary case by mistake.
+    const line = describeCarbDerivation(2000, 165, 155);
+    expect(line).toBe('2,000 − 4×165 − 9×155 = −55 kcal → 0 g');
+    expect(line).toContain('−55');
+  });
+
+  it('shows the same carb figure the screen renders, not a second arithmetic', () => {
+    // The line and the big number beside it are one calculation. If this
+    // ever fails, the screen is stating two different answers at once.
+    for (const [kcal, p, f] of [
+      [2240, 165, 62],
+      [1800, 140, 50],
+      [3000, 200, 90],
+      [2000, 165, 62],
+      [1500, 200, 10],
+    ]) {
+      expect(describeCarbDerivation(kcal, p, f)).toContain(`${Math.round(deriveCarbsG(kcal, p, f))} g`);
+    }
+  });
+
+  it('groups thousands and never leaks a float, because it is set as figures', () => {
+    const line = describeCarbDerivation(2240, 165.4, 61.6);
+    expect(line).toContain('2,240');
+    expect(line).not.toMatch(/\d\.\d/);
+  });
+
+  it('stays finite mid-typing, like every other function in this module', () => {
+    // The screen calls this on every keystroke, including on a field the
+    // user has just emptied. A "NaN kcal" caption would be the visible
+    // result of an unguarded call.
+    for (const line of [
+      describeCarbDerivation(NaN, 165, 62),
+      describeCarbDerivation(2240, NaN, 62),
+      describeCarbDerivation(2240, 165, NaN),
+    ]) {
+      expect(line).not.toMatch(/NaN/);
+    }
   });
 });
 

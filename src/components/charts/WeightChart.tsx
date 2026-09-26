@@ -9,9 +9,9 @@
 // are diagnostic texture, not a value judgement.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { View, Text, StyleSheet } from 'react-native';
+import { Pressable, View, Text, StyleSheet } from 'react-native';
 import Svg, { Circle, Polyline } from 'react-native-svg';
-import { colors, numeric, spacing, type } from '../../lib/theme';
+import { colors, minTouchTarget, numeric, spacing, type } from '../../lib/theme';
 import { chartCard } from './chartCard';
 import { StatFigure } from '../StatFigure';
 import { linearScale, numericExtent, padDomain } from '../../lib/chartScale';
@@ -20,15 +20,35 @@ import type { WeightChartPoint } from '../../lib/useTrendsData';
 type Props = {
   series: WeightChartPoint[];
   height?: number;
+  /**
+   * Opens the weight history/manage screen. This figure is the app's door
+   * to weight logging — weight moved off Today, and both of Today's old
+   * entry points went with it (see WeightHistoryScreen's header). The
+   * figure is the right place for it: it is the number you would tap if
+   * you wanted to change it, and it exists in both the empty and the
+   * populated state, so the door is never gated on having data yet.
+   */
+  onPressWeight: () => void;
 };
 
 const CHART_PADDING = { top: 12, bottom: 12, left: 8, right: 8 };
 
-export function WeightChart({ series, height = 160 }: Props) {
+export function WeightChart({ series, height = 160, onPressWeight }: Props) {
   if (series.length === 0) {
     return (
       <View style={chartCard.container}>
-        <Text style={chartCard.title}>Weight</Text>
+        <View style={chartCard.headerRow}>
+          <Text style={chartCard.title}>Weight</Text>
+          <Pressable
+            onPress={onPressWeight}
+            hitSlop={8}
+            style={styles.figureTarget}
+            accessibilityRole="button"
+            accessibilityLabel="No weigh-ins yet. Tap to log your first."
+          >
+            <Text style={chartCard.subtitle}>Log one</Text>
+          </Pressable>
+        </View>
         <Text style={chartCard.empty}>No weigh-ins yet — log your first this morning.</Text>
       </View>
     );
@@ -58,8 +78,22 @@ export function WeightChart({ series, height = 160 }: Props) {
         <Text style={chartCard.title}>Weight</Text>
         {/* The Kalman-smoothed weight is the figure; "smoothed" is what
             distinguishes it from the raw dots below, so it belongs in the
-            unit rather than being dropped. */}
-        <StatFigure value={last.smoothedKg.toFixed(1)} unit="kg smoothed" />
+            unit rather than being dropped.
+
+            Pressable (task: "clicking on the current weight we can manage
+            and edit weights or add new weight") — this is the app's only
+            door to weight logging now that Today no longer carries one.
+            Wrapped rather than given an onPress because StatFigure is
+            presentational and shared with five other panels. */}
+        <Pressable
+          onPress={onPressWeight}
+          hitSlop={8}
+          style={styles.figureTarget}
+          accessibilityRole="button"
+          accessibilityLabel={`Weight ${last.smoothedKg.toFixed(1)} kg smoothed. Tap to manage weigh-ins.`}
+        >
+          <StatFigure value={last.smoothedKg.toFixed(1)} unit="kg smoothed" />
+        </Pressable>
       </View>
       <Svg width={width} height={height}>
         {/* Raw readings: faint dots — the "noise cloud" PRD §9.2 wants visible. */}
@@ -80,6 +114,12 @@ export function WeightChart({ series, height = 160 }: Props) {
 }
 
 const styles = StyleSheet.create({
+  // 44dp minimum on the tappable figure — the door to weight logging is
+  // the one control in this panel that must never be fiddly to hit.
+  figureTarget: {
+    minHeight: minTouchTarget,
+    justifyContent: 'center',
+  },
   axisRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',

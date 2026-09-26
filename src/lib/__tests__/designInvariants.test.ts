@@ -20,15 +20,30 @@
 // next person to add a colour, or to "fix" an over-budget macro bar, can
 // regress them without a single test going red.
 //
-// This file makes them assertable. It deliberately tests the PALETTE and
-// the pure helpers rather than rendering components: this repo's Jest
+// This file makes them assertable. Its default instrument is the PALETTE
+// and the pure helpers rather than rendering components: this repo's Jest
 // config has no @testing-library/react-native (see macroProgress.test.ts's
-// note), and a palette assertion is strictly stronger anyway — it cannot
-// be satisfied by a component that merely happens not to hit the branch.
+// note), and for most of these rules a palette assertion is strictly
+// stronger — it cannot be satisfied by a component that merely happens not
+// to hit the branch.
+//
+// ⚠️ ONE EXCEPTION, and the exception is the interesting case. Rule 1's
+// strongest form is not "no red exists in the palette" but "nothing paints
+// differently over target", and a palette assertion is structurally blind
+// to that: it reads the tokens, never the branch. A component can hold the
+// entire palette correctly and still swap `colors.text` for `colors.accent`
+// inside an `isOverTarget &&`. So the rail at the bottom of this file
+// RENDERS (react-test-renderer is available — see MealPrompt.test.tsx) and
+// compares two whole painted trees byte for byte. That is the only
+// assertion here that can see a conditional, and it is the one guarding
+// the rule CLAUDE.md says poisons the engine's input when it regresses.
 // ═══════════════════════════════════════════════════════════════════════
 
+import { createElement } from 'react';
+import { act, create } from 'react-test-renderer';
 import { colors, type as typeScale } from '../theme';
 import { computeMacroProgress } from '../macroProgress';
+import { MacroRail, macroRailStyles } from '../../components/MacroRail';
 import { ENTRY_CONFIDENCE_LEVELS, confidenceLabel } from '../confidenceLabels';
 import { statCardInverted } from '../cardStyle';
 import { statCardStyles } from '../../components/StatCard';
@@ -302,6 +317,63 @@ describe('no guilt: over-target and under-target are visually identical', () => 
     // A zero target is also "no target" — it must not divide by zero and
     // must not render a maximally-full bar.
     expect(computeMacroProgress(120, 0).fillFraction).toBe(0);
+  });
+});
+
+// ── The rail, actually painted ────────────────────────────────────────
+// See the header: the one place in this file that renders, because the
+// claim is about a BRANCH and a palette assertion cannot see one.
+
+/** The rail's whole rendered tree, with the two geometry values blanked. */
+function railTree(value: number, target: number): string {
+  let renderer!: ReturnType<typeof create>;
+  act(() => {
+    // createElement, not JSX: this file is `.ts` — the invariant guards are
+    // mostly palette assertions and have no reason to be a component file.
+    renderer = create(createElement(MacroRail, { value, target }));
+  });
+  // The fill's width and the tick's position are the two things allowed to
+  // move between states — that is the rail doing its job. Everything else
+  // is compared verbatim.
+  return JSON.stringify(renderer.toJSON())
+    .replace(/"width":"[\d.]+%"/g, '"width":"<geometry>"')
+    .replace(/"left":"[\d.]+%"/g, '"left":"<geometry>"');
+}
+
+describe('no guilt, painted: the rail is one hue in both directions', () => {
+  it('an over-target rail and an under-target rail differ ONLY in geometry', () => {
+    const under = railTree(100, 200);
+    const over = railTree(300, 200);
+
+    // A colour, an opacity, a border or a fontWeight introduced for the
+    // over-target state would survive the strip above and break this line.
+    expect(over).toBe(under);
+
+    // ...and that equality must not be satisfied by painting nothing at
+    // all. Both hues have to be genuinely present in the tree.
+    expect(under).toContain(macroRailStyles.fill.backgroundColor);
+    expect(under).toContain(macroRailStyles.tick.backgroundColor);
+  });
+
+  it('an absurd value is the same picture, not a third state', () => {
+    // 10,000 g against a 200 g target is the extreme the old clamped bar
+    // existed to absorb. The rail rescales its domain instead, and must
+    // still be the identical picture rather than a "very over" one.
+    expect(railTree(10_000, 200)).toBe(railTree(100, 200));
+  });
+
+  it('the style sheet defines no over-target variant to paint', () => {
+    // A conditional colour needs somewhere to live. If the rail ever grows
+    // one, it becomes a key in here and this list says so.
+    expect(Object.keys(macroRailStyles).sort()).toEqual(['fill', 'tick', 'track']);
+  });
+
+  it('the fill is the same palette entry as the figure above it', () => {
+    // Not merely "not red": the fill is the very token the macro's own
+    // number is drawn in, so the rail reads as a picture of that figure
+    // rather than as a separate verdict about it.
+    expect(macroRailStyles.fill.backgroundColor).toBe(colors.text);
+    expect(macroRailStyles.tick.backgroundColor).toBe(colors.textSecondary);
   });
 });
 

@@ -1,0 +1,95 @@
+// ═══════════════════════════════════════════════════════════════════════
+// MealPrompt — one meal, one tap, at the moment you would actually eat it.
+//
+// Replaces RepeatYesterdayRow (task: "the 'Lunch Dinner Snack' blocks are
+// there for no reason"). That row rendered a pill for EVERY meal yesterday
+// had and today hadn't, all day long, in a horizontal scroller — three
+// pills of permanent real-estate serving a decision you make once, at one
+// hour. This renders at most ONE card, for the meal the clock is in, and
+// only when repeating it is possible (`suggestMealForNow`).
+//
+// Copy rules (PRD §10, CLAUDE.md "no streaks, no guilt, no red"):
+//   - The card never mentions what is MISSING. "Nothing logged for lunch
+//     yet" is a statement about the user's conduct, and it is exactly the
+//     nag the old component's header promised never to write. The
+//     subtitle states the clock instead — "It's lunchtime" — which is the
+//     real reason this card appeared, and is a fact about the world
+//     rather than about the person.
+//   - The action is the headline, not the prompt. Someone glancing at
+//     Today should read what one tap DOES ("Repeat yesterday's lunch"),
+//     not a reminder that they have not done something.
+//
+// The whole card is the touch target rather than a trailing button: there
+// is exactly one action here, so splitting it would only create a small
+// target next to a large dead one.
+// ═══════════════════════════════════════════════════════════════════════
+
+import { Pressable, Text, StyleSheet } from 'react-native';
+import { colors, minTouchTarget, radii, spacing, type } from '../lib/theme';
+import { MEAL_TYPE_LABEL } from '../lib/mealType';
+import type { MealType } from '../db/types';
+
+type Props = {
+  mealType: MealType;
+  onTap: (mealType: MealType) => void;
+  disabled?: boolean;
+};
+
+export function MealPrompt({ mealType, onTap, disabled }: Props) {
+  const label = MEAL_TYPE_LABEL[mealType];
+  // Lowercase for mid-sentence use: "It's lunchtime", not "It's Lunchtime".
+  const lower = label.toLowerCase();
+  // Built as whole strings rather than JSX interpolation: `It&apos;s {lower}time.`
+  // compiles to three sibling text nodes, so the rendered copy is
+  // fragmented — which reads identically but cannot be asserted on as a
+  // sentence, and is the sort of thing that quietly breaks a screen reader
+  // or a copy check later. One node, one string.
+  const actionText = `↺ Repeat yesterday's ${lower}`;
+  const whyText = `It's ${lower}time.`;
+
+  return (
+    <Pressable
+      onPress={() => onTap(mealType)}
+      disabled={disabled}
+      style={({ pressed }) => [styles.card, pressed && !disabled && styles.cardPressed, disabled && styles.cardDisabled]}
+      accessibilityRole="button"
+      accessibilityLabel={`Repeat yesterday's ${label}`}
+      accessibilityState={{ disabled: !!disabled }}
+    >
+      <Text style={styles.action}>{actionText}</Text>
+      <Text style={styles.why}>{whyText}</Text>
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  card: {
+    marginHorizontal: spacing.lg,
+    backgroundColor: colors.surface,
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.md,
+    // Explicit floor rather than relying on padding to clear it — the
+    // whole card is the target, and `minHeight` is the one guarantee that
+    // survives a font-scale change on the device.
+    minHeight: minTouchTarget,
+    justifyContent: 'center',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+  },
+  cardPressed: {
+    backgroundColor: colors.surfaceAlt,
+  },
+  cardDisabled: {
+    opacity: 0.4,
+  },
+  action: {
+    ...type.bodyStrong,
+    color: colors.text,
+  },
+  why: {
+    ...type.caption,
+    color: colors.textSecondary,
+    marginTop: 2,
+  },
+});

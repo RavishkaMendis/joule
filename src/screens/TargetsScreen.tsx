@@ -42,6 +42,21 @@
 // than an arithmetic one. Each says whether it is still the formula's
 // number, and offers a one-tap way back.
 //
+// ── AND THE LAYOUT NOW SAYS THE SAME THING (2026-09-26) ────────────────
+//
+// For all that the arithmetic above was right, the screen DREW it wrong:
+// protein, fat and carbs were three `flex: 1` columns, which states that
+// they are three peer numbers of equal standing. Carbs are not a peer —
+// they are the output of the other two against the calorie anchor — so the
+// columns were contradicting the module they were rendering.
+//
+// Now: two fields you set (protein, fat), then carbs full width beneath
+// them at a larger size, carrying the equation that produced it
+// (`describeCarbDerivation`). One row of inputs, one row of output. The
+// dependency is visible before a single caption is read, which is the
+// point — a layout that needs prose to explain it is the thing the owner
+// was describing as unpolished.
+//
 // The one thing it does say out loud is where a hand-set calorie target
 // sits relative to the two rails `computeTargets` applies to its own
 // output (PRD §5's absolute floor and 25%-of-TDEE deficit cap). Those
@@ -68,7 +83,14 @@ import {
   MAX_DEFICIT_FRACTION,
   PROTEIN_G_PER_KG,
 } from '../engine/targets';
-import { deriveCarbsG, fatGToFit, isOverFunded, kcalToFit, overFundedKcal } from '../lib/targetMath';
+import {
+  deriveCarbsG,
+  describeCarbDerivation,
+  fatGToFit,
+  isOverFunded,
+  kcalToFit,
+  overFundedKcal,
+} from '../lib/targetMath';
 import { parseRequiredNumber } from '../lib/numericInput';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'Targets'>;
@@ -242,24 +264,33 @@ export function TargetsScreen() {
     [proteinOk, proteinValue, engine]
   );
 
-  // ─── The honest notes. None of these blocks a save. ───
-  const notes: string[] = [];
-
+  // ─── The honest notes. Neither of these blocks a save. ───
+  //
+  // ⚠️ These are the CALORIES FIELD's caption, not a list at the bottom of
+  // the screen. Both are statements about a floor — the absolute one Joule
+  // applies to its own targets, and the 25%-of-TDEE deficit cap — so they
+  // are properties of the number in that field. Rendered four hundred
+  // pixels lower, between the validation hint and the error slot, the same
+  // two sentences read as a footnote to the screen instead of a note about
+  // the figure above them. Neither blocks a save: this screen states facts
+  // about the owner's numbers, it never corrects them.
+  const kcalNotes: string[] = [];
   if (kcalOk) {
     const sex = engine.profile?.sex ?? 'male';
     const floor = absoluteCalorieFloor(sex);
     if (kcalValue < floor) {
-      notes.push(
-        `That's below the ${floor.toLocaleString()} kcal floor Joule applies to its own computed targets. Saved exactly as you set it — just worth knowing.`
+      kcalNotes.push(
+        `Below the ${floor.toLocaleString()} kcal floor Joule applies to its own computed targets. Saved exactly as you set it — just worth knowing.`
       );
     }
     const tdee = engine.tdee?.tdee ?? null;
     if (tdee !== null && kcalValue < tdee * (1 - MAX_DEFICIT_FRACTION)) {
-      notes.push(
-        `That's a deficit of more than ${Math.round(MAX_DEFICIT_FRACTION * 100)}% from your measured TDEE of ${round(tdee).toLocaleString()} kcal — the cap Joule applies to its own targets. Saved as you set it.`
+      kcalNotes.push(
+        `More than a ${Math.round(MAX_DEFICIT_FRACTION * 100)}% deficit from your measured TDEE of ${round(tdee).toLocaleString()} kcal — the cap Joule applies to its own targets. Saved as you set it.`
       );
     }
   }
+  const kcalCaption = kcalNotes.length > 0 ? kcalNotes.join(' ') : undefined;
 
   // The old "your macros add up to a different number" note is gone, and
   // cannot come back: with carbs derived from the calorie anchor, the
@@ -293,10 +324,29 @@ export function TargetsScreen() {
         <Text style={styles.measuredLine}>{measuredLine}</Text>
 
         <View style={styles.fieldGroup}>
-          <Field label="Calories (kcal)" value={kcalText} onChange={setKcalText} valid={kcalOk} />
+          <Field
+            label="Calories (kcal)"
+            value={kcalText}
+            onChange={setKcalText}
+            valid={kcalOk}
+            caption={kcalCaption}
+          />
         </View>
 
+        {/* ── MACROS, IN DEPENDENCY ORDER ──────────────────────────────
+            Two fields you set, then one full-width result computed from
+            them. This was three `flex: 1` columns, which drew protein, fat
+            and carbs as three peer numbers of equal standing — the exact
+            opposite of what this screen's arithmetic does, and of what its
+            own header says ("calories anchor, carbs absorb"). Protein and
+            fat really are the two independent requirements, so they stay a
+            matched pair; carbs are the OUTPUT of those two against the
+            calorie anchor, so they get the width and the equation. The
+            layout now says the same thing the maths does. */}
         <Text style={styles.sectionTitle}>Macros</Text>
+        <Text style={styles.sectionNote}>
+          Protein and fat are yours to set — carbs are whatever the calories have left.
+        </Text>
         <View style={styles.macroRow}>
           <Field
             label="Protein (g)"
@@ -320,8 +370,14 @@ export function TargetsScreen() {
               formulaFatG !== null && fatOk && !fatIsFormula ? () => setFatText(String(formulaFatG)) : undefined
             }
           />
-          <DerivedCarbsField carbsG={carbsG} overFunded={overFunded} />
         </View>
+        <DerivedCarbsField
+          kcal={kcalValue}
+          protein={proteinValue}
+          fat={fatValue}
+          carbsG={carbsG}
+          showDerivation={macrosOk}
+        />
 
         {overFunded && (
           <View style={styles.overFundedBlock}>
@@ -351,12 +407,6 @@ export function TargetsScreen() {
             </Pressable>
           </View>
         )}
-
-        {notes.map((note, i) => (
-          <Text key={i} style={styles.note}>
-            {note}
-          </Text>
-        ))}
 
         {error && <Text style={styles.note}>{error}</Text>}
 
@@ -455,20 +505,45 @@ function fatCaption({
 }
 
 /**
- * The read-only carbohydrate figure. Deliberately NOT styled as a disabled
- * input: it is not a field the user is being prevented from editing, it is
- * a result. Hence the flat `surfaceAlt` fill with no border (every real
- * input has one) and the "Worked out for you" subtext, so the difference
- * is legible before the user taps it and finds it inert.
+ * The read-only carbohydrate figure — the screen's OUTPUT row.
+ *
+ * Deliberately NOT styled as a disabled input: it is not a field the user
+ * is being prevented from editing, it is a result. So it is full width
+ * (the two fields above it share a row; this one does not), its figure is
+ * set a step larger than the inputs', and it carries the equation that
+ * produced it rather than a "Worked out for you" label. `type.h2` for the
+ * value is the whole input→output relationship in one token, and it is an
+ * existing step on the scale — no new size was invented for it.
+ *
+ * The equation is the honest replacement for that label. "Worked out for
+ * you" asked the user to take the number on trust; `2,240 − 4×165 − 9×62 =
+ * 1,022 kcal → 256 g` lets them check it, and it is what makes the
+ * dependency visible at all — an over-funded target prints a NEGATIVE
+ * remainder, which is why the carbs beside it are 0.
  */
-function DerivedCarbsField({ carbsG, overFunded }: { carbsG: number | null; overFunded: boolean }) {
+function DerivedCarbsField({
+  kcal,
+  protein,
+  fat,
+  carbsG,
+  showDerivation,
+}: {
+  kcal: number;
+  protein: number;
+  fat: number;
+  carbsG: number | null;
+  /** False while a field is blank or mid-typing — there is no honest arithmetic to show yet. */
+  showDerivation: boolean;
+}) {
   return (
-    <View style={styles.field}>
+    <View style={styles.derivedField}>
       <Text style={styles.label}>Carbs (g)</Text>
       <View style={styles.derivedBox}>
         <Text style={styles.derivedValue}>{carbsG === null ? '—' : String(round(carbsG))}</Text>
       </View>
-      <Text style={styles.derivedCaption}>{overFunded ? 'Held at 0' : 'Worked out for you'}</Text>
+      {showDerivation && (
+        <Text style={styles.derivedCaption}>{describeCarbDerivation(kcal, protein, fat)}</Text>
+      )}
     </View>
   );
 }
@@ -542,12 +617,23 @@ const styles = StyleSheet.create({
   fieldGroup: {
     marginTop: spacing.sm,
   },
+  sectionNote: {
+    ...type.caption,
+    color: colors.textSecondary,
+    marginBottom: spacing.md,
+  },
   macroRow: {
     flexDirection: 'row',
     gap: spacing.sm,
-    // The captions under each field are different lengths, so the three
+    // The captions under each field are different lengths, so the two
     // columns are top-aligned rather than stretched to a shared height.
     alignItems: 'flex-start',
+  },
+  // The output row: full width, below the pair of inputs, separated by the
+  // same `md` step the two columns use so it reads as the next line of one
+  // operation rather than as a new section.
+  derivedField: {
+    marginTop: spacing.md,
   },
   field: {
     flex: 1,
@@ -594,11 +680,17 @@ const styles = StyleSheet.create({
     borderColor: 'transparent',
   },
   derivedValue: {
-    ...type.body,
+    // A step above the inputs' `type.body`, because this figure is the
+    // result of the two above it and the size relationship is the cheapest
+    // way to say so. `numeric` for tabular figures, so the number does not
+    // shift sideways as it is recalculated on each keystroke.
+    ...type.h2,
+    ...numeric,
     color: colors.text,
   },
   derivedCaption: {
     ...type.caption,
+    ...numeric,
     color: colors.textTertiary,
     marginTop: spacing.xs,
   },

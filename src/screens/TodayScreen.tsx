@@ -1,19 +1,28 @@
 // ═══════════════════════════════════════════════════════════════════════
 // TodayScreen — PRD §9.1, the app's landing screen.
 //
-// Layout order follows the PRD's spec nearly verbatim:
+// Layout order:
 //   1. Date header (task addition: previous/next + calendar picker)
-//   2. Status block (headline kcal, remaining, PCF, TDEE+trend, and a
-//      permanent "Weight" row — task addition: the only route into
-//      WeightEntryScreen used to be the prompt below, which only shows
-//      up once a day and disappears the moment something is logged. The
-//      row in StatusBlock is the second, always-there door: same
-//      selectedDate, works for both adding and correcting a reading.)
-//   3. Weight prompt (only if no reading logged yet for the SELECTED day, PRD §9.6)
-//   4. Meal templates + "repeat yesterday"
+//   2. At most ONE next action (capture result / check-in / first run)
+//   3. Status block (headline kcal, remaining, PCF, TDEE+trend)
+//   4. Meal templates, then at most one meal prompt
 //   5. Entry list (selected day's items, tap to edit, swipe to delete)
 //   6. FAB (tap for the input-method menu — PRD §9.1 originally also
 //      specified "hold for voice"; voice logging has since been removed)
+//
+// ⚠️ WEIGHT IS NOT ON THIS SCREEN ANY MORE (task: "Weight is also not
+// required here because we have our Trends dashboard. Current weight can
+// be displayed there"). Three things left together:
+//   - the WeightPrompt card (a morning nudge, shown only on days with no
+//     reading yet)
+//   - StatusBlock's permanent "Weight" row (the always-there second door)
+//   - the "Log this morning's weight" CTA
+// Weight is Trends' subject — that is where the trend it feeds is drawn —
+// so it lives there now, and Trends' weight figure opens the manage/edit
+// screen. See WeightHistoryScreen's header: that chain is the app's ONLY
+// route to weight logging, and src/components/__tests__/WeightDoor.test.tsx
+// pins it. Two blocks on Today for one fact that belonged to another
+// screen was the duplication the owner was pointing at.
 //
 // NO SAVED-FOOD CHIPS, NO POT ROW (owner report: "Saved foods come up in
 // the dashboard as well which takes a lot of screen real-estate. Easy if
@@ -28,11 +37,15 @@
 // entry, a Foods-tab tap, and a barcode scan were already three separate
 // routes to the same food, and the tab is one tap from here. Pots likewise
 // keep a dedicated entry point in the FAB's "Meal prep" (PotQuickAccess).
-// Templates and "repeat yesterday" stay because they are not a library —
+// Templates and the meal prompt stay because they are not a library —
 // they are the specific things this user eats often and repeats, which is
 // exactly the "highest value-per-line-of-code" case PRD §9.1 describes,
 // and both already route through the one shared ConfirmSheet rather than
-// logging blind.
+// logging blind. "Repeat yesterday" was a ROW of one pill per repeatable
+// meal; it is now a single time-aware prompt for the meal you are actually
+// in (`suggestMealForNow`, src/lib/mealSuggestion.ts) — see MealPrompt's
+// header for why three permanent pills for a once-a-day decision was the
+// wrong shape.
 //
 // Wiring constraint (task brief, the most important one): this screen
 // reads `targets` from useEngine's stored snapshot and NEVER calls
@@ -75,13 +88,12 @@ import { CHECK_IN_DUE_MS, checkInCountdownLabel, daysUntilCheckIn } from '../lib
 import { todayLocalISO } from '../lib/localDate';
 import { clampToToday, previousDay } from '../lib/dateNav';
 import * as foodRepo from '../db/repositories/foodRepo';
-import * as weightRepo from '../db/repositories/weightRepo';
 import * as intakeRepo from '../db/repositories/intakeRepo';
 import type { FoodEntryRow, MealTemplateRow, MealType } from '../db/types';
 import { StatusBlock } from '../components/StatusBlock';
 import { DayCompletenessNote } from '../components/DayCompletenessNote';
 import { TemplateChips } from '../components/TemplateChips';
-import { RepeatYesterdayRow } from '../components/RepeatYesterdayRow';
+import { MealPrompt } from '../components/MealPrompt';
 import { SaveTemplateSheet } from '../components/SaveTemplateSheet';
 import { EntryList } from '../components/EntryList';
 import { ConfirmSheet } from '../components/ConfirmSheet';
@@ -89,7 +101,6 @@ import type { PendingEntry } from '../lib/pendingEntry';
 import type { MealGroup } from '../lib/mealGrouping';
 import { Fab } from '../components/Fab';
 import { InputMethodMenu, type InputMethod } from '../components/InputMethodMenu';
-import { WeightPrompt } from '../components/WeightPrompt';
 import { DateHeader } from '../components/DateHeader';
 // Background scan jobs (task brief: "the scanning can take a minute" —
 // src/lib/captureJobs). This component owns its own runtime wiring
@@ -98,6 +109,7 @@ import { CaptureJobsIndicator } from '../components/capture/CaptureJobsIndicator
 import { useCaptureJobsList } from '../lib/captureJobs';
 import { deleteFoodEntry, pendingEntriesForMealOnDate } from '../lib/foodEntryActions';
 import { MEAL_TYPES } from '../lib/mealType';
+import { suggestMealForNow } from '../lib/mealSuggestion';
 import {
   listTemplates as listMealTemplates,
   pendingEntriesFromTemplate,
@@ -132,12 +144,14 @@ export function TodayScreen() {
   const engine = useEngine();
   const jobs = useCaptureJobsList();
   const [entries, setEntries] = useState<FoodEntryRow[]>([]);
-  // The full reading (not just a boolean) so StatusBlock's permanent
-  // weight control can display the actual figure, not merely whether one
-  // exists. `hasWeightForSelectedDate` stays derived from this rather
-  // than tracked separately, so the two can never disagree.
-  const [selectedDateWeightKg, setSelectedDateWeightKg] = useState<number | null>(null);
-  const hasWeightForSelectedDate = selectedDateWeightKg !== null;
+  // ⚠️ Weight is deliberately NOT read on this screen any more (task:
+  // "Weight is also not required here because we have our Trends
+  // dashboard. Current weight can be displayed there"). The selected day's
+  // reading, the StatusBlock weight row and the WeightPrompt card were all
+  // removed together — weight is Trends' subject, and Trends is where the
+  // trend it feeds is drawn. Weight LOGGING is still reachable: Trends'
+  // weight figure opens WeightHistoryScreen, which is the app's door (see
+  // that screen's header — do not remove it without putting one back).
   const [refreshing, setRefreshing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   // "Did I log everything on this day?" (PRD §4.4). A date with no
@@ -204,6 +218,17 @@ export function TodayScreen() {
     (method: InputMethod) => {
       setMenuOpen(false);
       switch (method) {
+        case 'saved':
+          // Saved foods and pots. This route is pushed onto the ROOT stack,
+          // not this tab's — Foods stopped being a tab on 2026-09-26 (see
+          // navigation.ts's Foods doc), so it is reached from here, which is
+          // where logging starts and therefore the only place a "use what I
+          // saved" option means anything. Deliberately carries no `date`:
+          // FoodsScreen owns its own date switcher (it is also the way to
+          // backfill a meal you forgot yesterday), so pinning it to
+          // `selectedDate` here would silently take that away.
+          navigation.navigate('Foods');
+          break;
         case 'pot':
           // Meal prep is not date-threaded like the other capture routes:
           // a pot itself isn't logged against a day, and PotQuickAccess
@@ -268,15 +293,13 @@ export function TodayScreen() {
 
   const loadDayData = useCallback(async () => {
     const db = await getDatabase();
-    const [dayEntries, weightForDay, templateCandidates, prevDayEntries, dayIntake] = await Promise.all([
+    const [dayEntries, templateCandidates, prevDayEntries, dayIntake] = await Promise.all([
       foodRepo.getEntriesForDate(db, selectedDate),
-      weightRepo.getByDate(db, selectedDate),
       listMealTemplates(db, TEMPLATE_LIMIT),
       foodRepo.getEntriesForDate(db, previousDay(selectedDate)),
       intakeRepo.getDay(db, selectedDate),
     ]);
     setEntries(dayEntries);
-    setSelectedDateWeightKg(weightForDay?.weight_kg ?? null);
     setTemplates(templateCandidates);
     // No row = never touched = complete (matches intakeRepo's first-touch
     // default). Read from the DB rather than mirrored from the toggle so
@@ -472,28 +495,41 @@ export function TodayScreen() {
   //   1. An in-flight capture result — a scan finished while the user was
   //      elsewhere and is now sitting there wanting a decision. Most
   //      time-sensitive: it's the tail end of an action already started.
-  //   2. The weight prompt — a same-day habit nudge, and the input the
-  //      TDEE engine most needs on a day it's missing.
-  //   3. The weekly check-in — due at most weekly, never daily.
-  //   4. The first-run welcome — only relevant once, and only when there
+  //   2. The weekly check-in — due at most weekly, never daily.
+  //   3. The first-run welcome — only relevant once, and only when there
   //      is truly nothing else to show.
+  //
+  // The weight prompt was slot 2 and is gone (task: weight belongs on
+  // Trends). Its removal is why this ladder is now three deep rather than
+  // four — and it is worth noting that nothing replaced it, deliberately:
+  // a daily weigh-in nudge is exactly the kind of standing obligation this
+  // screen is meant to be free of, and the morning reminder notification
+  // already owns that job (src/lib/notifications).
   //
   // `hasCaptureResult` reads the same `useCaptureJobsList` store
   // CaptureJobsIndicator itself subscribes to; CaptureJobsIndicator stays
   // unconditionally mounted below regardless of this (it owns its own
   // runtime wiring — store hydration, the notification-tap listener —
   // and already renders nothing when there are no jobs), so this is only
-  // used to make the OTHER three defer to it, never to gate its mount.
+  // used to make the OTHER two defer to it, never to gate its mount.
   const hasCaptureResult = jobs.length > 0;
-  const nextAction: 'capture' | 'weight' | 'checkin' | 'firstrun' | null = hasCaptureResult
+  const nextAction: 'capture' | 'checkin' | 'firstrun' | null = hasCaptureResult
     ? 'capture'
-    : !hasWeightForSelectedDate
-      ? 'weight'
-      : checkInDue
-        ? 'checkin'
-        : isFirstRun
-          ? 'firstrun'
-          : null;
+    : checkInDue
+      ? 'checkin'
+      : isFirstRun
+        ? 'firstrun'
+        : null;
+
+  // Which meal, if any, is worth offering to repeat right now. `new Date()`
+  // is read here rather than held in state: this screen re-renders on
+  // focus and on every data load, so the answer is recomputed whenever the
+  // user actually looks at it. A ticking timer to catch the moment lunch
+  // becomes dinner would cost a re-render every minute to serve a prompt
+  // nobody is looking at.
+  const repeatableMealNow = isViewingToday
+    ? suggestMealForNow(new Date(), repeatableMealTypes)
+    : null;
 
   return (
     <View style={styles.screen}>
@@ -561,17 +597,15 @@ export function TodayScreen() {
 
         {/* Status group: the day's headline numbers are the single most
             important thing on this screen, so it gets the biggest gap
-            above it (sectionSpacer) to separate it from date/banner chrome,
-            and the weight prompt sits close beneath it (tightSpacer) since
-            it's a related same-group nudge, not a new section. */}
+            above it (sectionSpacer) to separate it from date/banner
+            chrome. The check-in countdown below it uses tightSpacer — it
+            annotates this block rather than opening a section. */}
         <View style={styles.sectionSpacer} />
         <StatusBlock
           totals={totals}
           targets={engine.targets}
           targetsAreManual={engine.targetsAreManual}
           tdee={engine.tdee}
-          weightKg={selectedDateWeightKg}
-          onLogWeight={() => navigation.navigate('WeightEntry', { date: selectedDate })}
         />
 
         {/* Sits directly under the status block it belongs to, at the
@@ -583,21 +617,26 @@ export function TodayScreen() {
           <Text style={styles.checkInCountdown}>{checkInCountdown}</Text>
         )}
 
-        {nextAction === 'weight' && (
-          <>
-            <View style={styles.tightSpacer} />
-            <WeightPrompt onPress={() => navigation.navigate('WeightEntry', { date: selectedDate })} />
-          </>
-        )}
+        {/* Action group: templates and the one meal prompt are
+            one-tap-then-review, each with a mandatory ConfirmSheet beat
+            (either can be several items at once). Only rendered once
+            there's actually something to show — see each component's own
+            early-return.
 
-        {/* Action group: templates and "repeat yesterday" are one-tap-then-
-            review, each with a mandatory ConfirmSheet beat (either can be
-            several items at once). Only rendered once there's actually
-            something to show — see each component's own early-return. */}
+            `MealPrompt` renders at most ONE card, for the meal the clock
+            is in — it replaced a row of pills covering every meal
+            yesterday had (task: "the 'Lunch Dinner Snack' blocks are
+            there for no reason"). It also sits BELOW the templates
+            deliberately: templates are the user's own named repeats and
+            are the stronger signal; "repeat yesterday" is the fallback
+            for a meal that has no template. */}
         <View style={styles.sectionSpacer} />
         <TemplateChips templates={templates} onTap={(t) => void handleTapTemplate(t)} />
-        {isViewingToday && (
-          <RepeatYesterdayRow mealTypes={repeatableMealTypes} onTap={(mt) => void handleTapRepeatMeal(mt)} />
+        {repeatableMealNow && (
+          <>
+            <View style={styles.tightSpacer} />
+            <MealPrompt mealType={repeatableMealNow} onTap={(mt) => void handleTapRepeatMeal(mt)} />
+          </>
         )}
 
         {/* Log group: today's entries are a review/reference list, the
@@ -721,9 +760,9 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     lineHeight: 19,
   },
-  // Groups related content (e.g. the weight prompt directly under the
-  // status block it's a nudge for) — deliberately smaller than
-  // sectionSpacer so the two read as one group, not two sections.
+  // Groups related content (e.g. the meal prompt under the template chips
+  // it follows on from) — deliberately smaller than sectionSpacer so the
+  // two read as one group, not two sections.
   tightSpacer: {
     height: spacing.sm,
   },
@@ -739,9 +778,9 @@ const styles = StyleSheet.create({
     height: spacing.xl,
   },
   // Tighter than tightSpacer: this annotates the status block above it
-  // rather than being the next same-group item, so it hugs. It carries its
-  // own `marginBottom` because it sits in the flow where WeightPrompt may
-  // follow — without it the two would collide when both are present.
+  // rather than being the next same-group item, so it hugs. It keeps its
+  // own `marginBottom` so the sectionSpacer that opens the action group
+  // below still reads as a section break rather than being swallowed.
   checkInCountdown: {
     ...type.caption,
     color: colors.textTertiary,

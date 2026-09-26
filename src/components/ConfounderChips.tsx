@@ -12,13 +12,25 @@ import { Pressable, Text, View, StyleSheet } from 'react-native';
 import { colors, radii, spacing, type, minTouchTarget } from '../lib/theme';
 import type { Confounder } from '../engine/types';
 
-const CONFOUNDERS: { value: Confounder; label: string }[] = [
+/**
+ * Exported (with `confounderLabel` below) so WeightHistoryScreen can name
+ * a reading's confounder in its own row without keeping a second copy of
+ * these five labels. A duplicate list would drift the moment one is
+ * reworded, and the two would then disagree about the same stored value.
+ */
+export const CONFOUNDER_OPTIONS: { value: Confounder; label: string }[] = [
   { value: 'ate_out', label: 'Ate out' },
   { value: 'travel', label: 'Travel' },
   { value: 'ill', label: 'Feeling unwell' },
   { value: 'poor_sleep', label: 'Slept poorly' },
   { value: 'alcohol', label: 'Had a drink' },
 ];
+
+/** Display label for a stored confounder value, or null when there is none. */
+export function confounderLabel(value: Confounder | null): string | null {
+  if (value === null) return null;
+  return CONFOUNDER_OPTIONS.find((c) => c.value === value)?.label ?? null;
+}
 
 type Props = {
   selected: Confounder | null;
@@ -30,7 +42,7 @@ export function ConfounderChips({ selected, onSelect }: Props) {
     <View style={styles.container}>
       <Text style={styles.hint}>Anything that might make today&apos;s reading noisier? (optional)</Text>
       <View style={styles.row}>
-        {CONFOUNDERS.map((c) => {
+        {CONFOUNDER_OPTIONS.map((c) => {
           const active = selected === c.value;
           return (
             <Pressable

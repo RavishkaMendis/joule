@@ -113,7 +113,14 @@ export function TrendsScreen() {
               strapBias={trends.strapBias}
               onExplain={() => navigation.navigate('TdeeExplainer')}
             />
-            <WeightChart series={trends.weightSeries} />
+            {/* The weight figure in this panel's header is the app's door to
+                weight logging — weight moved off Today (task: "Weight is
+                also not required here because we have our Trends dashboard"),
+                and both of Today's old entry points went with it. */}
+            <WeightChart
+              series={trends.weightSeries}
+              onPressWeight={() => navigation.navigate('WeightHistory')}
+            />
             <EnergyBalanceChart series={trends.energyBalanceSeries} />
             <WeeklyRollupTable rows={trends.weeklyRollup} />
             <ProteinConsistencyChart summary={trends.proteinConsistency} />

@@ -33,6 +33,20 @@
 // IS the record of what was substituted (see that module's header). An
 // ad-hoc (no-program) session is completely unaffected by any of this —
 // same code path it always had, zero added taps.
+//
+// ── NO REST TIMER (removed 2026-09-26) ─────────────────────────────────
+//
+// There was a `RestTimer` here — a countdown remounted on every logged set
+// by a `restSignal` counter. The owner's report: "I dont need a timer. you
+// can remove it fully." Removed whole, not defaulted-off: the component,
+// the counter, and the `setRestSignal` call in `handleLogSet` are all gone,
+// so there is no dormant timer waiting to be switched back on by accident.
+//
+// ⚠️ Worth recording, because it is a deliberate divergence from the
+// category rather than an oversight: Hevy and Strong both ship a rest
+// timer, and both ship it OFF by default. This app has two users and one
+// of them asked for it gone, so a settings toggle would be the way back if
+// that ever changes — not a resurrected component.
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -57,7 +71,6 @@ import { planSessionFromProgramDay, resolveSlotExerciseId, type ProgramExerciseT
 import { suggestProgression, type ProgressionSuggestion } from '../lib/training/progressionSuggestion';
 import { ExerciseCard, type SetDraft, type WeightRepsPrefill } from '../components/training/ExerciseCard';
 import { ProgramTargetHeader, type SubstituteChip } from '../components/training/ProgramTargetHeader';
-import { RestTimer } from '../components/training/RestTimer';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'WorkoutSession'>;
 type Route = RouteProp<RootStackParamList, 'WorkoutSession'>;
@@ -98,7 +111,6 @@ export function WorkoutSessionScreen() {
   const [segmentsBySetId, setSegmentsBySetId] = useState<Record<string, WorkoutSetSegmentRow[]>>({});
   const [nameDraft, setNameDraft] = useState('');
   const [notesDraft, setNotesDraft] = useState('');
-  const [restSignal, setRestSignal] = useState(0);
   const [pendingExerciseIds, setPendingExerciseIds] = useState<string[]>([]);
   /** In-session-only substitution choices, not yet backed by a logged set. programExerciseId -> chosen exerciseId. See file header. */
   const [pendingSwaps, setPendingSwaps] = useState<Record<string, string>>({});
@@ -273,7 +285,6 @@ export function WorkoutSessionScreen() {
       isWarmup: draft.isWarmup,
       setType: draft.setType,
     });
-    setRestSignal((n) => n + 1);
     await load();
   };
 
@@ -376,8 +387,6 @@ export function WorkoutSessionScreen() {
           placeholderTextColor={colors.textTertiary}
         />
         <Text style={styles.dateLabel}>{session.date}</Text>
-
-        <RestTimer startSignal={restSignal} />
 
         {exerciseStates.map((state) => (
           <View key={state.programExerciseId ?? state.exercise.id}>
