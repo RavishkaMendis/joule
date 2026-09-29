@@ -100,6 +100,12 @@ Android updates install **over the top** (same keystore) and preserve the databa
 
 - Without `--environment`, a non-interactive shell fails with *"The `--environment` flag must be set when running in `--non-interactive` mode."*
 
+**A third gotcha, hit 2026-09-29: `eas update` reuses Metro's transform cache, and that cache is NOT keyed on `EXPO_PUBLIC_*` values.** Change `.env` and publish without `--clear-cache`, and Metro silently reuses modules that were transformed when the variable was unset or different — inline values are baked in at transform time, so a cached transform ships the *old* value, or `undefined`.
+
+This is worse than an ordinary stale cache for three reasons. It is **silent** — the publish succeeds, the bundle uploads, the dashboard is green, and the only symptom is on the device. It is **per-platform**, because each platform has its own cache: the first publish of this change produced an Android bundle carrying the proxy URL and an iOS bundle carrying *neither* the URL nor the token, and the iPhone failed every AI action with "AI logging needs the Joule proxy configured" while Android worked. And the failure looks like a **config** problem, not a build problem, so it sends you to check env vars that were correct the whole time.
+
+The symptom to recognise: `getAiTransport()` returns null on a device that has a correctly configured `.env`. Before believing an env fix has shipped, confirm the value is in the bundle rather than in the environment — `npx expo export --platform <p> --output-dir /tmp/x` then `strings` the `.hbc` for the value. **Check every platform you published, not the one you happened to test.** Publishing with `--clear-cache` is cheap; do it whenever `.env` changes.
+
 `--branch preview` names the EAS branch, **not** the git branch. Publishing from a feature branch is correct and expected; publishing to `--branch <git-branch-name>` would reach no device.
 
 ## Secrets
