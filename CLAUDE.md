@@ -14,7 +14,7 @@ An adaptive TDEE engine that infers true energy expenditure from logged intake v
 
 ## Intended stack (PRD §2)
 
-Expo + TypeScript with `expo-dev-client` (a dev build, **not** Expo Go — native modules are required from day one), `expo-sqlite` as the single offline-first source of truth, `expo-camera` for barcode/OCR, `expo-av` for audio, Google Gemini for vision/audio/structured output, EAS Build for distribution (Android first).
+Expo + TypeScript with `expo-dev-client` (a dev build, **not** Expo Go — native modules are required from day one), `expo-sqlite` as the single offline-first source of truth, `expo-camera` for barcode/OCR, OpenRouter for vision/structured output (through Joule's own Vercel proxy — see `proxy/README.md`), EAS Build for distribution (Android first).
 
 When scaffolding, set up `expo-dev-client` immediately rather than migrating later.
 
@@ -50,14 +50,14 @@ There is a second, user-owned layer on top: `app_target_override` (`src/lib/targ
 - **Kilojoules.** Australian nutrition panels list kJ, not kcal (`kcal = kJ / 4.184`). Getting this wrong makes every number ~4× too high. The OCR schema needs an explicit `energy_unit_detected` field plus a sanity check that `kcal_per_100g` falls between 0 and 900.
 - **Raw vs cooked weight.** 100g raw basmati ≈ 300g cooked — a 200% error. Pot ingredient entry defaults to raw and must label the field unmistakably.
 - **New diet phases.** Glycogen and water shifts make the filter briefly report absurd TDEEs (~4,000 kcal). Detect via `abs(trend) > 0.15 kg/day` in the first two weeks and damp.
-- **`expo-speech` is text-to-speech.** There is no STT step in this app by design — audio goes straight to Gemini with a structured-output prompt. Do not reach for `@react-native-voice/voice` or similar.
+- **There is no audio path at all any more.** The meal-photo voice note was removed on 2026-09-29 when Gemini went (see `src/lib/ai/runs.ts`); the typed note is the whole annotation UI. `expo-audio` was removed from `package.json`, `app.json`'s plugins, and the Android permission list at the same time, so the app no longer requests `RECORD_AUDIO` at all. That last part is a **native** change: it needs a fresh EAS build, not an `eas update`.
 - **Food lookup cascade order:** local `saved_food` → bundled AFCD SQLite → Open Food Facts (needs a `User-Agent` header) → label OCR. Not USDA — it gives American values for Australian foods.
 
 ## Build order
 
 Phase 1 is the engine, with **no camera code**: schema/migrations → manual entry → Kalman filter (unit tested against synthetic data) → EWMA regression solver + edge cases → cold-start blend → Today/Trends screens → weekly check-in. Ship that and use it for a week before decorating it. Phases 2–4 (logging speed, AI paths, health integration) follow in PRD §13.
 
-Resist jumping to camera or Gemini work early; the PRD is explicit that the engine must be verified first.
+Resist jumping to camera or AI work early; the PRD is explicit that the engine must be verified first.
 
 ## Validating the engine
 
@@ -104,4 +104,13 @@ Android updates install **over the top** (same keystore) and preserve the databa
 
 ## Secrets
 
-The Gemini key may live in `.env` with an `EXPO_PUBLIC_` prefix **only** for a personally sideloaded APK. Before any build leaves the owner's device, a Cloudflare Worker proxy must hold the key instead (PRD §8, and item 17 in the build order is marked mandatory for this reason).
+⚠️ 2026-09-29 — this section used to describe a Google key with an `EXPO_PUBLIC_` prefix for a personally sideloaded APK, behind a Cloudflare Worker proxy. Both halves are stale: **there is no direct-key transport left at all.** `src/lib/ai/transport.ts` is proxy-only, and the proxy is a Vercel serverless function (`proxy/api/ai.js`), not a Cloudflare Worker.
+
+What actually holds keys now:
+
+- `OPENROUTER_API_KEY` lives **only** in the Vercel project's environment (PRD §8, build-order item 17 — mandatory before any APK leaves the owner's device). The app bundle never carries it, and `app.config.js` hard-fails a store-distribution build if any `EXPO_PUBLIC_*` key variable is set.
+- `EXPO_PUBLIC_JOULE_PROXY_URL` and `EXPO_PUBLIC_JOULE_PROXY_TOKEN` **do** ship in the bundle. The token is extractable by anyone who unpacks the IPA. That is the honest posture — see the "What it protects, and what it doesn't" section of `proxy/README.md` — and it must never be treated as making the client trustworthy. Rotating it is a Vercel env-var change and does not touch the upstream account.
+
+⚠️ **A build does not read `.env`.** `.env` is gitignored and there is no `.easignore`, so `eas build` archives the repo *without* it — the two `EXPO_PUBLIC_JOULE_PROXY_*` values on a built app come from the **EAS environment** the build profile resolves to, never from the file. `eas update` is unaffected: it exports locally, so `.env` applies there and the file is the source of truth for updates. That asymmetry is easy to miss, because updates are the normal path and builds are rare — which is exactly why a build can be broken for months without anyone noticing. Each `eas.json` build profile now names its environment explicitly; the `testflight` profile points at `preview` for the same reason both channels share one stream. When you change the proxy URL, change it in *both* `.env` and the EAS environments.
+
+`expo-audio` and its microphone/audio-focus permissions were removed on 2026-09-29, along with the voice-note feature they existed for. **Nothing about that removal has reached a phone yet.** Dropping a native module and an Android permission is a **native** change — it needs a fresh EAS build, not an `eas update` — so the currently installed APK still carries the module and still declares `RECORD_AUDIO` in its manifest. That is harmless (nothing requests the permission at runtime) and it resolves itself on the next build; it is not a reason to build one.

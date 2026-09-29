@@ -26,11 +26,7 @@
       "allowBackup": true,
       "softwareKeyboardLayoutMode": "resize",
       "permissions": [
-        "android.permission.CAMERA",
-        "android.permission.RECORD_AUDIO",
-        "android.permission.MODIFY_AUDIO_SETTINGS",
-        "android.permission.FOREGROUND_SERVICE",
-        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
+        "android.permission.CAMERA"
       ]
     },
     "web": {
@@ -39,12 +35,6 @@
     "plugins": [
       "expo-sqlite",
       "expo-sharing",
-      [
-        "expo-audio",
-        {
-          "microphonePermission": "Joule uses the microphone so you can attach a spoken note to a meal photo — useful for anything the camera can't see, like the oil a dish was cooked in."
-        }
-      ],
       [
         "expo-camera",
         {

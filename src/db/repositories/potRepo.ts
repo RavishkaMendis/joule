@@ -62,7 +62,7 @@ export type PotIngredient = {
    * Per-ingredient confidence (task brief "per-ingredient barcode
    * upgrade"): 'exact' for a scanned barcode/label panel, whatever the
    * photo/search source reported otherwise (typically 'low'/'medium' for
-   * a Gemini visual guess, 'exact' for a saved-food/AFCD/OFF hit, 'exact'
+   * a model visual guess, 'exact' for a saved-food/AFCD/OFF hit, 'exact'
    * for a directly-typed manual row — see potActions.ts's
    * `pendingEntryToDraftParam` for where each value comes from).
    *

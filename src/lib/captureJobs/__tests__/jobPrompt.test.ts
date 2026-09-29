@@ -41,12 +41,12 @@ describe('jobTapAction', () => {
 
 describe('describeFailedJobPrompt', () => {
   it('offers a retry and surfaces the real error message when the source file still exists', () => {
-    const job = markError(createJob('job_1', '2026-09-05', MEAL_PHOTO_INPUT, 1000), "Couldn't reach Gemini (HTTP 500)", 1500);
+    const job = markError(createJob('job_1', '2026-09-05', MEAL_PHOTO_INPUT, 1000), "Couldn't reach the AI (HTTP 500)", 1500);
     const prompt = describeFailedJobPrompt(job, true);
 
     expect(prompt.canRetry).toBe(true);
     expect(prompt.title).toBe('Photo failed');
-    expect(prompt.message).toContain("Couldn't reach Gemini (HTTP 500)");
+    expect(prompt.message).toContain("Couldn't reach the AI (HTTP 500)");
     expect(prompt.message).not.toMatch(/no longer on this device/i);
   });
 

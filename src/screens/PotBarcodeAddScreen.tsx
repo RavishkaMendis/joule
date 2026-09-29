@@ -16,7 +16,7 @@
 //     serving size) and raises its confidence (never downgrades — see
 //     potActions.ts's `maxConfidence`). A MISS leaves the row completely
 //     untouched: nothing is written back to PotCreate, so whatever the
-//     Gemini photo estimate was stays exactly as it was.
+//     model's photo estimate was stays exactly as it was.
 //
 // Reuses the exact same saved_food -> Open Food Facts cascade
 // (src/lib/foodSources/lookupCascade.ts's `lookupByBarcode`) every other
@@ -29,11 +29,11 @@
 // ── "Never dead-end" on a miss (PRD §7.2, applied to a pot ingredient) ──
 // A barcode miss now offers THREE ways forward, not two: try another
 // barcode, scan the nutrition label instead (reuses `runLabelOcr` — the
-// same Gemini label-reading path LabelScanScreen uses, but landing back
+// same label-reading path LabelScanScreen uses, but landing back
 // in this screen's own `found`-equivalent state rather than a food_entry
 // ConfirmSheet, since a pot ingredient isn't a food_entry row yet), or
 // give up and keep what's already there (manual entry for a new
-// ingredient; the untouched Gemini estimate for an upgrade).
+// ingredient; the untouched AI estimate for an upgrade).
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useRef, useState } from 'react';
@@ -51,7 +51,7 @@ import { lookupByBarcode, describeCascadeMiss, type CascadeMissReason } from '..
 import { scaleFromPer100g, type EntryConfidence, type PendingEntry } from '../lib/pendingEntry';
 import { parseRequiredNumber } from '../lib/numericInput';
 import { generateId } from '../lib/ids';
-import { hasGeminiApiKey, MISSING_KEY_MESSAGE } from '../lib/ai/apiKey';
+import { AI_UNAVAILABLE_MESSAGE, isAiConfigured } from '../lib/ai/transport';
 import { runLabelOcr } from '../lib/ai/runs';
 import { describeAiFailure } from '../lib/captureJobs/jobReducer';
 import { applyPanelToRow, pendingEntryToDraftParam, potIngredientToDraftParam, resolveBarcodeUpgrade } from '../lib/potActions';
@@ -151,7 +151,7 @@ export function PotBarcodeAddScreen() {
         return;
       }
       // A nutrition-panel photo is one product's per-100g figures — take
-      // the first parsed item (mapGeminiItemToPendingEntry always
+      // the first parsed item (mapItemToPendingEntry always
       // populates `per100g` for every entry it produces).
       const entry = result.entries[0];
       if (upgradeRow) {
@@ -265,11 +265,11 @@ export function PotBarcodeAddScreen() {
   }
 
   if (state.phase === 'label_camera' || state.phase === 'label_analysing' || state.phase === 'label_error') {
-    if (!hasGeminiApiKey()) {
+    if (!isAiConfigured()) {
       return (
         <View style={[styles.statusScreen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
           <Text style={styles.statusTitle}>Label scan unavailable</Text>
-          <Text style={styles.statusMessage}>{MISSING_KEY_MESSAGE}</Text>
+          <Text style={styles.statusMessage}>{AI_UNAVAILABLE_MESSAGE}</Text>
           <Pressable onPress={rescan} style={styles.statusButtonSecondary} accessibilityRole="button">
             <Text style={styles.statusButtonSecondaryText}>Back to barcode scan</Text>
           </Pressable>
@@ -398,7 +398,7 @@ export function PotBarcodeAddScreen() {
           <Text style={styles.statusButtonText}>Try another barcode</Text>
         </Pressable>
         {/* Never dead-end (PRD §7.2): offer label OCR as the next step before giving up entirely. */}
-        {hasGeminiApiKey() && (
+        {isAiConfigured() && (
           <Pressable onPress={() => setState({ phase: 'label_camera' })} style={styles.statusButtonSecondary} accessibilityRole="button">
             <Text style={styles.statusButtonSecondaryText}>Scan the nutrition label instead</Text>
           </Pressable>

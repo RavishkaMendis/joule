@@ -10,7 +10,7 @@
 //   - It does not crop anything. `expo-image-manipulator` is not
 //     installed (an intentional scope boundary — adding it means a new
 //     native build), so the full camera frame is still what's captured
-//     and sent to Gemini. This guide is honest framing help, not a crop
+//     and sent to the model. This guide is honest framing help, not a crop
 //     boundary — see LabelScanScreen's hint copy, which says so.
 //   - It does not hardcode pixels. The old box was a fixed 300×200
 //     (landscape) rectangle that had no relationship to the phone it ran

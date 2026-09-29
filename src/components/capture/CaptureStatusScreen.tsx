@@ -1,6 +1,6 @@
 // ═══════════════════════════════════════════════════════════════════════
 // CaptureStatusScreen — the shared non-camera state card: missing API
-// key, permission denied, or a Gemini/lookup error. All three capture
+// permission denied, or an AI/lookup error. All three capture
 // screens (BarcodeScan/LabelScan/MealPhoto) rendered near-identical
 // bespoke markup for these; consolidating so they read as one family
 // (task brief: "apply the same treatment... so the three capture

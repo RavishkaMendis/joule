@@ -22,7 +22,6 @@ import {
   toError,
   toProcessing,
   toReview,
-  updateHasVoiceNote,
   updateTextNote,
   type CapturedPhoto,
 } from '../capturePhases';
@@ -36,22 +35,22 @@ describe('INITIAL_CAPTURE_PHASE', () => {
 });
 
 describe('toReview', () => {
-  it('lands on review with an empty note and no voice note yet', () => {
+  it('lands on review with an empty note', () => {
     const state = toReview(PHOTO);
     expect(state).toEqual({
       phase: 'review',
-      draft: { photo: PHOTO, textNote: '', hasVoiceNote: false },
+      draft: { photo: PHOTO, textNote: '' },
     });
   });
 });
 
-describe('updateTextNote / updateHasVoiceNote', () => {
+describe('updateTextNote', () => {
   it('updates the note only while in review', () => {
     const review = toReview(PHOTO);
     const updated = updateTextNote(review, 'chicken sushi, 5 pieces');
     expect(updated).toEqual({
       phase: 'review',
-      draft: { photo: PHOTO, textNote: 'chicken sushi, 5 pieces', hasVoiceNote: false },
+      draft: { photo: PHOTO, textNote: 'chicken sushi, 5 pieces' },
     });
   });
 
@@ -61,22 +60,12 @@ describe('updateTextNote / updateHasVoiceNote', () => {
     expect(updateTextNote(processing, 'x')).toBe(processing);
   });
 
-  it('flags a voice note only while in review', () => {
-    const review = toReview(PHOTO);
-    const updated = updateHasVoiceNote(review, true);
-    expect(updated).toEqual({
-      phase: 'review',
-      draft: { photo: PHOTO, textNote: '', hasVoiceNote: true },
-    });
-    expect(updateHasVoiceNote(INITIAL_CAPTURE_PHASE, true)).toBe(INITIAL_CAPTURE_PHASE);
-  });
 });
 
 describe('toProcessing', () => {
   it('carries the exact draft forward from review', () => {
     let state = toReview(PHOTO);
     state = updateTextNote(state, 'fried rice, 2 tbsp oil');
-    state = updateHasVoiceNote(state, true);
 
     const processing = toProcessing(state);
     expect(processing.phase).toBe('processing');
@@ -84,7 +73,6 @@ describe('toProcessing', () => {
       expect(processing.draft).toEqual({
         photo: PHOTO,
         textNote: 'fried rice, 2 tbsp oil',
-        hasVoiceNote: true,
       });
     }
   });
@@ -104,19 +92,16 @@ describe('cancelProcessing — the dead-end fix', () => {
 
     expect(cancelled).toEqual({
       phase: 'review',
-      draft: { photo: PHOTO, textNote: 'chicken sushi', hasVoiceNote: false },
+      draft: { photo: PHOTO, textNote: 'chicken sushi' },
     });
   });
 
-  it('preserves a voice-note flag through cancel too', () => {
-    let state = toReview(PHOTO);
-    state = updateHasVoiceNote(state, true);
-    const processing = toProcessing(state);
+  it('preserves the photo through cancel too', () => {
+    const processing = toProcessing(toReview(PHOTO));
 
     const cancelled = cancelProcessing(processing);
     expect(cancelled.phase).toBe('review');
     if (cancelled.phase === 'review') {
-      expect(cancelled.draft.hasVoiceNote).toBe(true);
       expect(cancelled.draft.photo).toEqual(PHOTO);
     }
   });
@@ -143,7 +128,7 @@ describe('toConfirming / toError', () => {
     const errored = toError(processing, 'Network error');
     expect(errored).toEqual({
       phase: 'error',
-      draft: { photo: PHOTO, textNote: '', hasVoiceNote: false },
+      draft: { photo: PHOTO, textNote: '' },
       message: 'Network error',
     });
   });
@@ -162,7 +147,7 @@ describe('retryFromError', () => {
     const retried = retryFromError(errored);
     expect(retried).toEqual({
       phase: 'review',
-      draft: { photo: PHOTO, textNote: '', hasVoiceNote: false },
+      draft: { photo: PHOTO, textNote: '' },
     });
   });
 
@@ -198,7 +183,7 @@ describe('handleHardwareBack', () => {
     expect(result).not.toBeNull();
     expect(result).toEqual({
       phase: 'review',
-      draft: { photo: PHOTO, textNote: 'chicken sushi', hasVoiceNote: false },
+      draft: { photo: PHOTO, textNote: 'chicken sushi' },
     });
   });
 
@@ -207,7 +192,7 @@ describe('handleHardwareBack', () => {
     const errored = toError(processing, 'boom');
     expect(handleHardwareBack(errored)).toEqual({
       phase: 'review',
-      draft: { photo: PHOTO, textNote: '', hasVoiceNote: false },
+      draft: { photo: PHOTO, textNote: '' },
     });
   });
 

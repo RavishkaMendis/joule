@@ -270,7 +270,7 @@ export function potIngredientToDraftParam(ingredient: potRepo.PotIngredient, con
 // grams — PRD §7.5's raw-vs-cooked rule) and raises confidence to the
 // better of what the row already had and what the scan reported (never a
 // silent downgrade). A miss returns a typed failure and the caller simply
-// never applies it — the Gemini estimate and its original confidence are
+// never applies it — the model's estimate and its original confidence are
 // left completely alone, exactly like every other "never dead-end the
 // user" miss in this app (PRD §7.2).
 // ─────────────────────────────────────────────────────────────────────────

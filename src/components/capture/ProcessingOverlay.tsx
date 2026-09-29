@@ -4,7 +4,7 @@
 // progress indicator with honest, changing copy, plus a cancel action
 // that is always present and always works.
 //
-// Gemini calls take low-single-digit seconds typically, but network
+// AI calls take low-single-digit seconds typically, but network
 // variance means "stuck for 10+ seconds with no way out" is the worst
 // moment in the app (task brief). This component never hides the cancel
 // button — there is no "too late to cancel" state, because the underlying
@@ -43,7 +43,7 @@ type Props = {
 /**
  * Honest, sequential copy rather than a single static "reading food"
  * message (the exact complaint from tonight's device use). These are
- * genuine phases of one Gemini multimodal call, not decorative filler:
+ * genuine phases of one multimodal AI call, not decorative filler:
  * the request uploads the photo (+ voice note, if any), the model reads
  * it, then estimates portions/macros. Advancing on a timer, not on real
  * milestones from the network call, because the underlying SDK call in

@@ -28,10 +28,10 @@ async function resolveBase64(uri: string, provided?: string): Promise<string> {
 
 /**
  * The one file `executeCaptureJob` cannot proceed without for a given
- * input — the meal-photo/label-OCR photo. NOT a meal photo's optional
- * `voiceNoteUri`: a missing voice note never fails the job (see the
- * try/catch below), so its absence must never make an otherwise-retriable
- * job look unretriable.
+ * input — the meal-photo/label-OCR photo. It used to have a second case
+ * to exclude (a meal photo's optional `voiceNoteUri`, which never failed
+ * the job); the voice note was removed on 2026-09-29, so every capture
+ * job now has exactly one required source.
  */
 function requiredSourceUri(input: CaptureJobInput): string {
   switch (input.kind) {
@@ -68,24 +68,9 @@ export async function executeCaptureJob(input: CaptureJobInput): Promise<AiRunRe
 
     case 'meal_photo': {
       const base64 = await resolveBase64(input.photoUri, input.photoBase64);
-
-      let voiceNote: { audioBase64: string; mimeType?: string } | undefined;
-      if (input.voiceNoteUri) {
-        try {
-          const audioBase64 = await resolveBase64(input.voiceNoteUri, input.voiceNoteBase64);
-          voiceNote = { audioBase64, mimeType: input.voiceNoteMimeType };
-        } catch {
-          // Voice note failed to read — proceed with the photo alone
-          // rather than failing the whole capture (PRD: never dead-end
-          // the user). Ported verbatim from MealPhotoScreen's previous
-          // inline try/catch around this exact read.
-        }
-      }
-
       return runMealPhoto(base64, {
         photoMimeType: input.photoMimeType,
         textNote: input.textNote,
-        voiceNote,
       });
     }
   }

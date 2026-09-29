@@ -6,9 +6,8 @@
 // input method is then just a different way to populate it."
 //
 // Implements `ConfirmSheetProps` from src/lib/pendingEntry.ts EXACTLY —
-// that file is owned by the orchestrator and is the shared contract
-// with the concurrent agent building the Gemini AI paths (label OCR,
-// meal photo, voice), which renders this same sheet. Do not fork it.
+// that file is the shared contract every AI path (label OCR, meal photo,
+// pot ingredients) renders this same sheet through. Do not fork it.
 //
 // Layout (polish-pass fix): this used to render as a bottom-anchored
 // sheet capped at 90% height, which left the top third of the screen

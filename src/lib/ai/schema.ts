@@ -1,19 +1,34 @@
 // ═══════════════════════════════════════════════════════════════════════
-// GEMINI STRUCTURED OUTPUT SCHEMA — PRD §8
+// STRUCTURED OUTPUT SCHEMA — PRD §8
 //
-// One schema, shared by all three Gemini paths (label OCR, meal photo,
-// voice). Forcing `responseMimeType: application/json` +
-// `responseSchema` is what lets us skip a separate parsing/regex layer —
-// Gemini returns exactly this shape or the call fails structurally.
+// One schema, shared by all three AI paths (label OCR, meal photo, pot
+// ingredients). Forcing structured output (`response_format: json_schema`
+// with `strict: true`) is what lets us skip a separate parsing/regex
+// layer — the model returns exactly this shape or the call fails
+// structurally.
+//
+// Written in the OpenAPI-3.0-subset dialect (optionality = absence from
+// `required`) because that is the compact form to author by hand;
+// `schemaConverter.ts` mechanically translates it into the OpenAI strict
+// form the API actually enforces (`additionalProperties: false`, every
+// property listed in `required`, optionality expressed as a `null` union).
 //
 // `energy_unit_detected` is the field the whole kJ trap (PRD §6) hinges
 // on: Australian nutrition panels print kJ, and if the model doesn't
 // tell us which unit it read, every downstream number is silently ~4x
 // too high. See mapToPendingEntry.ts for where this gets converted.
+//
+// ⚠️ 2026-09-29: this file was provider-neutralised when Google Gemini
+// was removed (see openRouterClient.ts's header). The two type names
+// below used to be `GeminiFoodItem`/`GeminiStructuredResponse` and the
+// schema `GEMINI_RESPONSE_SCHEMA` — renamed, not reshaped. Nothing about
+// the food-estimate shape was ever Google-specific: it is Joule's own
+// contract, and OpenRouter is the only provider that now has to satisfy
+// it.
 // ═══════════════════════════════════════════════════════════════════════
 
-/** One food item as Gemini reports it, before unit conversion/validation. */
-export type GeminiFoodItem = {
+/** One food item as the model reports it, before unit conversion/validation. */
+export type FoodEstimateItem = {
   name: string;
   grams: number;
   kcal_per_100g: number;
@@ -25,17 +40,13 @@ export type GeminiFoodItem = {
   assumptions: string;
 };
 
-/** Top-level shape of every structured Gemini response used by this app. */
-export type GeminiStructuredResponse = {
-  items: GeminiFoodItem[];
+/** Top-level shape of every structured response used by this app. */
+export type StructuredFoodResponse = {
+  items: FoodEstimateItem[];
 };
 
-/**
- * Gemini `responseSchema` (a subset of OpenAPI 3.0 Schema Object, per
- * Gemini's structured-output docs) describing `GeminiStructuredResponse`.
- * Passed verbatim in `generationConfig.responseSchema`.
- */
-export const GEMINI_RESPONSE_SCHEMA = {
+/** The food-estimate contract above, as a JSON Schema node (see the file header for the dialect). */
+export const FOOD_RESPONSE_SCHEMA = {
   type: 'object',
   properties: {
     items: {
@@ -72,18 +83,19 @@ export const GEMINI_RESPONSE_SCHEMA = {
 
 /**
  * Runtime guard for a parsed JSON blob before it's trusted as
- * `GeminiStructuredResponse`. `responseSchema` constrains generation but
- * does not guarantee the SDK/REST layer handed back valid JSON (truncated
- * output, safety-filtered response, etc.), so this still earns its keep.
+ * `StructuredFoodResponse`. The response schema constrains generation but
+ * does not guarantee the transport handed back valid JSON (truncated
+ * output, a provider that ignored `response_format`, a safety-filtered
+ * response), so this still earns its keep.
  */
-export function isGeminiStructuredResponse(value: unknown): value is GeminiStructuredResponse {
+export function isStructuredFoodResponse(value: unknown): value is StructuredFoodResponse {
   if (typeof value !== 'object' || value === null) return false;
   const items = (value as { items?: unknown }).items;
   if (!Array.isArray(items)) return false;
-  return items.every(isGeminiFoodItem);
+  return items.every(isFoodEstimateItem);
 }
 
-function isGeminiFoodItem(value: unknown): value is GeminiFoodItem {
+function isFoodEstimateItem(value: unknown): value is FoodEstimateItem {
   if (typeof value !== 'object' || value === null) return false;
   const v = value as Record<string, unknown>;
   return (

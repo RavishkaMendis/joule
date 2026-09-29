@@ -25,13 +25,16 @@ export function buildLabelOcrPrompt(): string {
 }
 
 /**
- * @param hasVoiceNote Whether a second audio part (the user's spoken
- * annotation) is attached alongside the photo in this same request. There
- * is no transcript — Gemini listens to the raw audio directly (PRD §7.1
- * skips speech-to-text entirely), so the prompt just needs to tell it
- * that a second, spoken input exists and how to weight it.
+ * @param textNote Optional typed annotation describing the meal.
+ *
+ * ⚠️ 2026-09-29: the `hasVoiceNote` parameter and its audio-instruction
+ * branch were REMOVED along with the voice-note feature itself (see
+ * runs.ts and captureJobs/types.ts). It had no meaning once OpenRouter —
+ * whose chat-completions `content` array has no agreed audio slot —
+ * became the only provider; the typed note is the surviving annotation
+ * path.
  */
-export function buildMealPhotoPrompt(hasVoiceNote: boolean, textNote?: string): string {
+export function buildMealPhotoPrompt(textNote?: string): string {
   const lines = [
     'You are looking at a photo of a plate of food. Identify each distinct component (protein, carb, vegetable, sauce, oil, etc.) as a separate item.',
     'For each item, estimate grams consumed and its per-100g macros (protein/carbs/fat in grams, energy in kcal_per_100g — assume kcal for your own visual estimate unless you are quoting a label visible in the photo, in which case follow the same kJ/kcal detection rule as a nutrition panel).',
@@ -43,8 +46,8 @@ export function buildMealPhotoPrompt(hasVoiceNote: boolean, textNote?: string): 
   // see: a dish's identity ("chicken sushi", "fried rice") pins down which
   // ingredients are plausible, and named-but-invisible additions (oil,
   // ghee, sugar) are the largest hidden variable in home cooking per PRD
-  // §7.5. Placed BEFORE the voice-note instruction so that when both are
-  // present the model has already been told what the dish is.
+  // §7.5. It is now the ONLY annotation channel — the voice note that
+  // used to sit alongside it was removed on 2026-09-29.
   const note = textNote?.trim();
   if (note) {
     lines.push(
@@ -56,11 +59,7 @@ export function buildMealPhotoPrompt(hasVoiceNote: boolean, textNote?: string): 
     );
   }
 
-  if (hasVoiceNote) {
-    lines.push(
-      'A second audio clip is attached: the user speaking about this same meal, describing quantities for some or all of what is on the plate (e.g. "about 150 grams of chicken, a tablespoon of oil"). Listen to it and, for any item where the user states a quantity, use THEIR stated quantity for that item\'s grams instead of your own visual guess — the user\'s stated quantities always win over your visual estimate. You may raise confidence to "high" for that specific item since it is no longer a pure visual estimate. If the user names an item not clearly visible in the photo, include it anyway. For any item the user did NOT mention a quantity for, keep your visual estimate and its honest (typically "low") confidence.'
-    );
-  } else if (!note) {
+  if (!note) {
     lines.push('No annotation was provided — every item is a visual-only estimate; keep confidence honest (mostly "low").');
   }
 
@@ -73,7 +72,7 @@ export function buildMealPhotoPrompt(hasVoiceNote: boolean, textNote?: string): 
  * photo of the RAW ingredients laid out before cooking a batch (rice,
  * lentils, chicken, spices…), identified into an editable ingredient
  * list the user turns into a pot. Reuses the exact same
- * GeminiStructuredResponse/GeminiFoodItem shape (schema.ts) as every
+ * StructuredFoodResponse/FoodEstimateItem shape (schema.ts) as every
  * other AI path — `grams` here means RAW, PRE-COOK weight (the ⚠️ trap
  * PRD §7.5 calls out: "100g raw basmati ≈ 300g cooked, a 200% error"),
  * never the finished dish's serving weight.

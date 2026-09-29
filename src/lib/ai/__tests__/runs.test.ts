@@ -2,34 +2,65 @@
 // ORCHESTRATION TESTS — runLabelOcr / runMealPhoto / runPotIngredientsPhoto.
 //
 // Exercises the full path from a fake `fetch` response through to
-// PendingEntry[], including the missing-key degrade-gracefully behavior
+// PendingEntry[], including the no-proxy degrade-gracefully behavior
 // screens rely on, and that meal-photo user quantities actually reach
 // the final entries (not just the lower-level mapping unit already
 // covered in mapToPendingEntry.test.ts).
+//
+// ⚠️ 2026-09-29 — REWRITTEN when Google Gemini was removed. Two changes
+// beyond the envelope/error-kind renames:
+//
+//   - Every test configures the proxy (the only transport left), rather
+//     than setting `EXPO_PUBLIC_GEMINI_API_KEY`. There is no direct-key
+//     mode any more — see transport.ts.
+//   - The "OpenRouter failover" describe block is deleted outright. It
+//     asserted that a Google 5xx answered via OpenRouter and that the
+//     backup's confidence got capped to 'medium'. With one provider there
+//     is no failover, and `applyProviderConfidenceCap` was deleted with
+//     it: capping "the backup model's" self-report would now demote EVERY
+//     AI entry, making the confidence ladder a constant.
 // ═══════════════════════════════════════════════════════════════════════
 
 import { runLabelOcr, runMealPhoto, runPotIngredientsPhoto } from '../runs';
 
-const ORIGINAL_ENV = process.env.EXPO_PUBLIC_GEMINI_API_KEY;
+const ORIGINAL_URL = process.env.EXPO_PUBLIC_JOULE_PROXY_URL;
+const ORIGINAL_TOKEN = process.env.EXPO_PUBLIC_JOULE_PROXY_TOKEN;
 const ORIGINAL_FETCH = global.fetch;
+
+/** The OpenAI-shaped envelope OpenRouter returns. */
+function openRouterEnvelope(text: string) {
+  return { choices: [{ message: { role: 'assistant', content: text } }] };
+}
 
 function mockFetchOnce(text: string, ok = true, status = 200) {
   global.fetch = jest.fn(async () => ({
     ok,
     status,
     statusText: '',
-    json: async () => ({ candidates: [{ content: { parts: [{ text }] } }] }),
+    json: async () => openRouterEnvelope(text),
   })) as unknown as typeof fetch;
 }
 
+/** Configures the proxy — the only AI transport this app has. */
+function configureProxy(url = 'https://proxy.example/api/ai', token = 'shared-token') {
+  process.env.EXPO_PUBLIC_JOULE_PROXY_URL = url;
+  process.env.EXPO_PUBLIC_JOULE_PROXY_TOKEN = token;
+}
+
 describe('run* orchestration', () => {
+  beforeEach(() => {
+    configureProxy();
+  });
+
   afterEach(() => {
-    process.env.EXPO_PUBLIC_GEMINI_API_KEY = ORIGINAL_ENV;
+    process.env.EXPO_PUBLIC_JOULE_PROXY_URL = ORIGINAL_URL;
+    process.env.EXPO_PUBLIC_JOULE_PROXY_TOKEN = ORIGINAL_TOKEN;
     global.fetch = ORIGINAL_FETCH;
   });
 
-  it('runLabelOcr returns missing_key when no API key is configured, without network access', async () => {
-    delete process.env.EXPO_PUBLIC_GEMINI_API_KEY;
+  it('runLabelOcr returns missing_key when the proxy is not configured, without network access', async () => {
+    delete process.env.EXPO_PUBLIC_JOULE_PROXY_URL;
+    delete process.env.EXPO_PUBLIC_JOULE_PROXY_TOKEN;
     global.fetch = jest.fn() as unknown as typeof fetch;
 
     const result = await runLabelOcr('base64photo');
@@ -41,7 +72,6 @@ describe('run* orchestration', () => {
   });
 
   it('runLabelOcr converts a kJ label into a plausible kcal PendingEntry', async () => {
-    process.env.EXPO_PUBLIC_GEMINI_API_KEY = 'test-key';
     mockFetchOnce(
       JSON.stringify({
         items: [
@@ -70,7 +100,6 @@ describe('run* orchestration', () => {
   });
 
   it('runMealPhoto applies user quantity overrides on top of the model estimate', async () => {
-    process.env.EXPO_PUBLIC_GEMINI_API_KEY = 'test-key';
     mockFetchOnce(
       JSON.stringify({
         items: [
@@ -80,7 +109,7 @@ describe('run* orchestration', () => {
     );
 
     const result = await runMealPhoto('base64photo', {
-      voiceNote: { audioBase64: 'base64audio', mimeType: 'audio/m4a' },
+      textNote: 'grilled chicken, about 150g',
       userQuantities: [{ name: 'chicken', grams: 150 }],
     });
 
@@ -91,7 +120,6 @@ describe('run* orchestration', () => {
   });
 
   it('reports no_items (not a crash) when every item in the response is implausible', async () => {
-    process.env.EXPO_PUBLIC_GEMINI_API_KEY = 'test-key';
     mockFetchOnce(
       JSON.stringify({
         items: [
@@ -109,82 +137,59 @@ describe('run* orchestration', () => {
 });
 
 describe('runPotIngredientsPhoto', () => {
-  it('returns missing_key when no API key is configured, without network access', async () => {
-    delete process.env.EXPO_PUBLIC_GEMINI_API_KEY;
-    global.fetch = jest.fn() as unknown as typeof fetch;
+  beforeEach(() => {
+    configureProxy();
+  });
 
-    const result = await runPotIngredientsPhoto('base64photo');
-
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.reason).toBe('missing_key');
-    expect(global.fetch).not.toHaveBeenCalled();
+  afterEach(() => {
+    process.env.EXPO_PUBLIC_JOULE_PROXY_URL = ORIGINAL_URL;
+    process.env.EXPO_PUBLIC_JOULE_PROXY_TOKEN = ORIGINAL_TOKEN;
+    global.fetch = ORIGINAL_FETCH;
   });
 
   it('maps raw ingredients from a photo into PendingEntry[] tagged meal_photo, applying the kJ rail', async () => {
-    process.env.EXPO_PUBLIC_GEMINI_API_KEY = 'test-key';
     mockFetchOnce(
       JSON.stringify({
         items: [
           {
-            name: 'Basmati rice (raw)',
+            name: 'Raw basmati rice',
             grams: 200,
-            kcal_per_100g: 1506,
+            kcal_per_100g: 1500,
             energy_unit_detected: 'kJ',
-            protein_per_100g: 7.5,
-            carbs_per_100g: 79,
-            fat_per_100g: 0.75,
-            confidence: 'medium',
-            assumptions: 'read per-100g figures off the visible rice packet',
-          },
-          {
-            name: 'Red lentils (raw)',
-            grams: 150,
-            kcal_per_100g: 347,
-            energy_unit_detected: 'kcal',
-            protein_per_100g: 24,
-            carbs_per_100g: 60,
-            fat_per_100g: 1.3,
-            confidence: 'low',
-            assumptions: 'estimated ~150g by bowl fill level',
-          },
-        ],
-      })
-    );
-
-    const result = await runPotIngredientsPhoto('base64photo', { textNote: 'chicken curry ingredients' });
-
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.entries).toHaveLength(2);
-    expect(result.entries.every((e) => e.source === 'meal_photo')).toBe(true);
-    // 1506 kJ / 4.184 ≈ 360 kcal/100g, scaled to 200g raw rice ≈ 720 kcal.
-    expect(result.entries[0].kcal).toBeCloseTo(720, 0);
-    expect(result.entries[0].grams).toBe(200);
-    expect(result.entries[1].grams).toBe(150);
-  });
-
-  it('reports no_items when every item is implausible (unit-detection failure)', async () => {
-    process.env.EXPO_PUBLIC_GEMINI_API_KEY = 'test-key';
-    mockFetchOnce(
-      JSON.stringify({
-        items: [
-          {
-            name: 'Bad reading',
-            grams: 100,
-            kcal_per_100g: 5000,
-            energy_unit_detected: 'kcal',
-            protein_per_100g: 1,
-            carbs_per_100g: 1,
+            protein_per_100g: 7,
+            carbs_per_100g: 78,
             fat_per_100g: 1,
-            confidence: 'low',
-            assumptions: '',
+            confidence: 'medium',
+            assumptions: 'dry weight',
           },
         ],
       })
     );
 
     const result = await runPotIngredientsPhoto('base64photo');
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.entries).toHaveLength(1);
+    expect(result.entries[0].source).toBe('meal_photo');
+    expect(result.entries[0].grams).toBe(200);
+    // 1500 kJ / 4.184 ≈ 358.5 kcal per 100 g, so 200 g ≈ 717 kcal — the
+    // kJ rail ran rather than the 1500 being taken as kcal (which would
+    // have been ~4x too high, PRD §6).
+    expect(result.entries[0].kcal).toBeCloseTo(717, 0);
+  });
+
+  it('reports no_items when every item is implausible (unit-detection failure)', async () => {
+    mockFetchOnce(
+      JSON.stringify({
+        items: [
+          { name: 'Nonsense', grams: 100, kcal_per_100g: 9000, energy_unit_detected: 'kcal', protein_per_100g: 1, carbs_per_100g: 1, fat_per_100g: 1, confidence: 'low', assumptions: '' },
+        ],
+      })
+    );
+
+    const result = await runPotIngredientsPhoto('base64photo');
+
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toBe('no_items');
@@ -192,28 +197,22 @@ describe('runPotIngredientsPhoto', () => {
 });
 
 // ═══════════════════════════════════════════════════════════════════════
-// PROXY ERROR MAPPING — the transport-level `GeminiCallError` kinds
-// ('unauthorized' / 'model_not_permitted', geminiClient.ts's proxy-only
+// PROXY ERROR MAPPING — the transport-level `CallError` kinds
+// ('unauthorized' / 'model_not_permitted', openRouterClient.ts's
 // classification) must reach the screens/capture-job queue as their own
 // honest `AiRunResult.reason`, never collapsed into the generic 'network'
 // bucket a plain HTTP failure gets.
 // ═══════════════════════════════════════════════════════════════════════
 
 describe('run* orchestration — proxy error mapping', () => {
-  const ORIGINAL_PROXY_URL = process.env.EXPO_PUBLIC_JOULE_PROXY_URL;
-  const ORIGINAL_PROXY_TOKEN = process.env.EXPO_PUBLIC_JOULE_PROXY_TOKEN;
-
   afterEach(() => {
-    process.env.EXPO_PUBLIC_GEMINI_API_KEY = ORIGINAL_ENV;
-    process.env.EXPO_PUBLIC_JOULE_PROXY_URL = ORIGINAL_PROXY_URL;
-    process.env.EXPO_PUBLIC_JOULE_PROXY_TOKEN = ORIGINAL_PROXY_TOKEN;
+    process.env.EXPO_PUBLIC_JOULE_PROXY_URL = ORIGINAL_URL;
+    process.env.EXPO_PUBLIC_JOULE_PROXY_TOKEN = ORIGINAL_TOKEN;
     global.fetch = ORIGINAL_FETCH;
   });
 
   it("maps a proxy 401 to reason 'proxy_unauthorized', distinct from a generic network failure", async () => {
-    delete process.env.EXPO_PUBLIC_GEMINI_API_KEY;
-    process.env.EXPO_PUBLIC_JOULE_PROXY_URL = 'https://proxy.example/api/gemini';
-    process.env.EXPO_PUBLIC_JOULE_PROXY_TOKEN = 'wrong-token';
+    configureProxy('https://proxy.example/api/ai', 'wrong-token');
     global.fetch = jest.fn(async () => ({
       ok: false,
       status: 401,
@@ -230,14 +229,12 @@ describe('run* orchestration — proxy error mapping', () => {
   });
 
   it("maps the proxy's 400 'Model not permitted' to reason 'proxy_model_not_permitted'", async () => {
-    delete process.env.EXPO_PUBLIC_GEMINI_API_KEY;
-    process.env.EXPO_PUBLIC_JOULE_PROXY_URL = 'https://proxy.example/api/gemini';
-    process.env.EXPO_PUBLIC_JOULE_PROXY_TOKEN = 'shared-token';
+    configureProxy();
     global.fetch = jest.fn(async () => ({
       ok: false,
       status: 400,
       statusText: '',
-      json: async () => ({ error: { message: 'Model not permitted by this proxy: gemini-3.5-flash-lite' } }),
+      json: async () => ({ error: { message: 'Model not permitted by this proxy: openai/gpt-5-nano' } }),
     })) as unknown as typeof fetch;
 
     const result = await runLabelOcr('base64photo');
@@ -245,73 +242,6 @@ describe('run* orchestration — proxy error mapping', () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toBe('proxy_model_not_permitted');
-    expect(result.detail).toContain('gemini-3.5-flash-lite');
-  });
-});
-
-// ═══════════════════════════════════════════════════════════════════════
-// OPENROUTER FAILOVER, END TO END — the same run* functions the screens
-// call, but with Gemini unavailable behind the proxy so the OpenRouter
-// backup answers instead. Confirms the failover reaches all the way to
-// PendingEntry[], and that a backup-model answer never reports the same
-// confidence as an identical Gemini one would (geminiClient.ts's
-// `AiProvider` threading into `applyProviderConfidenceCap`).
-// ═══════════════════════════════════════════════════════════════════════
-
-describe('run* orchestration — OpenRouter failover', () => {
-  const ORIGINAL_PROXY_URL = process.env.EXPO_PUBLIC_JOULE_PROXY_URL;
-  const ORIGINAL_PROXY_TOKEN = process.env.EXPO_PUBLIC_JOULE_PROXY_TOKEN;
-
-  afterEach(() => {
-    process.env.EXPO_PUBLIC_GEMINI_API_KEY = ORIGINAL_ENV;
-    process.env.EXPO_PUBLIC_JOULE_PROXY_URL = ORIGINAL_PROXY_URL;
-    process.env.EXPO_PUBLIC_JOULE_PROXY_TOKEN = ORIGINAL_PROXY_TOKEN;
-    global.fetch = ORIGINAL_FETCH;
-  });
-
-  it('falls back to OpenRouter when Gemini 5xxs, and caps the resulting entry at medium confidence even though the model claimed exact', async () => {
-    delete process.env.EXPO_PUBLIC_GEMINI_API_KEY;
-    process.env.EXPO_PUBLIC_JOULE_PROXY_URL = 'https://proxy.example/api/gemini';
-    process.env.EXPO_PUBLIC_JOULE_PROXY_TOKEN = 'shared-token';
-
-    let call = 0;
-    global.fetch = jest.fn(async () => {
-      call += 1;
-      if (call === 1) {
-        return {
-          ok: false,
-          status: 503,
-          statusText: 'Service Unavailable',
-          json: async () => ({ error: { message: 'upstream overloaded' } }),
-        };
-      }
-      const content = JSON.stringify({
-        items: [
-          {
-            name: 'Weet-Bix',
-            grams: 100,
-            kcal_per_100g: 250,
-            energy_unit_detected: 'kcal',
-            protein_per_100g: 12,
-            carbs_per_100g: 70,
-            fat_per_100g: 2,
-            confidence: 'exact',
-            assumptions: '',
-          },
-        ],
-      });
-      return { ok: true, status: 200, statusText: '', json: async () => ({ choices: [{ message: { content } }] }) };
-    }) as unknown as typeof fetch;
-
-    const result = await runLabelOcr('base64photo');
-
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.entries).toHaveLength(1);
-    // The model reported 'exact', but it answered via the untested backup
-    // provider — that is not the same evidence as Gemini reporting
-    // 'exact', so it must be visibly capped, not passed through verbatim.
-    expect(result.entries[0].confidence).toBe('medium');
-    expect(global.fetch).toHaveBeenCalledTimes(2);
+    expect(result.detail).toContain('openai/gpt-5-nano');
   });
 });

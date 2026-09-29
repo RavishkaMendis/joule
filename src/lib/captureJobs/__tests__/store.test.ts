@@ -3,7 +3,7 @@
 // tested on its own) to persistence (real in-memory SQLite here, via
 // testDb.ts — the same "genuine engine, not a hand-rolled fake" harness
 // every other repo test in this codebase uses) and mocks out the two
-// I/O edges this task doesn't own the internals of: the actual Gemini
+// I/O edges this task doesn't own the internals of: the actual AI
 // call (runner.ts) and native notifications (notify.ts).
 // ═══════════════════════════════════════════════════════════════════════
 

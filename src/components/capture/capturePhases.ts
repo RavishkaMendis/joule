@@ -24,21 +24,23 @@
 export type CapturedPhoto = {
   /** Local file uri (camera capture or gallery pick) — used to render the preview. */
   uri: string;
-  /** Base64-encoded bytes, sent straight to Gemini (PRD §7.4). */
+  /** Base64-encoded bytes, sent straight to the model (PRD §7.4). */
   base64: string;
 };
 
 /**
  * The review-phase draft: everything the user has entered about the shot
- * before asking Gemini to analyse it. Carried forward untouched into
+ * before asking the model to analyse it. Carried forward untouched into
  * `processing` and restored verbatim by `cancelProcessing`.
+ *
+ * ⚠️ 2026-09-29: `hasVoiceNote` was removed with the voice-note feature
+ * (see runs.ts). The typed note is the only annotation this draft
+ * carries now.
  */
 export type ReviewDraft = {
   photo: CapturedPhoto;
   /** Typed context, e.g. "chicken sushi", "5 pieces", "fried in 2 tbsp oil". */
   textNote: string;
-  /** Whether a voice note has been recorded for this photo. */
-  hasVoiceNote: boolean;
 };
 
 export type CapturePhase =
@@ -53,19 +55,13 @@ export const INITIAL_CAPTURE_PHASE: CapturePhase = { phase: 'camera' };
 
 /** camera -> review, after a shutter press or gallery pick lands a photo. */
 export function toReview(photo: CapturedPhoto): CapturePhase {
-  return { phase: 'review', draft: { photo, textNote: '', hasVoiceNote: false } };
+  return { phase: 'review', draft: { photo, textNote: '' } };
 }
 
 /** Pure update of the in-progress typed note while still in `review`. */
 export function updateTextNote(state: CapturePhase, textNote: string): CapturePhase {
   if (state.phase !== 'review') return state;
   return { ...state, draft: { ...state.draft, textNote } };
-}
-
-/** Pure update of the voice-note-attached flag while still in `review`. */
-export function updateHasVoiceNote(state: CapturePhase, hasVoiceNote: boolean): CapturePhase {
-  if (state.phase !== 'review') return state;
-  return { ...state, draft: { ...state.draft, hasVoiceNote } };
 }
 
 /**
@@ -91,7 +87,7 @@ export function cancelProcessing(state: CapturePhase): CapturePhase {
   return { phase: 'review', draft: state.draft };
 }
 
-/** processing -> confirming, once Gemini returns a usable result. */
+/** processing -> confirming, once the model returns a usable result. */
 export function toConfirming(state: CapturePhase): CapturePhase {
   if (state.phase !== 'processing') return state;
   return { phase: 'confirming', draft: state.draft };
@@ -103,7 +99,7 @@ export function toError(state: CapturePhase, message: string): CapturePhase {
   return { phase: 'error', draft: state.draft, message };
 }
 
-/** error -> review: "try again" keeps the photo and note, just retries the Gemini call. */
+/** error -> review: "try again" keeps the photo and note, just retries the AI call. */
 export function retryFromError(state: CapturePhase): CapturePhase {
   if (state.phase !== 'error') return state;
   return { phase: 'review', draft: state.draft };

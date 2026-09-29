@@ -155,8 +155,14 @@ describe('describeAiFailure', () => {
     detail,
   });
 
-  it('gives the missing-key message regardless of kind', () => {
-    expect(describeAiFailure('meal_photo', failure('missing_key'))).toMatch(/api key/i);
+  it('gives the missing-proxy message regardless of kind, naming both env vars', () => {
+    // ⚠️ 2026-09-29: this used to match /api key/i, back when a direct
+    // Google key in .env was a supported transport. There is no direct
+    // mode any more (see transport.ts), so the copy the user needs is the
+    // proxy's two env vars — assert those, not the old wording.
+    const message = describeAiFailure('meal_photo', failure('missing_key'));
+    expect(message).toContain('EXPO_PUBLIC_JOULE_PROXY_URL');
+    expect(message).toContain('EXPO_PUBLIC_JOULE_PROXY_TOKEN');
   });
 
   it('gives a photo-specific no_items message for meal_photo', () => {

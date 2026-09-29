@@ -42,3 +42,5 @@ yarn-error.*
 
 # test coverage
 coverage/
+.vercel
+.env*

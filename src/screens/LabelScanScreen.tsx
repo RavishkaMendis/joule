@@ -1,8 +1,8 @@
 // ═══════════════════════════════════════════════════════════════════════
 // LabelScanScreen — PRD §7.3, the workhorse in Australia.
 //
-// Photo of the Nutrition Information Panel -> Gemini (Flash-Lite) reads
-// the per-100g column, detecting kcal vs kJ -> ONE shared ConfirmSheet.
+// Photo of the Nutrition Information Panel -> the small/fast model tier
+// reads the per-100g column, detecting kcal vs kJ -> ONE shared ConfirmSheet.
 // The user enters/edits grams consumed there; "save to my foods" is
 // handled by the sheet itself on every successful scan (PRD §7.3).
 //
@@ -22,7 +22,7 @@
 // screen never calls foodRepo directly. `runLabelOcr` only ever returns
 // PendingEntry[] for the ConfirmSheet to render and the user to confirm.
 //
-// Missing API key degrades gracefully: shows a plain "add a key" message
+// Missing proxy config degrades gracefully: shows a plain "add a key" message
 // and a link straight to manual entry, camera view never even mounts.
 //
 // Date threading (task fix): reads `route.params.date` — the date
@@ -37,7 +37,7 @@
 // header for the full mechanism/rationale) — `processPhoto` submits a
 // job and returns immediately instead of awaiting `runLabelOcr` inline.
 // A label scan is normally the fastest of the three AI paths (a few
-// seconds, Flash-Lite, no vision-heavy meal-photo reasoning), so the
+// seconds, the cheap label model, no vision-heavy meal-photo reasoning), so the
 // common case is unaffected in feel: this screen stays subscribed via
 // `useCaptureJob` and shows ConfirmSheet the moment it settles, same as
 // before. The queue only becomes visible on a slow/flaky network, via
@@ -59,7 +59,7 @@ import { computeScanGuideRect } from '../lib/scanGuide';
 import { getDatabase } from '../lib/db';
 import { ConfirmSheet } from '../components/ConfirmSheet';
 import type { PendingEntry } from '../lib/pendingEntry';
-import { hasGeminiApiKey, MISSING_KEY_MESSAGE } from '../lib/ai/apiKey';
+import { AI_UNAVAILABLE_MESSAGE, isAiConfigured } from '../lib/ai/transport';
 import { dismissJob, submitJob, useCaptureJob, useWatchCaptureJob, type CaptureJobInput } from '../lib/captureJobs';
 import {
   resetAfterConfirm,
@@ -84,7 +84,7 @@ type Route = RouteProp<RootStackParamList, 'LabelScan'>;
  * LabelScanScreen has no `review`/annotate step (there is nothing to
  * annotate — see file header) and never carries a typed note, but it
  * reuses the phase machine's `processing`/`error` shape (with an empty
- * `textNote`/`hasVoiceNote: false` draft) purely so it can share
+ * empty-`textNote` draft) purely so it can share
  * ProcessingOverlay with MealPhotoScreen instead of re-implementing an
  * equivalent dead-end fix twice. It does NOT reuse
  * useCaptureBackHandler/handleHardwareBack, since those resolve `error`
@@ -93,7 +93,7 @@ type Route = RouteProp<RootStackParamList, 'LabelScan'>;
  * between the phases this screen actually has.
  */
 function toProcessingDraft(photo: CapturedPhoto): CapturePhase {
-  return toProcessing({ phase: 'review', draft: { photo, textNote: '', hasVoiceNote: false } });
+  return toProcessing({ phase: 'review', draft: { photo, textNote: '' } });
 }
 
 export function LabelScanScreen() {
@@ -205,11 +205,11 @@ export function LabelScanScreen() {
     await processPhoto({ uri: asset.uri, base64: asset.base64 });
   }, [processPhoto]);
 
-  if (!hasGeminiApiKey()) {
+  if (!isAiConfigured()) {
     return (
       <CaptureStatusScreen
         title="Label scan unavailable"
-        message={MISSING_KEY_MESSAGE}
+        message={AI_UNAVAILABLE_MESSAGE}
         actions={[{ label: 'Enter manually instead', onPress: goToManualEntry }]}
       />
     );
@@ -287,7 +287,7 @@ export function LabelScanScreen() {
   // views (no new native dependency, no crop): a full-width band above
   // and below the guide, plus a row that scrims the left/right of it.
   // The guide is still just a framing aid — the whole camera frame is
-  // captured and sent to Gemini either way (see file header), so the
+  // captured and sent to the model either way (see file header), so the
   // hint below says "fill the frame", never anything implying a crop.
   return (
     <View style={styles.screen}>

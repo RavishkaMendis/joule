@@ -7,7 +7,7 @@
 // accurate feature") adds THREE ways to populate the ingredient list on
 // top of manual typing, matching the user's own situation ("a Sri Lankan
 // curry is mostly generic ingredients plus packaged goods"):
-//   1. Photograph the raw ingredients -> Gemini identifies them
+//   1. Photograph the raw ingredients -> the model identifies them
 //      (PotIngredientsPhotoScreen -> back here with draft rows).
 //   2. Scan a packaged ingredient's barcode (a bag of rice, a tin of
 //      coconut milk) -> saved_food/Open Food Facts cascade

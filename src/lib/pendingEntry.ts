@@ -13,7 +13,7 @@
 // response. It must land here first and be confirmed by the user.
 //
 // This file is owned by the orchestrator specifically so the barcode and
-// Gemini paths cannot drift into two incompatible sheets. Extend it
+// AI paths cannot drift into two incompatible sheets. Extend it
 // rather than forking it.
 // ═══════════════════════════════════════════════════════════════════════
 

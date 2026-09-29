@@ -1,16 +1,16 @@
 // ═══════════════════════════════════════════════════════════════════════
 // PotIngredientsPhotoScreen — PRD §7.5 / task brief "meal-prep workflow":
-// "Photograph the ingredients (raw, pre-cook) and have Gemini identify
-// them into an editable ingredient list."
+// "Photograph the ingredients (raw, pre-cook) and have the model
+// identify them into an editable ingredient list."
 //
 // Deliberately self-contained rather than reusing src/lib/captureJobs or
 // src/components/capture/** (both off-limits to this feature — they're
 // tightly coupled to the four existing capture paths and owned by
 // concurrent agents). This is a much simpler flow than those: one photo,
-// one Gemini call, then straight back to PotCreateScreen with the result
+// one AI call, then straight back to PotCreateScreen with the result
 // — no review/annotate step, no continuous-capture basket, no background
 // job queue. `runPotIngredientsPhoto` (src/lib/ai/runs.ts) reuses the
-// exact same `callGeminiStructured` plumbing and kJ/plausibility rail as
+// exact same `callOpenRouterStructured` plumbing and kJ/plausibility rail as
 // every other AI path; only the prompt (and this screen) are new.
 //
 // PRD §7's "always a human beat before save" applies here exactly like
@@ -29,7 +29,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { PotIngredientDraftParam, RootStackParamList } from '../lib/navigation';
 import { colors, minTouchTarget, radii, spacing, type } from '../lib/theme';
-import { hasGeminiApiKey, MISSING_KEY_MESSAGE } from '../lib/ai/apiKey';
+import { AI_UNAVAILABLE_MESSAGE, isAiConfigured } from '../lib/ai/transport';
 import { runPotIngredientsPhoto } from '../lib/ai/runs';
 import { describeAiFailure } from '../lib/captureJobs/jobReducer';
 import { generateId } from '../lib/ids';
@@ -102,11 +102,11 @@ export function PotIngredientsPhotoScreen() {
     await analyse(asset.base64);
   }, [analyse]);
 
-  if (!hasGeminiApiKey()) {
+  if (!isAiConfigured()) {
     return (
       <View style={[styles.statusScreen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
         <Text style={styles.statusTitle}>Ingredient photo unavailable</Text>
-        <Text style={styles.statusMessage}>{MISSING_KEY_MESSAGE}</Text>
+        <Text style={styles.statusMessage}>{AI_UNAVAILABLE_MESSAGE}</Text>
         <Pressable onPress={backToPotCreate} style={styles.statusButton} accessibilityRole="button">
           <Text style={styles.statusButtonText}>Back to manual entry</Text>
         </Pressable>

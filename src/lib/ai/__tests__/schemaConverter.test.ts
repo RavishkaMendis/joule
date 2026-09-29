@@ -1,16 +1,16 @@
 // ═══════════════════════════════════════════════════════════════════════
-// GEMINI → OPENAI STRICT SCHEMA CONVERTER TESTS
+// HAND-AUTHORED → OPENAI STRICT SCHEMA CONVERTER TESTS
 //
-// Covers the two OpenAI strict-mode rules that don't exist in Gemini's
+// Covers the two OpenAI strict-mode rules that don't exist in the
 // OpenAPI-subset dialect (every object needs `additionalProperties:
 // false`; every property must be listed in `required`, with optionality
 // expressed as a nullable type union instead), against the app's real
-// GEMINI_RESPONSE_SCHEMA plus synthetic nested-object/array/optional-field
+// FOOD_RESPONSE_SCHEMA plus synthetic nested-object/array/optional-field
 // fixtures.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { convertGeminiSchemaToOpenAIStrict, type JsonSchemaNode } from '../schemaConverter';
-import { GEMINI_RESPONSE_SCHEMA } from '../schema';
+import { convertToOpenAiStrictSchema, type JsonSchemaNode } from '../schemaConverter';
+import { FOOD_RESPONSE_SCHEMA } from '../schema';
 
 /** Recursively asserts every object node in a converted schema is OpenAI-strict-legal. */
 function assertStrict(node: JsonSchemaNode, path = '$') {
@@ -30,14 +30,14 @@ function assertStrict(node: JsonSchemaNode, path = '$') {
   }
 }
 
-describe('convertGeminiSchemaToOpenAIStrict — the real app schema', () => {
-  it('converts GEMINI_RESPONSE_SCHEMA into a fully strict OpenAI schema', () => {
-    const converted = convertGeminiSchemaToOpenAIStrict(GEMINI_RESPONSE_SCHEMA as unknown as JsonSchemaNode);
+describe('convertToOpenAiStrictSchema — the real app schema', () => {
+  it('converts FOOD_RESPONSE_SCHEMA into a fully strict OpenAI schema', () => {
+    const converted = convertToOpenAiStrictSchema(FOOD_RESPONSE_SCHEMA as unknown as JsonSchemaNode);
     assertStrict(converted);
   });
 
   it('preserves the nested array-of-objects shape (items.items)', () => {
-    const converted = convertGeminiSchemaToOpenAIStrict(GEMINI_RESPONSE_SCHEMA as unknown as JsonSchemaNode);
+    const converted = convertToOpenAiStrictSchema(FOOD_RESPONSE_SCHEMA as unknown as JsonSchemaNode);
     const itemsArray = (converted.properties as Record<string, JsonSchemaNode>).items;
     expect(itemsArray.type).toBe('array');
     const itemSchema = itemsArray.items as JsonSchemaNode;
@@ -49,20 +49,20 @@ describe('convertGeminiSchemaToOpenAIStrict — the real app schema', () => {
   });
 
   it('preserves enum values on a required string field (confidence)', () => {
-    const converted = convertGeminiSchemaToOpenAIStrict(GEMINI_RESPONSE_SCHEMA as unknown as JsonSchemaNode);
+    const converted = convertToOpenAiStrictSchema(FOOD_RESPONSE_SCHEMA as unknown as JsonSchemaNode);
     const itemSchema = ((converted.properties as Record<string, JsonSchemaNode>).items.items) as JsonSchemaNode;
     const confidence = (itemSchema.properties as Record<string, JsonSchemaNode>).confidence;
     expect(confidence.type).toBe('string');
     expect(confidence.enum).toEqual(['exact', 'high', 'medium', 'low']);
   });
 
-  it('every top-level required field from the Gemini schema survives into the converted required array', () => {
-    const converted = convertGeminiSchemaToOpenAIStrict(GEMINI_RESPONSE_SCHEMA as unknown as JsonSchemaNode);
+  it('every top-level required field from the authored schema survives into the converted required array', () => {
+    const converted = convertToOpenAiStrictSchema(FOOD_RESPONSE_SCHEMA as unknown as JsonSchemaNode);
     expect(converted.required).toEqual(['items']);
   });
 });
 
-describe('convertGeminiSchemaToOpenAIStrict — nested objects and arrays', () => {
+describe('convertToOpenAiStrictSchema — nested objects and arrays', () => {
   it('adds additionalProperties:false to every nested object, not just the root', () => {
     const schema: JsonSchemaNode = {
       type: 'object',
@@ -78,7 +78,7 @@ describe('convertGeminiSchemaToOpenAIStrict — nested objects and arrays', () =
       required: ['outer'],
     };
 
-    const converted = convertGeminiSchemaToOpenAIStrict(schema);
+    const converted = convertToOpenAiStrictSchema(schema);
     expect(converted.additionalProperties).toBe(false);
     const outer = (converted.properties as Record<string, JsonSchemaNode>).outer;
     expect(outer.additionalProperties).toBe(false);
@@ -101,14 +101,14 @@ describe('convertGeminiSchemaToOpenAIStrict — nested objects and arrays', () =
       required: ['list'],
     };
 
-    const converted = convertGeminiSchemaToOpenAIStrict(schema);
+    const converted = convertToOpenAiStrictSchema(schema);
     assertStrict(converted);
     const list = (converted.properties as Record<string, JsonSchemaNode>).list;
     expect((list.items as JsonSchemaNode).additionalProperties).toBe(false);
   });
 });
 
-describe('convertGeminiSchemaToOpenAIStrict — optional fields become nullable, not dropped', () => {
+describe('convertToOpenAiStrictSchema — optional fields become nullable, not dropped', () => {
   it('keeps an optional property in `required` and unions its type with null', () => {
     const schema: JsonSchemaNode = {
       type: 'object',
@@ -119,7 +119,7 @@ describe('convertGeminiSchemaToOpenAIStrict — optional fields become nullable,
       required: ['name'],
     };
 
-    const converted = convertGeminiSchemaToOpenAIStrict(schema);
+    const converted = convertToOpenAiStrictSchema(schema);
 
     // Strict mode's rule: EVERY property must be listed in `required`,
     // optional or not — nullability is what actually makes it optional.
@@ -144,7 +144,7 @@ describe('convertGeminiSchemaToOpenAIStrict — optional fields become nullable,
       required: [],
     };
 
-    const converted = convertGeminiSchemaToOpenAIStrict(schema);
+    const converted = convertToOpenAiStrictSchema(schema);
     const unit = (converted.properties as Record<string, JsonSchemaNode>).unit;
     expect(unit.type).toEqual(expect.arrayContaining(['string', 'null']));
     expect(unit.enum).toEqual(expect.arrayContaining(['kcal', 'kJ', null]));
@@ -160,7 +160,7 @@ describe('convertGeminiSchemaToOpenAIStrict — optional fields become nullable,
       required: ['unit'],
     };
 
-    const converted = convertGeminiSchemaToOpenAIStrict(schema);
+    const converted = convertToOpenAiStrictSchema(schema);
     const unit = (converted.properties as Record<string, JsonSchemaNode>).unit;
     expect(unit.type).toBe('string');
     expect(unit.enum).toEqual(['kcal', 'kJ']);
@@ -179,7 +179,7 @@ describe('convertGeminiSchemaToOpenAIStrict — optional fields become nullable,
       required: [], // `detail` itself is optional
     };
 
-    const converted = convertGeminiSchemaToOpenAIStrict(schema);
+    const converted = convertToOpenAiStrictSchema(schema);
     const detail = (converted.properties as Record<string, JsonSchemaNode>).detail;
     // The object's own conversion still runs (additionalProperties/required
     // inside it), then the whole thing gets unioned with null.

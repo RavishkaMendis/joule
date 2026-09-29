@@ -34,8 +34,8 @@ Food logging exists to feed that engine. It is a means, not the product.
 | Framework | Expo (SDK latest) + TypeScript | Dev build required (`expo-dev-client`), not Expo Go |
 | Local DB | `expo-sqlite` | Single source of truth. Offline-first. |
 | Camera / barcode | `expo-camera` | Built-in `onBarcodeScanned` — no separate scanner lib |
-| Audio capture | `expo-av` | Records voice notes |
-| AI | Google Gemini API (Flash / Flash-Lite) | Vision + audio + structured output |
+| Audio capture | ~~`expo-av`~~ | **Superseded 2026-09-29** — voice notes removed; see §7.1 |
+| AI | ~~Google Gemini API (Flash / Flash-Lite)~~ → OpenRouter | **Superseded 2026-09-29** — vision + structured output only, no audio; see §8 |
 | Health data | `react-native-health-connect` (Android), HealthKit module (iOS) | **Phase 2** |
 | Charts | `victory-native` or `react-native-svg` direct | Keep light |
 | Build | EAS Build | Android APK sideload; iOS via TestFlight later |
@@ -339,11 +339,24 @@ type PendingEntry = {
 
 Build the sheet once, build it well. Every input method is then just a different way to populate it. **The model never writes directly to the log — there is always a human beat before save.**
 
-### 7.1 Voice (primary)
+### 7.1 Voice (primary) — REMOVED 2026-09-29
+
+> ⚠️ **This entire path was removed on 2026-09-29**, at the owner's request
+> ("drop the audio part"), in the same change that took Google Gemini out of
+> the app. The recorder UI, the `voiceNote` fields on `CaptureJobInput` and
+> `ReviewDraft`, the audio media part, and `prompts.ts`'s voice-note branch are
+> all gone. §7.4's typed note is the whole annotation UI now.
+>
+> The reasoning below is kept because its **negative** half is still the rule:
+> do not add an STT library. If a voice path is ever restored, it should send
+> audio to a model with a structured-output prompt rather than transcribing
+> first — but note that the current provider (OpenRouter) has no agreed audio
+> content shape in its chat-completions `content` array, so restoring this is
+> not simply a matter of reinstating the deleted code.
 
 Hold FAB → record → release → confirmation sheet.
 
-**Skip speech-to-text libraries entirely.** Send the audio file directly to Gemini with a structured-output prompt. One API call: audio in, parsed food entries out. No `@react-native-voice/voice`, no native module, no transcription step to go wrong.
+**Skip speech-to-text libraries entirely.** Send the audio file directly to the model with a structured-output prompt. One API call: audio in, parsed food entries out. No `@react-native-voice/voice`, no native module, no transcription step to go wrong.
 
 > *"One wrap, about 150 grams of chicken, tablespoon of oil, bit of yoghurt"*
 > → `[{wrap, 60g}, {chicken breast, 150g}, {olive oil, 14g}, {greek yoghurt, 30g}]`
@@ -356,7 +369,7 @@ Audio tokens cost more than text but volume is negligible (see §8).
 
 ### 7.3 Label OCR (workhorse in AU)
 
-Photo of the Nutrition Information Panel → Gemini reads the per-100g column → user enters grams consumed. Near-exact accuracy, works on any product regardless of database coverage.
+Photo of the Nutrition Information Panel → the model reads the per-100g column → user enters grams consumed. Near-exact accuracy, works on any product regardless of database coverage.
 
 Offer "save to my foods" on every successful scan — this is how the personal library grows.
 
@@ -384,17 +397,35 @@ Either partner can create a pot. Pots decrement `remaining_g` per serving and au
 
 ## 8. AI integration
 
-**Provider:** Google Gemini via AI Studio key. Flash-Lite for label OCR and voice parsing; Flash for meal photos.
+> ⚠️ **SUPERSEDED 2026-09-29 — read this before the section below.** The owner
+> removed Google Gemini outright ("it just doesn't work at all. I have 15+
+> gateway errors"), so OpenRouter is now the only provider; the original text
+> is kept below as the record of why the design looked the way it did.
+>
+> **Provider now:** OpenRouter, through Joule's own Vercel proxy
+> (`proxy/api/ai.js`) so the key never ships in the bundle. Two models, one
+> vendor tier — `openai/gpt-5-nano` for label OCR (one panel: cheap, highly
+> constrained) and `openai/gpt-6-luna` for meal photos and pot ingredients.
+> Both chosen against the live catalog filtered on `input_modalities`
+> containing `image` **and** `supported_parameters` containing
+> `structured_outputs`; see the header of `src/lib/ai/openRouterClient.ts`.
+>
+> **Cost reality:** the free-tier rationale below no longer applies — this is
+> paid per token. The owner's actual spend on the Gemini tier was ~$0.70 over
+> 3+ weeks at ~6–10 calls/day, and the replacement tier is cheaper per token.
+> Barcode and AFCD lookups still cost nothing.
 
-**Rationale:** Flash and Flash-Lite are free at the API level with daily rate limits in the hundreds-to-thousands of requests. Expected usage is ~6–10 calls/day. No credit card required.
+**Provider (original):** Google Gemini via AI Studio key. Flash-Lite for label OCR and voice parsing; Flash for meal photos.
 
-### Cost projection (6 photos/day, 180/month)
+**Rationale (original):** Flash and Flash-Lite are free at the API level with daily rate limits in the hundreds-to-thousands of requests. Expected usage is ~6–10 calls/day. No credit card required.
+
+### Cost projection (6 photos/day, 180/month) — original, superseded
 
 | Model | Per month |
 |---|---|
-| **Gemini free tier** | **$0.00** |
-| Gemini 2.5 Flash-Lite (if paid) | ~$0.06 |
-| Gemini Flash (if paid) | ~$1.00 |
+| ~~**Gemini free tier**~~ | ~~**$0.00**~~ |
+| ~~Gemini 2.5 Flash-Lite (if paid)~~ | ~~~$0.06~~ |
+| ~~Gemini Flash (if paid)~~ | ~~~$1.00~~ |
 
 Even at paid rates with voice audio included, under **$2/month**. Barcode and AFCD lookups cost nothing.
 
@@ -545,10 +576,10 @@ The point of this app is escaping a subscription. Don't build a new prison.
 9. Saved foods + quick-add chips
 10. Barcode scan → Open Food Facts
 11. Shared confirmation sheet
-12. Gemini integration: label OCR (with kJ handling)
+12. ~~Gemini integration~~ AI integration: label OCR (with kJ handling) — **done**, now OpenRouter via the Vercel proxy (2026-09-29)
 
 **Phase 3 — the good stuff**
-13. Voice → Gemini audio → structured entries
+13. ~~Voice → Gemini audio → structured entries~~ — **removed 2026-09-29**, see §7.1
 14. Pot logging
 15. Meal photo + annotation
 16. Export/import

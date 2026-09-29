@@ -9,15 +9,14 @@
 
 import { kjToKcal } from '../../pendingEntry';
 import {
-  applyProviderConfidenceCap,
-  applyUserQuantityOverrides,
-  mapGeminiItemToPendingEntry,
-  mapGeminiResponseToPendingEntries,
+    applyUserQuantityOverrides,
+  mapItemToPendingEntry,
+  mapResponseToPendingEntries,
   normalizeKcalPer100g,
 } from '../mapToPendingEntry';
-import type { GeminiFoodItem, GeminiStructuredResponse } from '../schema';
+import type { FoodEstimateItem, StructuredFoodResponse } from '../schema';
 
-function fixtureItem(overrides: Partial<GeminiFoodItem> = {}): GeminiFoodItem {
+function fixtureItem(overrides: Partial<FoodEstimateItem> = {}): FoodEstimateItem {
   return {
     name: 'Weet-Bix',
     grams: 100,
@@ -46,10 +45,10 @@ describe('normalizeKcalPer100g — the kJ trap', () => {
   });
 });
 
-describe('mapGeminiItemToPendingEntry — kJ path', () => {
+describe('mapItemToPendingEntry — kJ path', () => {
   it('produces a plausible PendingEntry from a kJ-labelled panel', () => {
     const item = fixtureItem({ kcal_per_100g: 1500, energy_unit_detected: 'kJ', grams: 100 });
-    const result = mapGeminiItemToPendingEntry(item, 'label_ocr', 'raw');
+    const result = mapItemToPendingEntry(item, 'label_ocr', 'raw');
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -62,17 +61,17 @@ describe('mapGeminiItemToPendingEntry — kJ path', () => {
   it('scales kJ-derived per-100g kcal correctly for non-100g gram amounts', () => {
     // 200g of a 1500 kJ/100g food should be 2x the per-100g kcal, in kcal terms.
     const item = fixtureItem({ kcal_per_100g: 1500, energy_unit_detected: 'kJ', grams: 200 });
-    const result = mapGeminiItemToPendingEntry(item, 'label_ocr');
+    const result = mapItemToPendingEntry(item, 'label_ocr');
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.entry.kcal).toBeCloseTo(kjToKcal(1500) * 2, 4);
   });
 });
 
-describe('mapGeminiItemToPendingEntry — kcal path', () => {
+describe('mapItemToPendingEntry — kcal path', () => {
   it('produces a plausible PendingEntry when the panel is already in kcal', () => {
     const item = fixtureItem({ kcal_per_100g: 250, energy_unit_detected: 'kcal', grams: 150 });
-    const result = mapGeminiItemToPendingEntry(item, 'label_ocr');
+    const result = mapItemToPendingEntry(item, 'label_ocr');
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -81,14 +80,14 @@ describe('mapGeminiItemToPendingEntry — kcal path', () => {
   });
 });
 
-describe('mapGeminiItemToPendingEntry — 0-900 plausibility rail', () => {
+describe('mapItemToPendingEntry — 0-900 plausibility rail', () => {
   it('rejects a kcal_per_100g that is implausibly high after conversion (unit misdetection symptom)', () => {
     // If the model mislabels a kJ reading as kcal, kcal_per_100g would be
     // reported as the raw kJ number (e.g. 1500) with energy_unit_detected
     // wrongly set to 'kcal' — the rail must still catch this even though
     // no conversion happens, because 1500 "kcal"/100g is nonsense.
     const item = fixtureItem({ kcal_per_100g: 1500, energy_unit_detected: 'kcal' });
-    const result = mapGeminiItemToPendingEntry(item, 'label_ocr');
+    const result = mapItemToPendingEntry(item, 'label_ocr');
 
     expect(result.ok).toBe(false);
     if (result.ok) return;
@@ -97,34 +96,34 @@ describe('mapGeminiItemToPendingEntry — 0-900 plausibility rail', () => {
 
   it('rejects a negative kcal_per_100g', () => {
     const item = fixtureItem({ kcal_per_100g: -10, energy_unit_detected: 'kcal' });
-    const result = mapGeminiItemToPendingEntry(item, 'label_ocr');
+    const result = mapItemToPendingEntry(item, 'label_ocr');
     expect(result.ok).toBe(false);
   });
 
   it('accepts a value right at the top of the plausible range', () => {
     // 900 kcal/100g is pure fat/oil territory — plausible, must not be rejected.
     const item = fixtureItem({ kcal_per_100g: 900, energy_unit_detected: 'kcal' });
-    const result = mapGeminiItemToPendingEntry(item, 'label_ocr');
+    const result = mapItemToPendingEntry(item, 'label_ocr');
     expect(result.ok).toBe(true);
   });
 
   it('rejects just above the top of the plausible range', () => {
     const item = fixtureItem({ kcal_per_100g: 901, energy_unit_detected: 'kcal' });
-    const result = mapGeminiItemToPendingEntry(item, 'label_ocr');
+    const result = mapItemToPendingEntry(item, 'label_ocr');
     expect(result.ok).toBe(false);
   });
 });
 
-describe('mapGeminiResponseToPendingEntries — partial batch survival', () => {
+describe('mapResponseToPendingEntries — partial batch survival', () => {
   it('keeps good items and sets aside implausible ones rather than discarding the whole response', () => {
-    const response: GeminiStructuredResponse = {
+    const response: StructuredFoodResponse = {
       items: [
         fixtureItem({ name: 'Good food', kcal_per_100g: 250, energy_unit_detected: 'kcal' }),
         fixtureItem({ name: 'Bad food', kcal_per_100g: 1500, energy_unit_detected: 'kcal' }),
       ],
     };
 
-    const { entries, rejected } = mapGeminiResponseToPendingEntries(response, 'voice');
+    const { entries, rejected } = mapResponseToPendingEntries(response, 'voice');
     expect(entries).toHaveLength(1);
     expect(entries[0].name).toBe('Good food');
     expect(rejected).toHaveLength(1);
@@ -132,23 +131,23 @@ describe('mapGeminiResponseToPendingEntries — partial batch survival', () => {
   });
 
   it('maps assumptions verbatim onto PendingEntry.assumptions', () => {
-    const response: GeminiStructuredResponse = {
+    const response: StructuredFoodResponse = {
       items: [fixtureItem({ assumptions: 'Assumed 1 tbsp oil ≈ 14g' })],
     };
-    const { entries } = mapGeminiResponseToPendingEntries(response, 'meal_photo');
+    const { entries } = mapResponseToPendingEntries(response, 'meal_photo');
     expect(entries[0].assumptions).toBe('Assumed 1 tbsp oil ≈ 14g');
   });
 
   it('omits assumptions when the model returned an empty string', () => {
-    const response: GeminiStructuredResponse = { items: [fixtureItem({ assumptions: '' })] };
-    const { entries } = mapGeminiResponseToPendingEntries(response, 'voice');
+    const response: StructuredFoodResponse = { items: [fixtureItem({ assumptions: '' })] };
+    const { entries } = mapResponseToPendingEntries(response, 'voice');
     expect(entries[0].assumptions).toBeUndefined();
   });
 });
 
 describe('applyUserQuantityOverrides — PRD §7.4 "user quantities always win"', () => {
   it('overrides grams and rescales macros for a matching item, promoting confidence', () => {
-    const response: GeminiStructuredResponse = {
+    const response: StructuredFoodResponse = {
       items: [
         fixtureItem({
           name: 'Grilled chicken breast',
@@ -162,7 +161,7 @@ describe('applyUserQuantityOverrides — PRD §7.4 "user quantities always win"'
         }),
       ],
     };
-    const { entries } = mapGeminiResponseToPendingEntries(response, 'meal_photo');
+    const { entries } = mapResponseToPendingEntries(response, 'meal_photo');
 
     const overridden = applyUserQuantityOverrides(entries, [{ name: 'chicken', grams: 150 }]);
 
@@ -173,13 +172,13 @@ describe('applyUserQuantityOverrides — PRD §7.4 "user quantities always win"'
   });
 
   it('leaves non-matching items untouched, including their low confidence', () => {
-    const response: GeminiStructuredResponse = {
+    const response: StructuredFoodResponse = {
       items: [
         fixtureItem({ name: 'Rice', grams: 200, confidence: 'low', kcal_per_100g: 130, energy_unit_detected: 'kcal' }),
         fixtureItem({ name: 'Chicken', grams: 120, confidence: 'low', kcal_per_100g: 165, energy_unit_detected: 'kcal' }),
       ],
     };
-    const { entries } = mapGeminiResponseToPendingEntries(response, 'meal_photo');
+    const { entries } = mapResponseToPendingEntries(response, 'meal_photo');
 
     const overridden = applyUserQuantityOverrides(entries, [{ name: 'chicken', grams: 150 }]);
 
@@ -189,27 +188,34 @@ describe('applyUserQuantityOverrides — PRD §7.4 "user quantities always win"'
   });
 
   it('never demotes an already-exact confidence', () => {
-    const response: GeminiStructuredResponse = {
+    const response: StructuredFoodResponse = {
       items: [fixtureItem({ name: 'Chicken', confidence: 'exact', kcal_per_100g: 165, energy_unit_detected: 'kcal' })],
     };
-    const { entries } = mapGeminiResponseToPendingEntries(response, 'meal_photo');
+    const { entries } = mapResponseToPendingEntries(response, 'meal_photo');
     const overridden = applyUserQuantityOverrides(entries, [{ name: 'chicken', grams: 150 }]);
     expect(overridden[0].confidence).toBe('exact');
   });
 
   it('is a no-op when there are no overrides', () => {
-    const response: GeminiStructuredResponse = {
+    const response: StructuredFoodResponse = {
       items: [fixtureItem({ name: 'Rice', kcal_per_100g: 130, energy_unit_detected: 'kcal' })],
     };
-    const { entries } = mapGeminiResponseToPendingEntries(response, 'meal_photo');
+    const { entries } = mapResponseToPendingEntries(response, 'meal_photo');
     const overridden = applyUserQuantityOverrides(entries, []);
     expect(overridden).toEqual(entries);
   });
 });
 
-describe('applyProviderConfidenceCap — honest confidence for the OpenRouter backup', () => {
-  it('is a no-op for the primary (google) provider, at every confidence level', () => {
-    const response: GeminiStructuredResponse = {
+describe('confidence passes through untouched', () => {
+  // ⚠️ 2026-09-29: this replaced a block of `applyProviderConfidenceCap`
+  // tests. That function demoted 'exact'/'high' to 'medium' when the
+  // answer came from the OpenRouter availability failover rather than
+  // Gemini; with OpenRouter the only provider left it would have demoted
+  // every AI entry, so it was deleted (see mapToPendingEntry.ts). The
+  // surviving guarantee is the one worth pinning: whatever the model
+  // reports is what the caller sees — no provider-based reinterpretation.
+  it('keeps the model self-reported confidence at every level', () => {
+    const response: StructuredFoodResponse = {
       items: [
         fixtureItem({ name: 'A', confidence: 'exact' }),
         fixtureItem({ name: 'B', confidence: 'high' }),
@@ -217,49 +223,8 @@ describe('applyProviderConfidenceCap — honest confidence for the OpenRouter ba
         fixtureItem({ name: 'D', confidence: 'low' }),
       ],
     };
-    const { entries } = mapGeminiResponseToPendingEntries(response, 'label_ocr');
+    const { entries } = mapResponseToPendingEntries(response, 'label_ocr');
 
-    const capped = applyProviderConfidenceCap(entries, 'google');
-
-    expect(capped).toEqual(entries);
-  });
-
-  it('demotes exact and high to medium for the openrouter backup provider', () => {
-    const response: GeminiStructuredResponse = {
-      items: [
-        fixtureItem({ name: 'A', confidence: 'exact' }),
-        fixtureItem({ name: 'B', confidence: 'high' }),
-      ],
-    };
-    const { entries } = mapGeminiResponseToPendingEntries(response, 'label_ocr');
-
-    const capped = applyProviderConfidenceCap(entries, 'openrouter');
-
-    expect(capped.map((e) => e.confidence)).toEqual(['medium', 'medium']);
-  });
-
-  it('leaves an already-honest medium or low confidence unchanged for the openrouter backup provider', () => {
-    const response: GeminiStructuredResponse = {
-      items: [
-        fixtureItem({ name: 'A', confidence: 'medium' }),
-        fixtureItem({ name: 'B', confidence: 'low' }),
-      ],
-    };
-    const { entries } = mapGeminiResponseToPendingEntries(response, 'label_ocr');
-
-    const capped = applyProviderConfidenceCap(entries, 'openrouter');
-
-    expect(capped.map((e) => e.confidence)).toEqual(['medium', 'low']);
-  });
-
-  it('does not mutate fields other than confidence', () => {
-    const response: GeminiStructuredResponse = {
-      items: [fixtureItem({ name: 'Weet-Bix', confidence: 'exact', kcal_per_100g: 250, energy_unit_detected: 'kcal' })],
-    };
-    const { entries } = mapGeminiResponseToPendingEntries(response, 'label_ocr');
-
-    const capped = applyProviderConfidenceCap(entries, 'openrouter');
-
-    expect(capped[0]).toEqual({ ...entries[0], confidence: 'medium' });
+    expect(entries.map((e) => e.confidence)).toEqual(['exact', 'high', 'medium', 'low']);
   });
 });

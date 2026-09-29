@@ -106,7 +106,7 @@ module.exports = tseslint.config(
     },
   },
   {
-    // The Gemini key proxy (PRD §8) is a Node serverless function deployed
+    // The AI proxy (PRD §8) is a Node serverless function deployed
     // separately to Vercel — it is NOT part of the React Native bundle and
     // legitimately uses Node globals. Linted rather than ignored, just with
     // the right environment, so a real mistake in it still surfaces.

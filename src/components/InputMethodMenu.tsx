@@ -20,15 +20,15 @@
 //   4. Meal photo — §7.4, honestly the least accurate (±25-40%)
 //   5. Manual     — always works, never network-dependent
 //
-// AI-backed paths are marked when no Gemini key is configured rather
-// than hidden, so the user can see the capability exists and what
-// unlocks it. Barcode and manual never depend on a key.
+// AI-backed paths are marked when the Joule proxy is not configured
+// rather than hidden, so the user can see the capability exists and what
+// unlocks it. Barcode and manual never depend on AI.
 // ═══════════════════════════════════════════════════════════════════════
 
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, minTouchTarget, radii, spacing, type } from '../lib/theme';
-import { hasGeminiApiKey } from '../lib/ai/apiKey';
+import { isAiConfigured } from '../lib/ai/transport';
 
 export type InputMethod = 'saved' | 'pot' | 'barcode' | 'label' | 'photo' | 'manual';
 
@@ -43,7 +43,7 @@ type Option = {
   icon: keyof typeof Ionicons.glyphMap;
   label: string;
   hint: string;
-  /** Needs a Gemini key to function (PRD §8). */
+  /** Needs the Joule AI proxy to function (PRD §8). */
   needsAi: boolean;
 };
 
@@ -76,7 +76,7 @@ const OPTIONS: Option[] = [
 ];
 
 export function InputMethodMenu({ visible, onSelect, onClose }: Props) {
-  const aiReady = hasGeminiApiKey();
+  const aiReady = isAiConfigured();
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
@@ -95,12 +95,12 @@ export function InputMethodMenu({ visible, onSelect, onClose }: Props) {
                 accessibilityRole="button"
                 accessibilityState={{ disabled }}
                 accessibilityLabel={opt.label}
-                accessibilityHint={disabled ? 'Needs a Gemini API key' : opt.hint}
+                accessibilityHint={disabled ? 'Needs the Joule AI proxy' : opt.hint}
               >
                 <Ionicons name={opt.icon} size={22} color={disabled ? colors.textTertiary : colors.text} />
                 <View style={styles.rowText}>
                   <Text style={[styles.rowLabel, disabled && styles.dimmed]}>{opt.label}</Text>
-                  <Text style={styles.rowHint}>{disabled ? 'Add a Gemini API key to enable' : opt.hint}</Text>
+                  <Text style={styles.rowHint}>{disabled ? 'Needs the Joule AI proxy' : opt.hint}</Text>
                 </View>
               </Pressable>
             );

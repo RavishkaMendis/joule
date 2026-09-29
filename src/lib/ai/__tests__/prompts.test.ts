@@ -47,46 +47,37 @@ describe('buildLabelOcrPrompt', () => {
 
 describe('buildMealPhotoPrompt with a typed note', () => {
   it('includes the note verbatim so the model sees the exact wording', () => {
-    const prompt = buildMealPhotoPrompt(false, 'chicken sushi');
+    const prompt = buildMealPhotoPrompt('chicken sushi');
     expect(prompt).toContain('chicken sushi');
   });
 
   it('tells the model to decompose a named dish into realistic components', () => {
-    const prompt = buildMealPhotoPrompt(false, 'fried rice');
+    const prompt = buildMealPhotoPrompt('fried rice');
     expect(prompt.toLowerCase()).toContain('components');
     // Invisible cooking fat is the whole point of asking (PRD §7.5).
     expect(prompt.toLowerCase()).toContain('cooking fat');
   });
 
   it('does NOT let naming a dish inflate quantity confidence', () => {
-    const prompt = buildMealPhotoPrompt(false, 'chicken sushi');
+    const prompt = buildMealPhotoPrompt('chicken sushi');
     expect(prompt).toContain('NOT a quantity');
   });
 
   it('drops the "no annotation" line once a note is supplied', () => {
-    const withNote = buildMealPhotoPrompt(false, 'fried rice');
-    const without = buildMealPhotoPrompt(false);
+    const withNote = buildMealPhotoPrompt('fried rice');
+    const without = buildMealPhotoPrompt();
     expect(without).toContain('No annotation was provided');
     expect(withNote).not.toContain('No annotation was provided');
   });
 
   it('treats whitespace-only notes as absent', () => {
-    const blank = buildMealPhotoPrompt(false, '   ');
+    const blank = buildMealPhotoPrompt('   ');
     expect(blank).toContain('No annotation was provided');
   });
 
-  it('supports a typed note and a voice note together', () => {
-    const prompt = buildMealPhotoPrompt(true, 'fried rice');
-    expect(prompt).toContain('fried rice');
-    expect(prompt).toContain('second audio clip');
-    // The dish identity must be established before the audio instruction,
-    // so the model knows what it is looking at while interpreting speech.
-    expect(prompt.indexOf('fried rice')).toBeLessThan(prompt.indexOf('second audio clip'));
-    expect(prompt).not.toContain('No annotation was provided');
-  });
 
   it('still keeps visual-only estimates honest when there is no note', () => {
-    const prompt = buildMealPhotoPrompt(false);
+    const prompt = buildMealPhotoPrompt();
     expect(prompt).toContain('No annotation was provided');
     expect(prompt.toLowerCase()).toContain('low');
   });

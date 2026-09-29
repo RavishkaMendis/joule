@@ -48,57 +48,19 @@ describe('label_ocr', () => {
 });
 
 describe('meal_photo', () => {
-  it('passes the text note and photo through with no voice note', async () => {
+  it('passes the text note and photo through', async () => {
     mockRunMealPhoto.mockResolvedValue(OK_RESULT);
     await executeCaptureJob({ kind: 'meal_photo', photoUri: 'file:///photo.jpg', photoBase64: 'PHOTO', textNote: 'chicken sushi' });
 
     expect(mockRunMealPhoto).toHaveBeenCalledWith('PHOTO', {
       photoMimeType: undefined,
       textNote: 'chicken sushi',
-      voiceNote: undefined,
     });
   });
 
-  it('attaches the voice note when present, reading it from disk', async () => {
-    mockReadFileAsBase64.mockResolvedValue('AUDIO_BASE64');
-    mockRunMealPhoto.mockResolvedValue(OK_RESULT);
 
-    await executeCaptureJob({
-      kind: 'meal_photo',
-      photoUri: 'file:///photo.jpg',
-      photoBase64: 'PHOTO',
-      voiceNoteUri: 'file:///note.m4a',
-      voiceNoteMimeType: 'audio/m4a',
-    });
 
-    expect(mockReadFileAsBase64).toHaveBeenCalledWith('file:///note.m4a');
-    expect(mockRunMealPhoto).toHaveBeenCalledWith('PHOTO', {
-      photoMimeType: undefined,
-      textNote: undefined,
-      voiceNote: { audioBase64: 'AUDIO_BASE64', mimeType: 'audio/m4a' },
-    });
-  });
-
-  it('proceeds with the photo alone when the voice note fails to read, rather than failing the whole job', async () => {
-    mockReadFileAsBase64.mockRejectedValue(new Error('file gone'));
-    mockRunMealPhoto.mockResolvedValue(OK_RESULT);
-
-    const result = await executeCaptureJob({
-      kind: 'meal_photo',
-      photoUri: 'file:///photo.jpg',
-      photoBase64: 'PHOTO',
-      voiceNoteUri: 'file:///note.m4a',
-    });
-
-    expect(result).toBe(OK_RESULT);
-    expect(mockRunMealPhoto).toHaveBeenCalledWith('PHOTO', {
-      photoMimeType: undefined,
-      textNote: undefined,
-      voiceNote: undefined,
-    });
-  });
-
-  it('propagates a failure to read the PHOTO itself (not caught, unlike the voice note)', async () => {
+  it('propagates a failure to read the PHOTO itself', async () => {
     mockReadFileAsBase64.mockRejectedValue(new Error('photo file gone'));
 
     await expect(executeCaptureJob({ kind: 'meal_photo', photoUri: 'file:///photo.jpg' })).rejects.toThrow('photo file gone');
@@ -142,20 +104,6 @@ describe('captureJobSourceExists', () => {
     expect(captureJobSourceExists({ kind: 'meal_photo', photoUri })).toBe(false);
   });
 
-  it('ignores a missing voiceNoteUri on a meal_photo job — only the photo is required to retry', () => {
-    const photoUri = writeTempFile(`capture-job-test-${Date.now()}-b.jpg`);
-    try {
-      expect(
-        captureJobSourceExists({
-          kind: 'meal_photo',
-          photoUri,
-          voiceNoteUri: missingFileUri(`capture-job-test-${Date.now()}-note.m4a`),
-        })
-      ).toBe(true);
-    } finally {
-      new File(photoUri).delete();
-    }
-  });
 
   it('is true for a label_ocr job whose photo file is still on disk, false once it is gone', () => {
     const photoUri = writeTempFile(`capture-job-test-${Date.now()}-c.jpg`);

@@ -2,7 +2,7 @@
 // CAPTURE JOB TYPES — the shape of a background analysis job.
 //
 // Task brief: "sometimes it takes a minute and I'm stuck waiting on the
-// scan screen" — a Gemini call currently holds the user on the processing
+// scan screen" — an AI call currently holds the user on the processing
 // screen. This module's job is to let that call outlive the screen that
 // started it, so the user can leave immediately.
 //
@@ -21,7 +21,7 @@ import type { PendingEntry } from '../pendingEntry';
 /**
  * Mirrors the AI capture paths that can run long enough to matter (PRD
  * §7.3/§7.4). Barcode lookup and manual entry are synchronous
- * local/network lookups, not Gemini calls, and never go through this
+ * local/network lookups, not AI calls, and never go through this
  * queue. Voice logging (PRD §7.1) was a third such path but has been
  * removed — the owner didn't use it — so `'voice'` no longer appears
  * here. A `food_entry` row logged that way before the removal still
@@ -34,13 +34,18 @@ import type { PendingEntry } from '../pendingEntry';
 export type CaptureJobKind = 'meal_photo' | 'label_ocr';
 
 /**
- * Everything needed to run (or re-run) a job's Gemini call. `*Base64`
+ * Everything needed to run (or re-run) a job's AI call. `*Base64`
  * fields are populated at submission time from data the screen already
  * has in memory (no redundant file read on the common path); they are
  * NOT persisted (see persistence.ts) and will be absent after an app
  * restart — `runner.ts` re-derives them from the corresponding `*Uri`
  * when missing, which is what makes a retry after a killed app possible
  * at all, as long as the OS hasn't cleared that cache file.
+ *
+ * ⚠️ 2026-09-29: the `voiceNote*` fields were removed with the voice-note
+ * feature (see runs.ts). Persisted rows carrying them need no migration —
+ * `input_json` is stored as JSON text and the extra keys are simply
+ * ignored on hydration.
  */
 export type CaptureJobInput =
   | {
@@ -50,9 +55,6 @@ export type CaptureJobInput =
       photoMimeType?: string;
       /** Typed context, e.g. "chicken sushi, 2 tbsp oil" — PRD §7.4/§7.5. */
       textNote?: string;
-      voiceNoteUri?: string;
-      voiceNoteBase64?: string;
-      voiceNoteMimeType?: string;
     }
   | {
       kind: 'label_ocr';

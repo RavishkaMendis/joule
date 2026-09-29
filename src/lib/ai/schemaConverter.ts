@@ -1,14 +1,14 @@
 // ═══════════════════════════════════════════════════════════════════════
-// GEMINI → OPENAI STRICT JSON SCHEMA CONVERTER
+// HAND-AUTHORED SCHEMA → OPENAI STRICT JSON SCHEMA CONVERTER
 //
-// Gemini's `responseSchema` (schema.ts's GEMINI_RESPONSE_SCHEMA) is an
-// OpenAPI-3.0-subset Schema Object: optionality is expressed by a
-// property's ABSENCE from its parent's `required` array, and objects say
-// nothing about extra properties.
+// schema.ts's FOOD_RESPONSE_SCHEMA is an OpenAPI-3.0-subset Schema
+// Object: optionality is expressed by a property's ABSENCE from its
+// parent's `required` array, and objects say nothing about extra
+// properties.
 //
 // OpenAI's `response_format: { type: 'json_schema', json_schema: { strict:
-// true, schema } }` (used by the OpenRouter failover path, which is
-// OpenAI-shaped per the chat-completions API) enforces a stricter subset:
+// true, schema } }` (the shape OpenRouter's chat-completions API takes —
+// the only call path since Google was removed) enforces a stricter subset:
 //
 //   1. Every object must set `additionalProperties: false`.
 //   2. Every property an object declares must ALSO appear in that
@@ -20,33 +20,33 @@
 //      `null` a valid enum member).
 //
 // This module does the mechanical translation. It is deliberately pure
-// (no network, no Gemini/OpenAI SDK types) so it can be unit tested
-// against plain schema fixtures. It walks `object`/`array` nodes
-// recursively; every other node (`string`/`number`/`integer`/`boolean`,
-// with or without `enum`) is a leaf and passes through unchanged apart
-// from the nullable transform above.
+// (no network, no vendor SDK types) so it can be unit tested against
+// plain schema fixtures. It walks `object`/`array` nodes recursively;
+// every other node (`string`/`number`/`integer`/`boolean`, with or
+// without `enum`) is a leaf and passes through unchanged apart from the
+// nullable transform above.
 //
-// Constructs this converter does NOT attempt to translate, because
-// Gemini's schema subset does not use them and OpenAI strict mode has no
+// Constructs this converter does NOT attempt to translate, because the
+// authored schema subset does not use them and OpenAI strict mode has no
 // equivalent worth inventing one for: `$ref`/definitions (no schema this
-// app builds is self-referential), `oneOf`/`anyOf`/`allOf` (Gemini's
-// subset doesn't emit these), and `patternProperties` (objects here are
-// always closed, known-shape records). If a future Gemini schema
-// introduces one of these, this converter will pass the node through
-// unchanged rather than silently mistranslating it — which will produce
-// an OpenAI schema that the API rejects at call time (a loud failure)
-// rather than one that looks strict but isn't (a silent one).
+// app builds is self-referential), `oneOf`/`anyOf`/`allOf`, and
+// `patternProperties` (objects here are always closed, known-shape
+// records). If a future schema introduces one of these, this converter
+// will pass the node through unchanged rather than silently
+// mistranslating it — which will produce a schema the API rejects at
+// call time (a loud failure) rather than one that looks strict but isn't
+// (a silent one).
 // ═══════════════════════════════════════════════════════════════════════
 
-/** Loosely-typed JSON Schema node — both Gemini's and OpenAI's dialects are plain JSON objects. */
+/** Loosely-typed JSON Schema node — both dialects are plain JSON objects. */
 export type JsonSchemaNode = Record<string, unknown>;
 
 /**
- * Converts a Gemini `responseSchema` node into an OpenAI strict
- * `json_schema` node. Safe to call on the root schema or any subschema;
- * used recursively on `properties` and `items`.
+ * Converts an authored schema node into an OpenAI strict `json_schema`
+ * node. Safe to call on the root schema or any subschema; used
+ * recursively on `properties` and `items`.
  */
-export function convertGeminiSchemaToOpenAIStrict(schema: JsonSchemaNode): JsonSchemaNode {
+export function convertToOpenAiStrictSchema(schema: JsonSchemaNode): JsonSchemaNode {
   return convertNode(schema);
 }
 

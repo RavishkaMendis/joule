@@ -26,6 +26,7 @@
     "testflight": {
       "distribution": "store",
       "channel": "preview",
+      "environment": "preview",
       "autoIncrement": true,
       "ios": {
         "buildConfiguration": "Release"

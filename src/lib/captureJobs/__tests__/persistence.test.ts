@@ -55,16 +55,16 @@ describe('upsertJob / listJobs', () => {
   it('preserves each capture kind\'s exact input shape', async () => {
     const db = createTestDatabase();
     const labelJob = job({ id: 'job_2', input: { kind: 'label_ocr', photoUri: 'file:///label.jpg' } });
-    const mealPhotoWithVoiceNoteJob = job({
+    const mealPhotoJob = job({
       id: 'job_3',
-      input: { kind: 'meal_photo', photoUri: 'file:///photo.jpg', voiceNoteUri: 'file:///note.m4a', voiceNoteMimeType: 'audio/m4a' },
+      input: { kind: 'meal_photo', photoUri: 'file:///photo.jpg', photoMimeType: 'image/jpeg', textNote: 'chicken sushi' },
     });
     await upsertJob(db, labelJob);
-    await upsertJob(db, mealPhotoWithVoiceNoteJob);
+    await upsertJob(db, mealPhotoJob);
 
     const rows = await listJobs(db);
     expect(rows.find((r) => r.id === 'job_2')?.input).toEqual(labelJob.input);
-    expect(rows.find((r) => r.id === 'job_3')?.input).toEqual(mealPhotoWithVoiceNoteJob.input);
+    expect(rows.find((r) => r.id === 'job_3')?.input).toEqual(mealPhotoJob.input);
   });
 
   it('REPLACEs an existing row on conflict rather than duplicating it', async () => {

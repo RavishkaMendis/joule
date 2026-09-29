@@ -53,31 +53,20 @@ import { Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleShee
 import { colors, minTouchTarget, radii, spacing, type } from '../../lib/theme';
 import type { CapturedPhoto } from './capturePhases';
 
+// ⚠️ 2026-09-29: the hold-to-record voice-note button (and the
+// `micPermissionDenied` warning that went with it) was removed with the
+// voice-note feature — see runs.ts's `runMealPhoto` for why. The typed
+// note field is the whole annotation UI now, so `noteRow` is a plain
+// wrapper rather than a text-input-plus-mic row.
 type Props = {
   photo: CapturedPhoto;
   textNote: string;
   onChangeTextNote: (value: string) => void;
-  isRecordingVoiceNote: boolean;
-  hasVoiceNote: boolean;
-  onStartVoiceNote: () => void;
-  onStopVoiceNote: () => void;
-  micPermissionDenied: boolean;
   onRetake: () => void;
   onAnalyse: () => void;
 };
 
-export function ReviewPanel({
-  photo,
-  textNote,
-  onChangeTextNote,
-  isRecordingVoiceNote,
-  hasVoiceNote,
-  onStartVoiceNote,
-  onStopVoiceNote,
-  micPermissionDenied,
-  onRetake,
-  onAnalyse,
-}: Props) {
+export function ReviewPanel({ photo, textNote, onChangeTextNote, onRetake, onAnalyse }: Props) {
   // Pre-focused per the task brief ("a text field pre-focused for
   // context") — the review phase's whole point is that context now has
   // somewhere useful to land the instant it appears.
@@ -104,40 +93,19 @@ export function ReviewPanel({
         </View>
 
         <View style={styles.form}>
-          {micPermissionDenied && (
-            <Text style={styles.permissionWarning}>
-              Microphone permission was denied — you can still analyse with just the photo and any typed note.
-            </Text>
-          )}
-
-          <View style={styles.noteRow}>
-            <TextInput
-              ref={inputRef}
-              autoFocus
-              style={styles.noteInput}
-              value={textNote}
-              onChangeText={onChangeTextNote}
-              placeholder="What is it? e.g. chicken sushi, 5 pieces, 2 tbsp oil"
-              placeholderTextColor={colors.textTertiary}
-              returnKeyType="done"
-              onSubmitEditing={onAnalyse}
-              accessibilityLabel="Describe the meal to help the estimate"
-              multiline
-            />
-            <Pressable
-              onPressIn={onStartVoiceNote}
-              onPressOut={onStopVoiceNote}
-              style={[styles.micButton, isRecordingVoiceNote && styles.micButtonActive]}
-              accessibilityRole="button"
-              accessibilityLabel="Hold to add a voice note about quantities"
-            >
-              <Text style={styles.micButtonText}>{isRecordingVoiceNote ? '●' : '🎤'}</Text>
-            </Pressable>
-          </View>
-
-          {hasVoiceNote && !isRecordingVoiceNote && (
-            <Text style={styles.voiceNoteBadge}>Voice note attached</Text>
-          )}
+          <TextInput
+            ref={inputRef}
+            autoFocus
+            style={styles.noteInput}
+            value={textNote}
+            onChangeText={onChangeTextNote}
+            placeholder="What is it? e.g. chicken sushi, 5 pieces, 2 tbsp oil"
+            placeholderTextColor={colors.textTertiary}
+            returnKeyType="done"
+            onSubmitEditing={onAnalyse}
+            accessibilityLabel="Describe the meal to help the estimate"
+            multiline
+          />
 
           <Pressable onPress={onAnalyse} style={({ pressed }) => [styles.analyseButton, pressed && styles.analyseButtonPressed]} accessibilityRole="button">
             <Text style={styles.analyseButtonText}>Analyse</Text>
@@ -189,15 +157,6 @@ const styles = StyleSheet.create({
     padding: spacing.lg,
     gap: spacing.sm,
   },
-  permissionWarning: {
-    ...type.caption,
-    color: colors.textSecondary,
-  },
-  noteRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: spacing.sm,
-  },
   noteInput: {
     ...type.body,
     color: colors.text,
@@ -209,26 +168,6 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.sm,
     minHeight: minTouchTarget,
     maxHeight: 96,
-    flex: 1,
-  },
-  micButton: {
-    width: minTouchTarget,
-    height: minTouchTarget,
-    borderRadius: radii.pill,
-    borderWidth: 2,
-    borderColor: colors.accent,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  micButtonActive: {
-    backgroundColor: colors.accent,
-  },
-  micButtonText: {
-    fontSize: 18,
-  },
-  voiceNoteBadge: {
-    ...type.caption,
-    color: colors.accent,
   },
   analyseButton: {
     minHeight: minTouchTarget,

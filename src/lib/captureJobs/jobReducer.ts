@@ -90,31 +90,38 @@ export function describeJob(job: CaptureJob): string {
 /**
  * Maps a failed `AiRunResult` to the exact user-facing copy each capture
  * screen already showed inline before this queue existed (MealPhotoScreen/
- * LabelScanScreen/VoiceLogScreen's own `switch (result.reason)` blocks) —
- * centralised here so a background job surfaces the identical honest
- * message a synchronous failure always has, whichever path the result
- * takes to reach the user (task brief: "the real error, never silently
- * vanishing").
+ * LabelScanScreen's own `switch (result.reason)` blocks) — centralised
+ * here so a background job surfaces the identical honest message a
+ * synchronous failure always has, whichever path the result takes to
+ * reach the user (task brief: "the real error, never silently vanishing").
+ *
+ * ⚠️ 2026-09-29: every string here that named Gemini was rewritten when
+ * Google was removed and OpenRouter became the only provider. The copy
+ * deliberately does not name the vendor — the owner's mental model is
+ * "Joule's AI", not "which company's model answered", and naming one
+ * would mean rewriting all of these again the next time the provider
+ * changes. The two proxy-specific cases still name the proxy, because
+ * that IS the thing the user has to go fix.
  */
 export function describeAiFailure(kind: CaptureJobKind, result: Extract<AiRunResult, { ok: false }>): string {
   switch (result.reason) {
     case 'missing_key':
-      return 'Add a Gemini API key in .env to enable this.';
+      return 'AI logging needs the Joule proxy configured. Set EXPO_PUBLIC_JOULE_PROXY_URL and EXPO_PUBLIC_JOULE_PROXY_TOKEN in .env, or enter this manually.';
     case 'no_items':
       if (kind === 'label_ocr') {
         return "Couldn't read a plausible nutrition panel from that photo. Try a clearer, well-lit shot of the per-100g column, or enter it manually.";
       }
       return "Couldn't identify any food in that photo. Try a clearer shot, add a note describing it, or enter manually.";
     case 'parse_failed':
-      return "Gemini's response couldn't be understood after a retry. Enter this one manually.";
+      return "The AI response couldn't be understood after a retry. Enter this one manually.";
     case 'network':
-      return `Couldn't reach Gemini (${result.detail ?? 'network error'}). Check your connection or enter manually.`;
+      return `Couldn't reach the AI (${result.detail ?? 'network error'}). Check your connection or enter manually.`;
     // The two proxy-specific failures below are deliberately NOT folded
     // into the 'network' copy above (task brief: "don't let it collapse
     // into a generic network error") — each names a different fix.
     case 'proxy_unauthorized':
-      return "The Gemini proxy rejected this device's token. Check EXPO_PUBLIC_JOULE_PROXY_TOKEN, or enter manually.";
+      return "The Joule proxy rejected this device's token. Check EXPO_PUBLIC_JOULE_PROXY_TOKEN, or enter manually.";
     case 'proxy_model_not_permitted':
-      return `The Gemini proxy doesn't allow this model yet (${result.detail ?? 'model not permitted'}). Enter manually for now — the proxy's allowlist needs updating.`;
+      return `The Joule proxy doesn't allow this model yet (${result.detail ?? 'model not permitted'}). Enter manually for now — the proxy's allowlist needs updating.`;
   }
 }

@@ -15,7 +15,7 @@
 // The fix at the source (openFoodFacts.ts's `resolveKcalPer100g`) closes
 // the one known cause. This module is the SYSTEMIC fix: a macro-vs-energy
 // consistency check applied at every point nutrition data enters the app,
-// so the next unit bug — in label OCR, a Gemini estimate, an AFCD row
+// so the next unit bug — in label OCR, a model estimate, an AFCD row
 // typo, a hand-typed entry, a pot ingredient — gets caught the same way,
 // regardless of which of the five input paths it came through.
 //

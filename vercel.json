@@ -1,14 +1,14 @@
 {
   "builds": [
     {
-      "src": "proxy/api/gemini.js",
+      "src": "proxy/api/ai.js",
       "use": "@vercel/node"
     }
   ],
   "routes": [
     {
-      "src": "/api/gemini",
-      "dest": "/proxy/api/gemini.js"
+      "src": "/api/ai",
+      "dest": "/proxy/api/ai.js"
     }
   ]
 }

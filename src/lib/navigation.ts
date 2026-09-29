@@ -180,7 +180,7 @@ export type RootStackParamList = {
    * future row into `food_entry` and corrupt the engine's daily axis.
    */
   PotLogServing: { potId: string; date?: string };
-  /** Photo of RAW, pre-cook ingredients -> Gemini identifies them -> back to PotCreate with draft rows prefilled (PRD §7.5). No `date` param: a pot isn't logged against a day, only servings from it are. */
+  /** Photo of RAW, pre-cook ingredients -> the model identifies them -> back to PotCreate with draft rows prefilled (PRD §7.5). No `date` param: a pot isn't logged against a day, only servings from it are. */
   PotIngredientsPhoto: undefined;
   /**
    * Scan a packaged ingredient's barcode (a bag of rice, a tin of coconut

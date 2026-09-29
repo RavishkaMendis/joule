@@ -12,8 +12,7 @@
 //      know what's worth describing — doubly true for gallery picks,
 //      where a pre-capture field made no sense at all. Now: capture (or
 //      pick) lands on `review`, where the photo is shown, the text field
-//      is pre-focused, and the existing hold-to-record voice note option
-//      and a single "Analyse" action live together.
+//      is pre-focused, and a single "Analyse" action sits under it.
 //   2. A gallery pick used to leave the user stuck on the camera screen
 //      showing a static "reading food" message — no way back, no cancel.
 //      `processing` now shows the captured photo dimmed behind a genuine
@@ -22,23 +21,21 @@
 //      wired via useCaptureBackHandler — always returns to `review` with
 //      the photo and typed note fully intact (never a blank camera).
 //
-// The voice note (if any) is sent to Gemini alongside the photo in the
-// SAME multimodal call so the model can align its own component
-// identification with what was said (prompts.ts instructs it to prefer
-// stated quantities — PRD §7.4's "the user's stated quantities win").
+// ⚠️ 2026-09-29: the hold-to-record voice note was REMOVED from this
+// screen (and from ReviewPanel, capturePhases, captureJobs, and
+// prompts.ts) when Google Gemini was dropped and OpenRouter became the
+// only provider — see runs.ts's `runMealPhoto`. The typed note is now
+// the whole annotation UI, and it still carries PRD §7.4's rule to the
+// model: "the user's stated quantities win".
 //
 // Where the user gives no quantity for a component, PRD §7.4 says the
 // model estimates and marks confidence 'low' — this screen never
 // upgrades that confidence itself; it is surfaced honestly by the
 // ConfirmSheet via the existing confidence ladder (PRD §10).
 //
-// Missing API key degrades gracefully, same pattern as the other two
-// AI screens: no camera/mic permission prompts fire, just a message and
+// Missing proxy config degrades gracefully, same pattern as the other
+// two AI screens: no camera permission prompt fires, just a message and
 // a link to manual entry.
-//
-// `runMealPhoto`'s signature and prompts.ts are untouched by this pass —
-// only the screen-side wiring of when textNote/voiceNote are gathered
-// and sent has changed.
 //
 // Date threading (task fix): reads `route.params.date` — the date
 // TodayScreen was showing when this route was opened — instead of always
@@ -50,7 +47,7 @@
 //
 // ─── Background analysis (task brief: "the scan can take a minute and
 // I'm stuck waiting") ─────────────────────────────────────────────────
-// The actual Gemini call no longer lives in this screen's own async
+// The actual AI call no longer lives in this screen's own async
 // function — `runAnalysis` now submits a job to src/lib/captureJobs and
 // returns immediately, and a background job outlives this component
 // entirely. `capturePhases.ts` itself is UNCHANGED (still owns exactly
@@ -75,13 +72,6 @@ import { useCallback, useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { CameraView, useCameraPermissions, type CameraCapturedPicture } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
-import {
-  RecordingPresets,
-  requestRecordingPermissionsAsync,
-  setAudioModeAsync,
-  useAudioRecorder,
-  useAudioRecorderState,
-} from 'expo-audio';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -92,7 +82,7 @@ import { resolveCaptureDate } from '../lib/dateNav';
 import { getDatabase } from '../lib/db';
 import { ConfirmSheet } from '../components/ConfirmSheet';
 import type { PendingEntry } from '../lib/pendingEntry';
-import { hasGeminiApiKey, MISSING_KEY_MESSAGE } from '../lib/ai/apiKey';
+import { AI_UNAVAILABLE_MESSAGE, isAiConfigured } from '../lib/ai/transport';
 import { dismissJob, submitJob, useCaptureJob, useWatchCaptureJob, type CaptureJobInput } from '../lib/captureJobs';
 import * as potRepo from '../db/repositories/potRepo';
 import { dismissPotNudge, hasPotNudgeBeenDismissed } from '../lib/potActions';
@@ -105,7 +95,6 @@ import {
   toError,
   toProcessing,
   toReview,
-  updateHasVoiceNote,
   updateTextNote,
   INITIAL_CAPTURE_PHASE,
   type CapturePhase,
@@ -122,8 +111,6 @@ import { CaptureDateBanner } from '../components/capture/CaptureDateBanner';
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 type Route = RouteProp<RootStackParamList, 'MealPhoto'>;
 
-const AUDIO_MIME_TYPE = 'audio/m4a';
-
 export function MealPhotoScreen() {
   const navigation = useNavigation<Nav>();
   const route = useRoute<Route>();
@@ -131,10 +118,7 @@ export function MealPhotoScreen() {
   const insets = useSafeAreaInsets();
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const [cameraRef, setCameraRef] = useState<CameraView | null>(null);
-  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
-  const recorderState = useAudioRecorderState(recorder, 200);
   const [phase, setPhase] = useState<CapturePhase>(INITIAL_CAPTURE_PHASE);
-  const [micPermissionDenied, setMicPermissionDenied] = useState(false);
   // AI result for the confirm phase — not part of the phase machine's
   // draft (that's user-entered state; this is the model's output), set
   // at the same moment the phase flips to 'confirming'.
@@ -199,12 +183,6 @@ export function MealPhotoScreen() {
 
   useCaptureBackHandler(phase, setPhase, finishActiveJob);
 
-  useEffect(() => {
-    setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true }).catch(() => {
-      /* best-effort; surfaced when the user actually tries to record */
-    });
-  }, []);
-
   // Applies a watched job's eventual outcome to the existing phase
   // machine — the exact same `toConfirming`/`toError` calls the old
   // inline `await runMealPhoto(...)` used to make directly. This is what
@@ -224,22 +202,6 @@ export function MealPhotoScreen() {
   const goToManualEntry = useCallback(() => {
     navigation.navigate('FoodEntry', { date });
   }, [navigation, date]);
-
-  const startVoiceNote = useCallback(async () => {
-    const permission = await requestRecordingPermissionsAsync();
-    if (!permission.granted) {
-      setMicPermissionDenied(true);
-      return;
-    }
-    setMicPermissionDenied(false);
-    await recorder.prepareToRecordAsync();
-    recorder.record();
-  }, [recorder]);
-
-  const stopVoiceNote = useCallback(async () => {
-    await recorder.stop();
-    setPhase((prev) => updateHasVoiceNote(prev, recorder.uri !== null));
-  }, [recorder]);
 
   const cancelAnalysis = useCallback(() => {
     void finishActiveJob();
@@ -268,37 +230,30 @@ export function MealPhotoScreen() {
   }, [finishActiveJob]);
 
   // Submits the review draft as a background job (src/lib/captureJobs)
-  // and returns immediately — the actual Gemini call happens outside
-  // this screen's lifecycle from here on. Called only from the 'review'
-  // phase (see the Analyse button below), so it takes the draft directly
-  // rather than re-reading it back out of state.
+  // and returns immediately — the actual AI call happens outside this
+  // screen's lifecycle from here on. Called only from the 'review' phase
+  // (see the Analyse button below), so it takes the draft directly rather
+  // than re-reading it back out of state.
+  //
+  // Only the file `uri` and its in-memory base64 are submitted, not a
+  // re-read — the runner (src/lib/captureJobs/runner.ts) reads the file
+  // lazily when base64 is absent, which is what lets a retry after this
+  // process restarted work at all.
   const submitAnalysis = useCallback(
     async (draft: ReviewDraft) => {
       setPhase((prev) => toProcessing(prev));
       const db = await getDatabase();
 
-      // Photo and voice note (if any) go to Gemini in the SAME
-      // multimodal call — no speech-to-text step (PRD §7.1). The runner
-      // (src/lib/captureJobs/runner.ts) attaches the raw audio as a
-      // second inline media part and the prompt instructs the model to
-      // prefer whatever quantity it hears over its own visual estimate
-      // (PRD §7.4). Only the file `uri` is submitted here, not a
-      // pre-read base64 — the runner reads it lazily (and tolerates a
-      // missing/unreadable voice note by proceeding photo-only), which
-      // is also what lets a retry after this process restarted work at
-      // all (see runner.ts).
       const input: CaptureJobInput = {
         kind: 'meal_photo',
         photoUri: draft.photo.uri,
         photoBase64: draft.photo.base64,
         textNote: draft.textNote.trim() || undefined,
-        voiceNoteUri: recorder.uri ?? undefined,
-        voiceNoteMimeType: recorder.uri ? AUDIO_MIME_TYPE : undefined,
       };
       const job = submitJob(db, date, input);
       setActiveJobId(job.id);
     },
-    [date, recorder]
+    [date]
   );
 
   const capturePhotoAndReview = useCallback(async () => {
@@ -326,11 +281,11 @@ export function MealPhotoScreen() {
     setPhase(toReview({ uri: asset.uri, base64: asset.base64 }));
   }, []);
 
-  if (!hasGeminiApiKey()) {
+  if (!isAiConfigured()) {
     return (
       <CaptureStatusScreen
         title="Meal photo unavailable"
-        message={MISSING_KEY_MESSAGE}
+        message={AI_UNAVAILABLE_MESSAGE}
         actions={[{ label: 'Enter manually instead', onPress: goToManualEntry }]}
       />
     );
@@ -386,11 +341,6 @@ export function MealPhotoScreen() {
           photo={phase.draft.photo}
           textNote={phase.draft.textNote}
           onChangeTextNote={(v) => setPhase((prev) => updateTextNote(prev, v))}
-          isRecordingVoiceNote={recorderState.isRecording}
-          hasVoiceNote={phase.draft.hasVoiceNote}
-          onStartVoiceNote={() => void startVoiceNote()}
-          onStopVoiceNote={() => void stopVoiceNote()}
-          micPermissionDenied={micPermissionDenied}
           onRetake={retakePhoto}
           onAnalyse={() => void submitAnalysis(phase.draft)}
         />
