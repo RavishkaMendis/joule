@@ -66,19 +66,34 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Alert,
+  KeyboardAvoidingView,
+  Modal,
+  Pressable,
+  ScrollView,
+  Share,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import * as ImagePicker from 'expo-image-picker';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
+import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
 import { relativeDayLabel, todayLocalISO } from '../lib/localDate';
 import { resolveCaptureDate } from '../lib/dateNav';
 import { defaultMealTypeForNow, MEAL_TYPES, MEAL_TYPE_LABEL } from '../lib/mealType';
 import * as potRepo from '../db/repositories/potRepo';
 import type { PotRow, PotContainerRow, MealType } from '../db/types';
 import {
+  applyServingPhotoScale,
   computeNetServingGrams,
   logPotServing,
   saveContainer,
@@ -102,7 +117,13 @@ import {
   type ServingWeighMode,
 } from '../lib/potActions';
 import { parseRequiredNumber } from '../lib/numericInput';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { encodePotCode } from '../lib/potShare';
+import { AI_UNAVAILABLE_MESSAGE, isAiConfigured } from '../lib/ai/transport';
+import { runServingPhotoAdjust } from '../lib/ai/runs';
+import type { ServingPhotoAdjustment } from '../lib/ai/schema';
+import { describeAiFailure } from '../lib/captureJobs/jobReducer';
+import { confidenceLabel, formatPhotoScale } from '../lib/confidenceLabels';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'PotLogServing'>;
 type Route = RouteProp<RootStackParamList, 'PotLogServing'>;
@@ -111,6 +132,10 @@ export function PotLogServingScreen() {
   const navigation = useNavigation<Nav>();
   const route = useRoute<Route>();
   const { potId } = route.params;
+  // The share sheet is a bottom sheet (see shareSheet below), so its last
+  // row has to clear the Android navigation bar / iOS home indicator —
+  // spacing.xl alone is a guess that happens to be right on one device.
+  const insets = useSafeAreaInsets();
 
   // Backfill fix (owner report: "I forgot to log a meal yesterday") — the
   // day this serving lands on, handed in by FoodsScreen's own date
@@ -148,6 +173,19 @@ export function PotLogServingScreen() {
   const [cookedWeightText, setCookedWeightText] = useState('');
   const [settingWeight, setSettingWeight] = useState(false);
 
+  // Vessel picker for the "weigh this pot first" branch (owner request: "add
+  // another option in the setting to add dish weights as well so then we can
+  // automatically remove them from the finished pot weight"). That branch's
+  // number is a SCALE READING of vessel + food, so a tare has to come off
+  // before it can become the pot's cooked weight — the same subtraction the
+  // serving form below already does with the same rows. Kept in its own
+  // state, never shared with the serving form's picker: the two numbers are
+  // different weighings and cross-contaminating them would silently subtract
+  // one vessel from the other's reading.
+  const [cookedVesselId, setCookedVesselId] = useState<string | null>(null);
+  const [cookedManualTareText, setCookedManualTareText] = useState('');
+  const [saveCookedVesselName, setSaveCookedVesselName] = useState('');
+
   // Finish / reopen / cook-again (task brief: "finished" is an explicit
   // action, and archive must be reversible and reachable). One busy flag
   // covers all three — they're mutually exclusive, never triggered from
@@ -175,6 +213,29 @@ export function PotLogServingScreen() {
   const [shareError, setShareError] = useState<string | null>(null);
   const [renamingContainerId, setRenamingContainerId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
+
+  // Serving photo — "nudge the pot's average" (src/lib/ai/runs.ts →
+  // runServingPhotoAdjust). Three pieces of state, deliberately separate:
+  //
+  //   - `photoAdjustment` is the model's PROPOSAL — a bounded multiplier,
+  //     its one-sentence reason, and its own confidence. It is never the
+  //     number that gets written; it is what the before/after block is
+  //     built from while the owner is deciding.
+  //   - `photoScale` is what the owner ACCEPTED, and the only value that
+  //     reaches `logPotServing`. `null` means "the pot's average", which is
+  //     both the starting state and what "Keep" returns to — so the default
+  //     is the measured basis, not the guess. See the module header's rule:
+  //     the model never writes to the log.
+  //   - `photoBusy` / `photoError` cover the capture-and-call in flight and
+  //     the transport failures that every AI path shares.
+  //
+  // All four reset whenever the scale reading changes: a multiplier judged
+  // against a 300 g plate says nothing about a 500 g one, and carrying it
+  // over would silently re-apply a stale correction to a different serving.
+  const [photoAdjustment, setPhotoAdjustment] = useState<ServingPhotoAdjustment | null>(null);
+  const [photoScale, setPhotoScale] = useState<number | null>(null);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
 
   const refreshContainers = useCallback(async () => {
     const db = await getDatabase();
@@ -207,16 +268,59 @@ export function PotLogServingScreen() {
   };
 
   const parsedCookedWeight = parseRequiredNumber(cookedWeightText);
-  const canSetCookedWeight = pot !== null && !settingWeight && parsedCookedWeight.valid && parsedCookedWeight.value > 0;
+
+  const selectedCookedVessel = containers.find((c) => c.id === cookedVesselId) ?? null;
+  const parsedCookedTare = parseRequiredNumber(cookedManualTareText);
+  // Zero when nothing is picked and nothing is typed — a pot weighed on a
+  // tared scale, or one weighed straight in its own serving dish, is the
+  // common case and must not require a vessel to exist.
+  const cookedVesselTareG = selectedCookedVessel
+    ? selectedCookedVessel.tare_g
+    : parsedCookedTare.valid && parsedCookedTare.value > 0
+      ? parsedCookedTare.value
+      : 0;
+
+  // Always routed through `computeNetServingGrams` with the container mode,
+  // even when the tare is 0 — that function is the single home of the
+  // subtraction (and of the "tare ≥ reading" refusal), so this branch can
+  // never drift from the serving form's arithmetic. A tare of 0 makes it an
+  // identity, which is exactly right for a tared scale.
+  const cookedWeighResult = parsedCookedWeight.valid
+    ? computeNetServingGrams('container', parsedCookedWeight.value, cookedVesselTareG)
+    : null;
+  const canSetCookedWeight = pot !== null && !settingWeight && cookedWeighResult?.ok === true;
+  // Mirrors `showSaveContainerOffer` below: a typed-but-unsaved vessel is
+  // offered the same one-tap save, so the bowl you weigh a batch in once
+  // doesn't have to be given a name at the exact moment you're mid-cook —
+  // but it can be, in one step, without a trip to Settings.
+  const showSaveCookedVesselOffer =
+    !selectedCookedVessel && parsedCookedTare.valid && parsedCookedTare.value > 0;
 
   const handleSetCookedWeight = async () => {
-    if (!canSetCookedWeight || !pot || !parsedCookedWeight.valid) return;
+    if (!canSetCookedWeight || !pot || !cookedWeighResult?.ok) return;
     setSettingWeight(true);
     try {
       const db = await getDatabase();
-      const updated = await setPotCookedWeight(db, pot.id, parsedCookedWeight.value);
+
+      // Persist a freshly-typed, not-yet-saved vessel before the weight
+      // write — same ordering and reasoning as `handleLog`'s container
+      // branch: the save is the user's explicit act (they typed a name),
+      // and doing it first means the tare is a saved fact rather than a
+      // number that only ever existed inside this one subtraction.
+      if (showSaveCookedVesselOffer && saveCookedVesselName.trim().length > 0) {
+        await saveContainer(db, saveCookedVesselName.trim(), parsedCookedTare.value as number);
+      }
+
+      // The NET weight is what the pot stores — it is the food's weight, and
+      // the vessel is not food. Storing the raw scale reading here instead
+      // would make every future serving's kcal_per_g wrong by the vessel's
+      // share of the batch.
+      const updated = await setPotCookedWeight(db, pot.id, cookedWeighResult.netGrams);
       setPot(updated);
       setCookedWeightText('');
+      setCookedManualTareText('');
+      setSaveCookedVesselName('');
+      await refreshContainers();
     } finally {
       setSettingWeight(false);
     }
@@ -354,6 +458,20 @@ export function PotLogServingScreen() {
   // one-off container never needs a name.
   const showSaveContainerOffer = mode === 'container' && !selectedContainer && parsedManualTare.valid && parsedManualTare.value > 0;
 
+  // A photo adjustment is judged against ONE serving's size. Change the
+  // reading — a different plate, a different mode, a different bowl tare —
+  // and the multiplier no longer refers to anything, so it goes rather than
+  // silently riding along onto a different number. Keyed on the resolved
+  // net grams (a number, compared by value) rather than on `weighResult`,
+  // whose object identity is fresh on every render and would reset the
+  // proposal the instant it was shown.
+  const netGramsForPhoto = weighResult?.ok ? weighResult.netGrams : null;
+  useEffect(() => {
+    setPhotoAdjustment(null);
+    setPhotoScale(null);
+    setPhotoError(null);
+  }, [netGramsForPhoto]);
+
   // `weighResult?.ok === true` alone is sufficient: it already requires a
   // valid positive scale reading AND (in container mode) a resolved,
   // finite container tare weight — see its computation above.
@@ -394,6 +512,10 @@ export function PotLogServingScreen() {
         containerTareG: mode === 'container' ? containerTareG : undefined,
         containerId,
         mealType,
+        // `null` (the default, and what "Keep" returns to) means the pot's
+        // own average is logged, i.e. exactly today's behaviour. Only an
+        // explicit tap on "Use …" puts a number here.
+        photoScale,
       });
 
       if (!result.ok) {
@@ -461,15 +583,36 @@ export function PotLogServingScreen() {
   const shareModal = (
     <Modal
       visible={shareCode !== null || shareError !== null}
-      animationType="fade"
+      animationType="slide"
       transparent
+      // Matches ConfirmSheet: without it the sheet is laid out inside the
+      // status-bar inset on Android and floats below the bottom edge.
+      statusBarTranslucent
       onRequestClose={() => {
         setShareCode(null);
         setShareError(null);
       }}
     >
-      <View style={styles.shareOverlay}>
-        <View style={styles.shareCard}>
+      {/*
+        A BOTTOM sheet, matching every other overlay in this app —
+        MealTypeSheet, SaveTemplateSheet, InputMethodMenu and DateHeader all
+        render the same backdrop + `colors.surface` panel with a grabber and
+        top-only radii. This one was a centred card that faded in, which is
+        why the owner called it "a bit weird": it was the only overlay in
+        the app that didn't come up from the bottom, and its Send/Close
+        buttons floated in the middle of the screen instead of landing under
+        the thumb.
+
+        ⚠️ No `elevation`/`shadow*`, deliberately, even though a sheet over
+        a scrim is the one place a shadow is tempting. cardStyle.ts states
+        the rule for this codebase: cards separate by surface STEP and a
+        hairline border, never by a drop shadow ("invisible on OLED black"
+        — this app's background is #000000). Slide-up + a full-bleed edge is
+        what makes this sheet read as above the screen, not a shadow.
+      */}
+      <View style={styles.shareBackdrop}>
+        <View style={[styles.shareSheet, { paddingBottom: insets.bottom + spacing.lg }]}>
+          <View style={styles.shareGrabber} />
           <Text style={styles.shareTitle}>Share “{pot.name}”</Text>
           {shareError ? (
             <Text style={styles.shareError}>{shareError}</Text>
@@ -539,7 +682,7 @@ export function PotLogServingScreen() {
     const totals = potIngredientTotals(pot);
     const remaining = potRemainingStatus(pot);
     return (
-      <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardAvoidingView style={styles.screen} behavior={MODAL_KEYBOARD_BEHAVIOR}>
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
           <View style={styles.titleRow}>
             <Text style={styles.title}>{pot.name}</Text>
@@ -614,7 +757,7 @@ export function PotLogServingScreen() {
   if (!isWeighedPot(pot)) {
     const totals = potIngredientTotals(pot);
     return (
-      <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardAvoidingView style={styles.screen} behavior={MODAL_KEYBOARD_BEHAVIOR}>
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
           <View style={styles.titleRow}>
             <Text style={styles.title}>{pot.name}</Text>
@@ -637,7 +780,91 @@ export function PotLogServingScreen() {
             This pot hasn&apos;t been weighed yet — servings can&apos;t be valued until it is. Weigh the whole pot now
             (you&apos;re already holding the scale) to log a serving.
           </Text>
-          <Text style={styles.label}>Cooked weight (g)</Text>
+          {/* Vessel picker (owner request: save dish weights once, then
+              "automatically remove them from the finished pot weight").
+              "None" is the first chip and the default, because a scale
+              tared to zero — or a pot weighed straight onto the scale —
+              must never be made to look like it needs a saved vessel. */}
+          {containers.length > 0 && (
+            <>
+              <Text style={styles.label}>Weighing it in a dish or vessel?</Text>
+              <View style={styles.containerChipRow}>
+                <Pressable
+                  onPress={() => {
+                    setCookedVesselId(null);
+                    setCookedManualTareText('');
+                  }}
+                  style={({ pressed }) => [
+                    styles.containerChip,
+                    cookedVesselTareG === 0 && styles.containerChipActive,
+                    pressed && styles.containerChipPressed,
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: cookedVesselTareG === 0 }}
+                >
+                  <Text style={[styles.containerChipText, cookedVesselTareG === 0 && styles.containerChipTextActive]}>
+                    None — tared to zero
+                  </Text>
+                </Pressable>
+                {containers.map((c) => (
+                  <Pressable
+                    key={c.id}
+                    onPress={() => {
+                      setCookedVesselId((prev) => (prev === c.id ? null : c.id));
+                      setCookedManualTareText('');
+                    }}
+                    style={({ pressed }) => [
+                      styles.containerChip,
+                      cookedVesselId === c.id && styles.containerChipActive,
+                      pressed && styles.containerChipPressed,
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: cookedVesselId === c.id }}
+                  >
+                    <Text
+                      style={[styles.containerChipText, cookedVesselId === c.id && styles.containerChipTextActive]}
+                    >
+                      {c.name} ({Math.round(c.tare_g)}g)
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            </>
+          )}
+
+          {!selectedCookedVessel && (
+            <>
+              <Text style={styles.label}>Vessel weight (empty, grams)</Text>
+              <TextInput
+                style={[styles.textInput, numeric]}
+                value={cookedManualTareText}
+                onChangeText={(v) => {
+                  setCookedManualTareText(v);
+                  setCookedVesselId(null);
+                }}
+                keyboardType="decimal-pad"
+                placeholder="0"
+                placeholderTextColor={colors.textTertiary}
+                accessibilityLabel="Empty vessel weight in grams"
+              />
+              {showSaveCookedVesselOffer && (
+                <>
+                  <Text style={styles.hintSmall}>Save this vessel for one-tap reuse next time (optional)</Text>
+                  <TextInput
+                    style={styles.textInput}
+                    value={saveCookedVesselName}
+                    onChangeText={setSaveCookedVesselName}
+                    placeholder="e.g. Large glass bowl"
+                    placeholderTextColor={colors.textTertiary}
+                    maxLength={60}
+                    accessibilityLabel="Vessel name"
+                  />
+                </>
+              )}
+            </>
+          )}
+
+          <Text style={styles.label}>{cookedVesselTareG > 0 ? 'Scale reading — vessel + food (g)' : 'Cooked weight (g)'}</Text>
           <View style={styles.inputRow}>
             <TextInput
               style={styles.input}
@@ -650,6 +877,22 @@ export function PotLogServingScreen() {
             />
             <Text style={styles.unit}>g</Text>
           </View>
+
+          {/* The itemised subtraction, said out loud — the same promise
+              Settings → Dish & vessel weights makes, kept here where the
+              sum actually happens. Shown only once both numbers exist, so
+              it is never a row of placeholders. */}
+          {cookedVesselTareG > 0 && parsedCookedWeight.valid && cookedWeighResult?.ok && (
+            <Text style={styles.netGramsText}>
+              Scale reads {Math.round(parsedCookedWeight.value)} g − Vessel {Math.round(cookedVesselTareG)} g = Cooked
+              food {Math.round(cookedWeighResult.netGrams)} g
+            </Text>
+          )}
+          {cookedVesselTareG > 0 && cookedWeighResult !== null && !cookedWeighResult.ok && (
+            <Text style={styles.errorText}>
+              That vessel weighs more than (or the same as) the scale reading — check the two numbers.
+            </Text>
+          )}
 
           <View style={styles.actions}>
             <Pressable onPress={() => navigation.goBack()} style={styles.cancelButton} accessibilityRole="button">
@@ -672,12 +915,110 @@ export function PotLogServingScreen() {
   }
 
   const netGrams = weighResult?.ok ? weighResult.netGrams : null;
-  const estimatedKcal = netGrams !== null ? Math.round(netGrams * pot.kcal_per_g) : null;
+  // The pot's own average — the baseline, and the number every "Keep" path
+  // below falls back to. Never scaled: it is what the batch measures at.
+  const averageKcal = netGrams !== null ? Math.round(netGrams * pot.kcal_per_g) : null;
+  // What actually gets logged. `applyServingPhotoScale` is the same pure
+  // function `logPotServing` applies to the stored grams (it clamps and
+  // rounds identically), so the figure shown here is the figure written —
+  // the preview cannot drift from the write. `null` scale returns the
+  // reading untouched, which is the default and every pre-photo case.
+  const servedGrams = netGrams !== null ? applyServingPhotoScale(netGrams, photoScale) : null;
+  const servedKcal = servedGrams !== null ? Math.round(servedGrams * pot.kcal_per_g) : null;
+  // The model's proposal, priced — what "Use …" would put in effect. This
+  // is a PREVIEW of a write that has not happened: `photoScale` is still
+  // null while it shows, so nothing here is logged until the tap.
+  const proposedGrams =
+    netGrams !== null && photoAdjustment !== null
+      ? applyServingPhotoScale(netGrams, photoAdjustment.multiplier)
+      : null;
+  const proposedKcal = proposedGrams !== null ? Math.round(proposedGrams * pot.kcal_per_g) : null;
+
+  /**
+   * Take a photo of this portion and ask the model how it differs from the
+   * pot's average. Never writes anything: the result lands in
+   * `photoAdjustment` and the owner taps either way (see the module rule —
+   * the model never writes to the log).
+   *
+   * `expo-image-picker`'s `launchCameraAsync` rather than an in-app
+   * `CameraView` (which is what PotIngredientsPhotoScreen uses): this is a
+   * form screen mid-log with the keyboard possibly up, and handing off to
+   * the OS camera app for one frame is a tap-and-return — no viewfinder to
+   * manage, no overlay competing with the form, and no second reason for
+   * this route to hold a camera permission screen. The manifest already
+   * declares `android.permission.CAMERA` and expo-image-picker's plugin
+   * already adds it, so this is not a native change.
+   */
+  const handlePhotoThisPortion = async () => {
+    if (netGrams === null || photoBusy) return;
+
+    if (!isAiConfigured()) {
+      setPhotoError(AI_UNAVAILABLE_MESSAGE);
+      return;
+    }
+
+    setPhotoError(null);
+    setPhotoAdjustment(null);
+    setPhotoScale(null);
+
+    let assets: ImagePicker.ImagePickerAsset[];
+    try {
+      const permission = await ImagePicker.requestCameraPermissionsAsync();
+      if (!permission.granted) {
+        setPhotoError('Joule needs camera access to photograph this portion. You can still log the weighed amount.');
+        return;
+      }
+      // quality 0.5 — this photo is judged for composition, not read for
+      // text, so it is the one AI path that can afford to be cheap. Base64
+      // is what `runServingPhotoAdjust` sends inline.
+      const shot = await ImagePicker.launchCameraAsync({ base64: true, quality: 0.5 });
+      if (shot.canceled) return;
+      assets = shot.assets;
+    } catch (e) {
+      setPhotoError(e instanceof Error ? e.message : String(e));
+      return;
+    }
+
+    const base64 = assets[0]?.base64;
+    if (!base64) {
+      setPhotoError("That photo couldn't be read. The weighed amount above still logs as normal.");
+      return;
+    }
+
+    setPhotoBusy(true);
+    try {
+      const result = await runServingPhotoAdjust(base64, {
+        potName: pot.name,
+        perGram: {
+          kcal: pot.kcal_per_g,
+          protein_g: pot.protein_per_g,
+          carbs_g: pot.carbs_per_g,
+          fat_g: pot.fat_per_g,
+        },
+      });
+
+      if (!result.ok) {
+        // The exhaustive mapper, not a local ternary: a ternary would
+        // silently collapse the proxy-specific reasons into the generic
+        // network copy. Same convention as PotIngredientsPhotoScreen.
+        setPhotoError(describeAiFailure('meal_photo', result));
+        return;
+      }
+
+      // A 1.0 answer is a real answer — "this looks like an average
+      // serving" (or "I couldn't judge it"), not a failure — so it is
+      // shown like any other, with its reason. The block below offers
+      // Keep, and Keep is the default anyway.
+      setPhotoAdjustment(result.adjustment);
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
   const fatCheck = potFatPlausibility(pot);
   const showFatNote = fatCheck.flagged && fatNoteDismissed === false;
 
   return (
-    <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoidingView style={styles.screen} behavior={MODAL_KEYBOARD_BEHAVIOR}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
         <View style={styles.titleRow}>
           <Text style={styles.title}>{pot.name}</Text>
@@ -855,10 +1196,90 @@ export function PotLogServingScreen() {
           <Text style={styles.unit}>g</Text>
         </View>
 
-        {netGrams !== null && (
+        {servedGrams !== null && (
           <Text style={styles.netGramsText}>
-            {mode === 'container' ? `= ${Math.round(netGrams)}g of food · ` : ''}≈ {estimatedKcal} kcal
+            {mode === 'container' ? `= ${Math.round(servedGrams)}g of food · ` : ''}≈ {servedKcal} kcal
+            {photoScale !== null ? ` after ${formatPhotoScale(photoScale)}` : ''}
           </Text>
+        )}
+
+        {/* ── Serving photo — "nudge the pot's average" ────────────────
+            The pot's kcal/g is a batch average and a serving is rarely an
+            average one: a plate that came out mostly chicken, priced at the
+            batch average, is the complaint this answers. The photo never
+            replaces the basis, it only says how far THIS serving sits from
+            it, and only the owner's tap puts a number in the write.
+
+            Three states, and the third is the point: Idle → a proposal
+            with a before/after and the reason in one sentence → accepted,
+            collapsed to a single line naming what is in effect. "Keep"
+            returns to the pot's own number, and is what an untouched
+            screen logs. */}
+        {servedGrams !== null && (
+          <View style={styles.photoBlock}>
+            {photoBusy ? (
+              <View style={styles.photoBusyRow}>
+                <ActivityIndicator color={colors.textSecondary} />
+                <Text style={styles.hintSmall}>Looking at this portion…</Text>
+              </View>
+            ) : photoAdjustment === null ? (
+              /* Idle — either not tried yet, or tried and then kept. When a
+                 scale is in effect this row is the way back to the
+                 average, so it stays reachable rather than disappearing. */
+              <Pressable
+                onPress={() => void handlePhotoThisPortion()}
+                style={styles.photoButton}
+                accessibilityRole="button"
+              >
+                <Text style={styles.photoButtonText}>
+                  {photoScale !== null ? 'Photograph again' : '📷 Photo this portion'}
+                </Text>
+              </Pressable>
+            ) : (
+              /* A proposal is on screen. Nothing below is logged until one
+                 of these two is tapped — and if neither is, `photoScale`
+                 stays null and the pot's average is what gets written. */
+              <>
+                <Text style={styles.photoLine}>
+                  Pot&apos;s average — {averageKcal} kcal
+                </Text>
+                <Text style={styles.photoLineStrong}>
+                  From photo — {proposedKcal} kcal{'  '}
+                  <Text style={styles.photoScaleMark}>{formatPhotoScale(photoAdjustment.multiplier)}</Text>
+                </Text>
+                {/* The reason is the whole point of asking for one: it is
+                    what lets the owner disagree usefully ("no, that plate
+                    had less rice") instead of trusting a bare number. */}
+                <Text style={styles.photoReason}>{photoAdjustment.reason}</Text>
+                <Text style={styles.photoConfidence}>{confidenceLabel(photoAdjustment.confidence)}</Text>
+                <View style={styles.photoActions}>
+                  <Pressable
+                    onPress={() => setPhotoScale(photoAdjustment.multiplier)}
+                    style={styles.photoUseButton}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.photoUseButtonText}>Use {proposedKcal}</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => setPhotoAdjustment(null)}
+                    style={styles.photoKeepButton}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.photoKeepButtonText}>Keep {averageKcal}</Text>
+                  </Pressable>
+                </View>
+              </>
+            )}
+
+            {photoScale !== null && photoAdjustment === null && (
+              <Text style={styles.hintSmall}>
+                Using {formatPhotoScale(photoScale)} from the photo for this serving — the pot&apos;s own
+                kcal/g is unchanged.
+              </Text>
+            )}
+
+            {photoError && <Text style={styles.errorText}>{photoError}</Text>}
+          </View>
         )}
 
         {/* Overrun (task brief: "serving more than the computed remainder
@@ -868,7 +1289,7 @@ export function PotLogServingScreen() {
             scale wins and the full amount above logs regardless; this
             just explains why the pot's own estimate is about to floor at
             zero rather than go negative. */}
-        {netGrams !== null && netGrams > pot.remaining_g && (
+        {servedGrams !== null && servedGrams > pot.remaining_g && (
           <Text style={styles.hintSmall}>
             That&apos;s more than this pot&apos;s estimated {Math.round(pot.remaining_g)}g left — the batch was
             plainly bigger than the estimate. The full amount above will be logged; the pot&apos;s own estimate will
@@ -1181,6 +1602,96 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     marginTop: spacing.sm,
   },
+  // ── Serving photo ───────────────────────────────────────────────────
+  // Flat surfaces with a hairline border, per cardStyle.ts — this is a
+  // neutral nudge (PRD §10: no red, no scolding), so it reads as one of
+  // the screen's own panels, not as an alert about the serving.
+  photoBlock: {
+    marginTop: spacing.md,
+    backgroundColor: colors.surface,
+    borderRadius: radii.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  photoBusyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  photoButton: {
+    alignSelf: 'flex-start',
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    borderRadius: radii.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    minHeight: minTouchTarget,
+    justifyContent: 'center',
+  },
+  photoButtonText: {
+    ...type.body,
+    color: colors.accent,
+  },
+  photoLine: {
+    ...type.body,
+    ...numeric,
+    color: colors.textSecondary,
+  },
+  photoLineStrong: {
+    ...type.bodyStrong,
+    ...numeric,
+    color: colors.text,
+    marginTop: spacing.xs,
+  },
+  photoScaleMark: {
+    ...type.small,
+    ...numeric,
+    color: colors.textTertiary,
+  },
+  photoReason: {
+    ...type.small,
+    color: colors.textSecondary,
+    marginTop: spacing.xs,
+  },
+  photoConfidence: {
+    ...type.caption,
+    color: colors.textTertiary,
+    marginTop: spacing.xs,
+  },
+  photoActions: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginTop: spacing.sm,
+  },
+  photoUseButton: {
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    borderRadius: radii.sm,
+    backgroundColor: colors.accent,
+    minHeight: minTouchTarget,
+    justifyContent: 'center',
+  },
+  photoUseButtonText: {
+    ...type.bodyStrong,
+    ...numeric,
+    color: colors.background,
+  },
+  photoKeepButton: {
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    borderRadius: radii.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    minHeight: minTouchTarget,
+    justifyContent: 'center',
+  },
+  photoKeepButtonText: {
+    ...type.body,
+    ...numeric,
+    color: colors.text,
+  },
   actions: {
     flexDirection: 'row',
     justifyContent: 'flex-end',
@@ -1257,18 +1768,29 @@ const styles = StyleSheet.create({
   // Share-a-pot sheet (src/lib/potShare.ts). Deliberately plain: no accent
   // colour on the code itself, no "success" green, nothing that reads as a
   // reward — this is a utility, not a milestone (PRD §10).
-  shareOverlay: {
+  shareBackdrop: {
     flex: 1,
     backgroundColor: colors.overlay,
-    justifyContent: 'center',
-    padding: spacing.lg,
+    justifyContent: 'flex-end',
   },
-  shareCard: {
+  // Same chrome as MealTypeSheet / SaveTemplateSheet / InputMethodMenu: a
+  // `colors.surface` panel with top-only radii and a grabber. The sheet's
+  // own bottom padding is applied inline from `insets.bottom` — see the
+  // render site.
+  shareSheet: {
     backgroundColor: colors.surface,
-    borderRadius: radii.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    padding: spacing.lg,
+    borderTopLeftRadius: radii.lg,
+    borderTopRightRadius: radii.lg,
+    paddingTop: spacing.sm,
+    paddingHorizontal: spacing.md,
+  },
+  shareGrabber: {
+    alignSelf: 'center',
+    width: 36,
+    height: 4,
+    borderRadius: radii.pill,
+    backgroundColor: colors.border,
+    marginBottom: spacing.md,
   },
   shareTitle: {
     ...type.h2,

@@ -110,3 +110,98 @@ function isFoodEstimateItem(value: unknown): value is FoodEstimateItem {
     typeof v.assumptions === 'string'
   );
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// SERVING-PHOTO CONTRACT — a SECOND, much smaller contract, sibling to
+// the food one above.
+//
+// A pot's kcal_per_g is a BATCH AVERAGE. When the user serves a portion
+// that isn't average (more chicken, less rice than the batch), the batch
+// average misprices that serving. The photo's whole job is to answer one
+// question: "how does this portion differ from the batch average?" — so
+// it returns a single bounded multiplier plus a one-sentence reason, and
+// nothing else. It deliberately does NOT return grams or macros: the pot's
+// per-gram values remain the only source of truth, and this only scales
+// how much of that basis this one serving represents.
+//
+// ⚠️ THE BOUND IS OURS, NOT THE MODEL'S. The prompt asks for an honest
+// number, but the schema cannot enforce a range and a model can return
+// 2.1. `clampServingPhotoScale` is the safety rail that stops a bad
+// response from doubling someone's dinner — it is applied on the way in
+// (runs.ts) AND again on the way to the DB (potActions), because the
+// bound is a property of what this app is willing to write, not of what
+// any particular response happened to say.
+// ═══════════════════════════════════════════════════════════════════════
+
+/** One serving-photo adjustment as the model reports it, before clamping. */
+export type ServingPhotoAdjustment = {
+  /**
+   * How this portion compares to the pot's batch average, as a factor.
+   * 1.0 means "looks like an average serving". The model's raw guess —
+   * clamped by `clampServingPhotoScale` before anything uses it.
+   */
+  multiplier: number;
+  /**
+   * One sentence naming which component is over/under-represented, shown
+   * to the user verbatim.
+   *
+   * ⚠️ This string is NEVER STORED — only `photo_scale` reaches the
+   * database (food_entry.photo_scale). That is deliberate, and it is the
+   * same rule ConfirmSheet's `assumptions` follow: this is the sentence
+   * shown at the moment of the decision, explaining the number the user is
+   * about to accept, not a fact about the entry. Persisting it would
+   * invent a historical claim ("the model said the plate was mostly
+   * chicken") that later edits to the entry would make untrue, and there
+   * is nothing in the app that would read it back. The decision it
+   * justified is already recorded — as the multiplier.
+   */
+  reason: string;
+  confidence: 'high' | 'medium' | 'low';
+};
+
+/**
+ * Lower rail. A portion can look lighter than the batch average, but a
+ * photo of a plate is a rough instrument — 0.7 is as far as this app is
+ * willing to let one drag a serving down.
+ */
+export const SERVING_PHOTO_MIN_SCALE = 0.7;
+
+/** Upper rail — see `SERVING_PHOTO_MIN_SCALE`. Symmetric on purpose. */
+export const SERVING_PHOTO_MAX_SCALE = 1.4;
+
+/** The serving-photo contract above, as a JSON Schema node (same dialect as FOOD_RESPONSE_SCHEMA). */
+export const SERVING_PHOTO_RESPONSE_SCHEMA = {
+  type: 'object',
+  properties: {
+    multiplier: { type: 'number' },
+    reason: { type: 'string' },
+    confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
+  },
+  required: ['multiplier', 'reason', 'confidence'],
+} as const;
+
+/** Runtime guard — same rationale as `isStructuredFoodResponse` above. */
+export function isServingPhotoResponse(value: unknown): value is ServingPhotoAdjustment {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return (
+    typeof v.multiplier === 'number' &&
+    typeof v.reason === 'string' &&
+    (v.confidence === 'high' || v.confidence === 'medium' || v.confidence === 'low')
+  );
+}
+
+/**
+ * Clamps a model-supplied multiplier into `[SERVING_PHOTO_MIN_SCALE,
+ * SERVING_PHOTO_MAX_SCALE]`. A total function, deliberately: there is no
+ * input for which returning "no adjustment" is not the right answer.
+ *
+ * NaN and ±Infinity fall back to 1.0 rather than being clamped, because
+ * `Math.min`/`Math.max` propagate NaN — a plain clamp would turn a
+ * malformed response into a NaN gram weight and write it to the log. 1.0
+ * means "the pot's average", i.e. exactly today's behaviour.
+ */
+export function clampServingPhotoScale(raw: number): number {
+  if (!Number.isFinite(raw)) return 1;
+  return Math.min(SERVING_PHOTO_MAX_SCALE, Math.max(SERVING_PHOTO_MIN_SCALE, raw));
+}

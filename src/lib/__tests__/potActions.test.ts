@@ -47,6 +47,7 @@ import {
   dismissFatPlausibilityNote,
   resetPotFatNoteTableForTesting,
   isWeighedPot,
+  applyServingPhotoScale,
   finishPot,
   reopenPot,
   duplicatePotForCookAgain,
@@ -225,6 +226,143 @@ describe('logPotServing — end-to-end tare/container equivalence and bookkeepin
 
     const containers = await getContainers(db);
     expect(containers.find((c) => c.id === container.id)?.use_count).toBe(0);
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════
+// SERVING-PHOTO NUDGE (schema v9) — "nudge the pot's average".
+//
+// The load-bearing property: scaling GRAMS rather than only kcal. The
+// pot's kcal/g is a per-gram basis, so a denser portion is more
+// equivalent grams of the same basis — and keeping
+// `kcal === grams × pot.kcal_per_g` true is what stops the Data health
+// arithmetic scan from flagging every nudged row as corrupt. The pot's
+// own basis must come out of this untouched: a photo adjusts one serving,
+// never the batch.
+// ═══════════════════════════════════════════════════════════════════════
+
+describe('applyServingPhotoScale', () => {
+  it('is the identity for undefined and null — a plain weighed serving', () => {
+    expect(applyServingPhotoScale(300)).toBe(300);
+    expect(applyServingPhotoScale(300, null)).toBe(300);
+  });
+
+  it('scales the grams, rounding to a tenth of a gram', () => {
+    expect(applyServingPhotoScale(300, 1.25)).toBe(375);
+    expect(applyServingPhotoScale(333, 1.25)).toBe(416.3); // 416.25 → .3
+  });
+
+  it('clamps internally, so a caller may pass a raw model multiplier', () => {
+    // 300 × 1.4, not 300 × 2.1 — the bound is applied here as well as at
+    // the AI boundary, because it belongs to what this app will write.
+    expect(applyServingPhotoScale(300, 2.1)).toBe(420);
+    expect(applyServingPhotoScale(300, 0.1)).toBe(210);
+  });
+
+  it('falls back to the un-nudged weight for a non-finite multiplier', () => {
+    expect(applyServingPhotoScale(300, NaN)).toBe(300);
+    expect(applyServingPhotoScale(300, Infinity)).toBe(300);
+  });
+});
+
+describe('logPotServing — serving-photo nudge (schema v9)', () => {
+  let db: Database;
+  beforeEach(async () => {
+    db = await freshDb();
+    await potRepo.createPot(db, {
+      id: 'pot1',
+      name: 'Rice & dal',
+      created_at: 1000,
+      total_weight_g: 2000,
+      // kcal_per_g = 1.5
+      ingredients: [{ name: 'everything', grams: 2000, kcal: 3000, protein_g: 200, carbs_g: 300, fat_g: 60 }],
+    });
+  });
+
+  it('a photoScale of 1.25 on a 300 g serving writes 375 g, keeps kcal === grams × kcal_per_g, and records the multiplier', async () => {
+    const result = await logPotServing(db, {
+      potId: 'pot1',
+      date: '2026-08-01',
+      mode: 'tared',
+      scaleReadingG: 300,
+      photoScale: 1.25,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.entry.grams).toBe(375);
+    expect(result.entry.kcal).toBeCloseTo(375 * 1.5, 10);
+    expect(result.entry.photo_scale).toBe(1.25);
+    // The identity the Data health arithmetic scan checks.
+    expect(result.entry.kcal).toBeCloseTo(result.entry.grams * result.pot.kcal_per_g!, 10);
+  });
+
+  it('leaves the pot itself untouched — a photo adjusts one serving, never the batch', async () => {
+    const before = await potRepo.getPot(db, 'pot1');
+    await logPotServing(db, {
+      potId: 'pot1',
+      date: '2026-08-01',
+      mode: 'tared',
+      scaleReadingG: 300,
+      photoScale: 1.25,
+    });
+    const after = await potRepo.getPot(db, 'pot1');
+
+    expect(after?.kcal_per_g).toBe(before?.kcal_per_g);
+    expect(after?.protein_per_g).toBe(before?.protein_per_g);
+    expect(after?.carbs_per_g).toBe(before?.carbs_per_g);
+    expect(after?.fat_per_g).toBe(before?.fat_per_g);
+    expect(after?.total_weight_g).toBe(before?.total_weight_g);
+  });
+
+  it('drops remaining_g by the SCALED amount — a denser portion did take more of the pot', async () => {
+    const result = await logPotServing(db, {
+      potId: 'pot1',
+      date: '2026-08-01',
+      mode: 'tared',
+      scaleReadingG: 300,
+      photoScale: 1.25,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.pot.remaining_g).toBe(2000 - 375);
+  });
+
+  it('records the un-nudged measurement in tare_g / the scale reading — the scale really was what it was', async () => {
+    const result = await logPotServing(db, {
+      potId: 'pot1',
+      date: '2026-08-01',
+      mode: 'tared',
+      scaleReadingG: 300,
+      photoScale: 1.25,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.entry.tare_g).toBe(0);
+    expect(result.entry.grams).toBe(375);
+  });
+
+  it('clamps an out-of-range multiplier at the write path too', async () => {
+    const result = await logPotServing(db, {
+      potId: 'pot1',
+      date: '2026-08-01',
+      mode: 'tared',
+      scaleReadingG: 300,
+      photoScale: 2.1,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.entry.grams).toBe(420); // 300 × 1.4
+    expect(result.entry.photo_scale).toBe(2.1); // stored verbatim: what the owner saw and accepted
+  });
+
+  it('with no photoScale, behaves exactly as before the column existed', async () => {
+    const result = await logPotServing(db, { potId: 'pot1', date: '2026-08-01', mode: 'tared', scaleReadingG: 300 });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.entry.grams).toBe(300);
+    expect(result.entry.kcal).toBeCloseTo(450, 10);
+    expect(result.entry.photo_scale).toBeNull();
   });
 });
 

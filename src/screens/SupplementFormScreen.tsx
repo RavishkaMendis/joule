@@ -11,13 +11,14 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useEffect, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, numeric, radii, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
+import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
 import * as supplementRepo from '../db/repositories/supplementRepo';
 import { createSupplement, updateSupplement, deleteSupplement } from '../lib/supplements/supplementActions';
 import { parseSchedule, type ScheduleSpec } from '../lib/supplements/schedule';
@@ -141,7 +142,7 @@ export function SupplementFormScreen() {
   }
 
   return (
-    <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoidingView style={styles.screen} behavior={MODAL_KEYBOARD_BEHAVIOR}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
         <Text style={styles.title}>{isEditing ? 'Edit supplement' : 'New supplement'}</Text>
 

@@ -17,6 +17,11 @@ import type { PotIngredientDraftParam } from './navigation';
 import type { CascadeMissReason, CascadeResult } from './foodSources/lookupCascade';
 import { parseRequiredNumber } from './numericInput';
 import { isAtLeastAsConfident } from './confidenceLabels';
+// The serving-photo bound lives with the model contract it describes
+// (ai/schema.ts) so there is exactly one definition of it; this import is
+// to a pure module with no transport dependency, and it is used only to
+// re-enforce that bound on the write path — see applyServingPhotoScale.
+import { clampServingPhotoScale } from './ai/schema';
 
 export type NewPotInput = {
   name: string;
@@ -894,6 +899,38 @@ export function computeNetServingGrams(
   return { ok: true, netGrams };
 }
 
+/**
+ * Applies a serving photo's bounded correction to an already-net serving
+ * weight. Returns the scaled grams, rounded to 0.1g (the same precision
+ * `scaleFromPer100g` works at, and finer than any kitchen scale reads).
+ *
+ * Deliberately SEPARATE from `computeNetServingGrams` above, and kept
+ * separate: that function resolves a MEASURED quantity (what the scale
+ * showed, minus a known container) and must stay trivially auditable.
+ * This one applies a JUDGEMENT — the model's read of whether this portion
+ * matches the batch average — which is a different kind of number with a
+ * different failure mode, and mixing the two would make it impossible to
+ * test one without the other.
+ *
+ * Why scale GRAMS rather than only kcal: the pot's kcal/g is a per-gram
+ * basis, so a serving that is "more chicken, less rice" represents more
+ * of the batch's energy in the same mass. Expressing that as more
+ * equivalent grams keeps `kcal === grams × pot.kcal_per_g` true for the
+ * row, which is the identity the Data health arithmetic scan checks — a
+ * row with scaled kcal but unscaled grams would be flagged as corrupt.
+ * `remaining_g` therefore drops by the scaled amount too, which is honest:
+ * a denser portion did take more of the pot.
+ *
+ * ⚠️ Clamped HERE as well as at the AI boundary (see
+ * `clampServingPhotoScale`). The bound belongs to what this app is
+ * willing to write to the log, so it is enforced on the write path, not
+ * trusted to have been applied upstream.
+ */
+export function applyServingPhotoScale(netGrams: number, scale?: number | null): number {
+  if (scale === undefined || scale === null) return netGrams;
+  return Math.round(netGrams * clampServingPhotoScale(scale) * 10) / 10;
+}
+
 export type LogServingArgs = {
   potId: string;
   date: string;
@@ -917,6 +954,17 @@ export type LogServingArgs = {
    * logged against a PAST day has no meaningful "what time is it now".
    */
   mealType?: MealType | null;
+  /**
+   * Schema v9. The serving photo's bounded multiplier for THIS serving,
+   * if the user took a photo and tapped "Use" (PotLogServingScreen's
+   * portion-nudge block). Absent/null is the default and means "price it
+   * at the pot's average" — byte-identical to the behaviour before this
+   * feature existed.
+   *
+   * Applied to the net grams by `applyServingPhotoScale` below — never to
+   * the pot itself, and never re-derived afterwards.
+   */
+  photoScale?: number | null;
 };
 
 /**
@@ -952,15 +1000,23 @@ export async function logPotServing(
   }
 
   const tareG = args.mode === 'tared' ? 0 : (args.containerTareG ?? 0);
+  // The photo's correction is applied to the net grams BEFORE the repo
+  // ever sees them, so `servedGrams * kcal_per_g` and the remaining_g
+  // decrement in potRepo.logServing are both correct without knowing this
+  // happened (see potRepo.logServing's photoScale note). `tare_g` records
+  // the un-nudged measurement and stays untouched — the scale reading
+  // really was what it was.
+  const servedGrams = applyServingPhotoScale(weighed.netGrams, args.photoScale);
 
   const result = await potRepo.logServing(db, {
     potId: args.potId,
-    grams: weighed.netGrams,
+    grams: servedGrams,
     entryId: generateId('entry'),
     date: args.date,
     loggedAt,
     tareG,
     mealType: args.mealType ?? null,
+    photoScale: args.photoScale ?? null,
     // Handed to the repo rather than touched here afterwards, so the
     // container bump commits or rolls back with the serving it belongs to
     // (see potRepo.logServing). Only meaningful in container mode — a

@@ -47,6 +47,24 @@
 // The checksum is a truncated-paste tripwire: a code that lost its tail
 // somewhere in a copy/paste fails loudly here instead of importing a pot
 // with three of its eight ingredients and no complaint.
+//
+// ─── What a code deliberately does NOT carry ───
+//
+// The vessel (dish/bowl tare) is not in the payload, and v1 stays v1. Two
+// reasons, either of which is sufficient:
+//
+//   1. There is nothing to carry. A pot never stores its vessel —
+//      `total_weight_g` is already NET of it (see PotLogServingScreen's
+//      "weigh this pot first" branch, which subtracts before the write).
+//      So the recipient already gets the correct cooked weight, and a
+//      vessel field would only be the sender's own kitchen inventory.
+//   2. It is device-local by nature. "Large glass bowl (680g)" is a fact
+//      about the sender's cupboard, not about the recipe; importing it into
+//      a second phone's saved-vessel list would be a guess dressed as data.
+//
+// Decode therefore needs no extra tolerance — it never sees the field. And
+// because the weight it does carry is net, both sides agree on the number
+// that actually matters.
 // ═══════════════════════════════════════════════════════════════════════
 
 import type { EntryConfidence, PotRow } from '../db/types';

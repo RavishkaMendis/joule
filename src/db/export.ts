@@ -101,6 +101,7 @@ const TABLE_COLUMNS = {
     'meal_group_id',
     'meal_name',
     'tare_g',
+    'photo_scale',
   ],
   saved_food: [
     'id',

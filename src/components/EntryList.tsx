@@ -46,7 +46,7 @@ import { Pressable, Text, View, StyleSheet } from 'react-native';
 import Swipeable from 'react-native-gesture-handler/Swipeable';
 import { colors, numeric, radii, spacing, type } from '../lib/theme';
 import { confidenceStripe } from '../lib/cardStyle';
-import { confidenceRank } from '../lib/confidenceLabels';
+import { confidenceRank, formatPhotoScale } from '../lib/confidenceLabels';
 import type { EntryConfidence, FoodEntryRow, MealType } from '../db/types';
 import { type MealGroup } from '../lib/mealGrouping';
 import { groupEntriesBySection, type MealSection } from '../lib/mealSections';
@@ -69,6 +69,31 @@ function worstConfidence(members: FoodEntryRow[]): EntryConfidence {
 /** The leading confidence stripe (design/Main.dc.html) — a 3px rounded bar, fill = confidence tier. The one confidence signal per row; SourceIcon stays neutral so the two don't duplicate each other. */
 function ConfidenceStripe({ confidence }: { confidence: EntryConfidence }) {
   return <View style={[confidenceStripe, { backgroundColor: colors.confidence[confidence] }]} />;
+}
+
+/**
+ * "×1.25 from photo" — shown on a pot serving whose grams were nudged by a
+ * serving photo (FoodEntryRow.photo_scale; see the serving-photo section of
+ * PotLogServingScreen).
+ *
+ * The confidence stripe is deliberately NOT moved for one of these: the
+ * ladder means "how good is the pot's per-gram basis", and a photo
+ * adjustment doesn't change that basis — it reports how this one serving
+ * sat against it. So the stripe stays where it was and this badge carries
+ * the difference instead. Without it a nudged serving would look exactly
+ * like a plain weighed one, and the one number that isn't a scale reading
+ * would be the one number with nothing marking it.
+ *
+ * `null` for every entry that never had one, which is every entry from
+ * every other source and every pre-v9 row — nothing renders.
+ */
+function PhotoScaleBadge({ scale }: { scale: number | null }) {
+  if (scale === null) return null;
+  return (
+    <Text style={styles.photoScaleBadge} numberOfLines={1}>
+      {formatPhotoScale(scale)} from photo
+    </Text>
+  );
 }
 
 type Props = {
@@ -245,9 +270,12 @@ function StandaloneRow({
         <ConfidenceStripe confidence={entry.confidence} />
         <SourceIcon source={entry.source} confidence={entry.confidence} />
         <View style={styles.rowMiddle}>
-          <Text style={styles.rowName} numberOfLines={1}>
-            {entry.name}
-          </Text>
+          <View style={styles.rowNameLine}>
+            <Text style={styles.rowName} numberOfLines={1}>
+              {entry.name}
+            </Text>
+            <PhotoScaleBadge scale={entry.photo_scale} />
+          </View>
           <Text style={styles.rowMacros}>
             {Math.round(entry.grams)}g · P{Math.round(entry.protein_g)} C{Math.round(entry.carbs_g)} F
             {Math.round(entry.fat_g)}
@@ -339,9 +367,12 @@ function GroupedRow({
               <ConfidenceStripe confidence={member.confidence} />
               <SourceIcon source={member.source} confidence={member.confidence} />
               <View style={styles.rowMiddle}>
-                <Text style={styles.rowName} numberOfLines={1}>
-                  {member.name}
-                </Text>
+                <View style={styles.rowNameLine}>
+                  <Text style={styles.rowName} numberOfLines={1}>
+                    {member.name}
+                  </Text>
+                  <PhotoScaleBadge scale={member.photo_scale} />
+                </View>
                 <Text style={styles.rowMacros}>
                   {Math.round(member.grams)}g · P{Math.round(member.protein_g)} C{Math.round(member.carbs_g)} F
                   {Math.round(member.fat_g)}
@@ -409,9 +440,28 @@ const styles = StyleSheet.create({
   rowMiddle: {
     flex: 1,
   },
+  // Name + badge share a line. `flexShrink` on the name (below) lets a long
+  // dish name truncate rather than pushing the badge off the row; the badge
+  // is one short fixed phrase and RN's default flexShrink: 0 keeps it whole.
+  rowNameLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
   rowName: {
     ...type.body,
     color: colors.text,
+    flexShrink: 1,
+  },
+  photoScaleBadge: {
+    ...type.small,
+    ...numeric,
+    color: colors.textSecondary,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    borderRadius: radii.sm,
+    paddingHorizontal: spacing.xs,
+    paddingVertical: 1,
   },
   rowMacros: {
     ...type.small,

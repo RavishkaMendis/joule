@@ -25,11 +25,12 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, FlatList, KeyboardAvoidingView, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
+import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
 import { colors, minTouchTarget, radii, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
 import * as workoutExerciseRepo from '../db/repositories/workoutExerciseRepo';
@@ -164,7 +165,15 @@ export function WorkoutExercisePickerScreen() {
   const exactNameExists = results.some((e) => e.name.toLowerCase() === query.trim().toLowerCase());
 
   return (
-    <View style={styles.screen}>
+    // MODAL_KEYBOARD_BEHAVIOR: App.tsx registers this route
+    // `presentation: 'modal'`, so on Android it is a separate native
+    // window that the app-level windowSoftInputMode "resize" never
+    // reaches (keyboardBehavior.ts). Without it, the search field's
+    // `autoFocus` raises the keyboard the moment this screen opens and
+    // the "+ Add ... as a custom exercise" button below the list sits
+    // under it — the search-then-add flow, which is the only way a new
+    // exercise gets created, dead-ends on the last tap.
+    <KeyboardAvoidingView style={styles.screen} behavior={MODAL_KEYBOARD_BEHAVIOR}>
       <TextInput
         style={styles.searchInput}
         value={query}
@@ -231,6 +240,7 @@ export function WorkoutExercisePickerScreen() {
         ListHeaderComponent={query.trim().length > 0 ? <Text style={styles.sectionLabel}>Results</Text> : null}
         ListEmptyComponent={<Text style={styles.emptyHint}>No matches — add it as a custom exercise below.</Text>}
         contentContainerStyle={styles.listContent}
+        keyboardDismissMode="on-drag"
       />
 
       {query.trim().length > 0 && !exactNameExists && (
@@ -238,7 +248,7 @@ export function WorkoutExercisePickerScreen() {
           <Text style={styles.addCustomText}>{adding ? 'Adding…' : `+ Add "${query.trim()}" as a custom exercise`}</Text>
         </Pressable>
       )}
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 

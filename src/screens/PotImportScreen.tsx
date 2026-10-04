@@ -27,12 +27,13 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, radii, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
+import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
 import * as potRepo from '../db/repositories/potRepo';
 import {
   computePotConfidenceSummary,
@@ -131,8 +132,8 @@ export function PotImportScreen() {
   const confidence = decoded ? computePotConfidenceSummary(decoded.ingredients) : null;
 
   return (
-    <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+    <KeyboardAvoidingView style={styles.screen} behavior={MODAL_KEYBOARD_BEHAVIOR}>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
         <Text style={styles.intro}>
           Paste a pot code someone sent you. Nothing is added to your pots until you&apos;ve seen what it contains and
           chosen to import it.

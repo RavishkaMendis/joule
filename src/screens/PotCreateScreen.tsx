@@ -39,7 +39,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useEffect, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
@@ -47,6 +47,7 @@ import type { PotIngredientDraftParam, RootStackParamList } from '../lib/navigat
 import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
 import { accentBorderedCard, surfaceCard } from '../lib/cardStyle';
 import { getDatabase } from '../lib/db';
+import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
 import {
   createPot,
   updatePot,
@@ -183,6 +184,20 @@ export function PotCreateScreen() {
   // instance (a fresh navigate() with a different potId would be a
   // different screen instance).
   const [potId] = useState(route.params?.potId);
+  // Quick-pot mode (see navigation.ts's `quick` doc): a PRESENTATION switch,
+  // nothing more. The same validators, the same save call, the same required
+  // cooked weight. It reorders the screen around the one flow the household's
+  // second cook will actually use — name, photograph the finished pot, weigh
+  // it, save — and moves the detailed flow's long "why" paragraphs and its
+  // oil/spice scaffolding behind a disclosure, without removing any of them.
+  const quick = route.params?.quick === true;
+  // The weight basis for this pot's rows, and therefore for the grams label
+  // on every row: a quick pot is a COOKED pot (its photo is of the finished
+  // dish), everything else is the original raw-ingredient flow. PRD §7.5 —
+  // 100g raw basmati ≈ 300g cooked — so this label is the difference between
+  // a correct pot and one that is ~3x out for every serving it ever logs.
+  const potBasis: 'raw' | 'cooked' = quick ? 'cooked' : 'raw';
+  const [showWhy, setShowWhy] = useState(false);
   const [name, setName] = useState('');
   const [cookedWeightG, setCookedWeightG] = useState('');
   const [ingredients, setIngredients] = useState<IngredientDraft[]>(() => {
@@ -350,6 +365,26 @@ export function PotCreateScreen() {
     validIngredients.length > 0 &&
     !hasIncompleteIngredient;
 
+  // Why Save is disabled, in one sentence. A disabled button with no
+  // explanation reads as broken — and in quick mode this is reachable on
+  // the first screenful, before anything has been typed, which is exactly
+  // where "nothing happens when I tap Create pot" would end the feature.
+  //
+  // Deliberately coarse: a ROW that fails validation already explains
+  // itself in its own note below the fields (the density and Atwater
+  // blocks above), so this only names the conditions those notes cannot
+  // speak for — a missing name, a bad cooked weight, an empty pot.
+  // Reported in fix-order, so it always names the next thing to do.
+  const saveBlockReason = (() => {
+    if (loadingExisting) return 'Loading this pot…';
+    if (name.trim().length === 0) return 'Name the pot to save it.';
+    if (!cookedWeightValid) return 'Cooked weight must be greater than zero, or left blank.';
+    if (validIngredients.length === 0)
+      return 'Add at least one ingredient — a pot with no ingredients has no calories per gram.';
+    if (hasIncompleteIngredient) return 'Every ingredient needs its weight, calories and macros filled in.';
+    return null;
+  })();
+
   // Live preview of the pot's own honesty measure (task brief "the pot's
   // own honesty") as ingredients are added/scanned — lets the user see
   // in-the-moment whether scanning one more row is worth the effort,
@@ -424,7 +459,7 @@ export function PotCreateScreen() {
   }
 
   return (
-    <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoidingView style={styles.screen} behavior={MODAL_KEYBOARD_BEHAVIOR}>
       <ScrollView
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
@@ -442,7 +477,9 @@ export function PotCreateScreen() {
         <Text style={styles.subtitle}>
           {potId
             ? 'Total kcal and macros are what every serving is valued from.'
-            : 'Log the batch once. Every serving after is just a weight.'}
+            : quick
+              ? 'Photograph the cooked pot. Every serving after is just a weight.'
+              : 'Log the batch once. Every serving after is just a weight.'}
         </Text>
 
         <Text style={styles.label}>Pot name</Text>
@@ -453,6 +490,28 @@ export function PotCreateScreen() {
           placeholder="e.g. Chicken &amp; dal batch"
           placeholderTextColor={colors.textTertiary}
         />
+
+        {/* Quick door: the one action that populates this pot, up top where
+            the second cook will find it. It opens the SAME ingredients-photo
+            screen as the detailed flow, with `basis: 'cooked'` — which is what
+            swaps the model's prompt to the cooked-pot one and stamps the rows
+            it returns as cooked weights. */}
+        {quick && (
+          <View style={styles.quickDoor}>
+            <Pressable
+              onPress={() => navigation.navigate('PotIngredientsPhoto', { basis: 'cooked' })}
+              style={({ pressed }) => [styles.quickDoorButton, pressed && styles.rowFooterActionPressed]}
+              accessibilityRole="button"
+              accessibilityLabel="Photograph the finished, cooked pot"
+            >
+              <Text style={styles.quickDoorText}>📷 Photograph the cooked pot</Text>
+            </Pressable>
+            <Text style={styles.quickDoorHint}>
+              Take one photo of the finished dish. The model reads roughly what went into it — you check and fix
+              every number before saving.
+            </Text>
+          </View>
+        )}
 
         {/* Bordered, visually distinct callout — this is the ONE field
             potRepo actually divides ingredient totals by, so it must never
@@ -466,9 +525,9 @@ export function PotCreateScreen() {
         <View style={styles.cookedWeightCallout}>
           <Text style={styles.cookedWeightTitle}>Finished / COOKED weight (optional)</Text>
           <Text style={styles.hint}>
-            Needed to value a serving — the batch total is already known from your ingredients below. Leave this
-            blank if you haven&apos;t weighed the pot yet; you&apos;ll be asked at your first serving, or you can set
-            it here any time.
+            {quick
+              ? 'Weigh the finished pot and type the number. Needed to value a serving — leave it blank and you’ll be asked at your first serving.'
+              : 'Needed to value a serving — the batch total is already known from your ingredients below. Leave this blank if you haven’t weighed the pot yet; you’ll be asked at your first serving, or you can set it here any time.'}
           </Text>
           <View style={styles.cookedWeightRow}>
             <TextInput
@@ -496,9 +555,38 @@ export function PotCreateScreen() {
           </Text>
         )}
 
-        <Text style={styles.sectionTitle}>Add ingredients</Text>
+        <Text style={styles.sectionTitle}>{quick ? 'What went into the pot' : 'Add ingredients'}</Text>
+
+        {/* Quick mode hides the detailed flow's scaffolding — three more ways
+            to add an ingredient, the oil/ghee chips, the spice default, and
+            the three paragraphs explaining them — behind this one disclosure.
+            Nothing is REMOVED: the manual "+ Add ingredient manually" button
+            and the ingredient rows themselves stay on screen below, so a
+            photo that fails still has a way out without leaving this screen.
+            The detailed (non-quick) flow never sees this toggle at all. */}
+        {quick && (
+          <Pressable
+            onPress={() => setShowWhy((v) => !v)}
+            style={({ pressed }) => [styles.whyToggle, pressed && styles.rowFooterActionPressed]}
+            accessibilityRole="button"
+            accessibilityState={{ expanded: showWhy }}
+          >
+            <Text style={styles.whyToggleText}>
+              {showWhy ? 'Hide the other ways to add ingredients' : 'Why? — oil, spices, and other ways to add ingredients'}
+            </Text>
+          </Pressable>
+        )}
+
+        {(!quick || showWhy) && (
+          <>
         <View style={styles.addMethodsRow}>
-          <AddMethodButton label="📷 Photograph" onPress={() => navigation.navigate('PotIngredientsPhoto')} />
+          {/* Passes the pot's own basis, so a quick pot's second photo is read
+              as the cooked dish too — the rows must come back in the same
+              weight basis as the rest of this pot's ingredients. */}
+          <AddMethodButton
+            label="📷 Photograph"
+            onPress={() => navigation.navigate('PotIngredientsPhoto', { basis: potBasis })}
+          />
           <AddMethodButton label="🔍 Search" onPress={() => setSearchModalVisible(true)} />
           <AddMethodButton label="▮ Scan barcode" onPress={() => navigation.navigate('PotBarcodeAdd')} />
         </View>
@@ -548,18 +636,41 @@ export function PotCreateScreen() {
             why this is purely numeric (fat kcal share + resulting kcal/g)
             rather than guessing at the dish from its name. */}
         {fatCheck.flagged && <Text style={styles.fatNote}>{FAT_PLAUSIBILITY_NOTE}</Text>}
+          </>
+        )}
 
         {/* design/MealPrep.dc.html: the raw-weight rule stated once at
             section level rather than repeated on every card — one honest
-            reminder reads clearer than five identical ones. */}
+            reminder reads clearer than five identical ones.
+
+            ⚠️ The basis is per-POT, not universally "raw": the quick door
+            photographs a finished pot, so its rows are cooked weights. This
+            note and the grams label on each row below are the only things
+            standing between the user and the PRD §7.5 trap (~3x on rice). */}
         <View style={styles.ingredientsSectionHeader}>
           <Text style={styles.ingredientsSectionLabel}>Ingredients</Text>
-          <Text style={styles.rawWeightNote}>RAW weight, before cooking</Text>
+          <Text style={styles.rawWeightNote}>
+            {potBasis === 'cooked' ? 'Cooked weight, as it came out of the pot' : 'RAW weight, before cooking'}
+          </Text>
         </View>
 
         {ingredients.map((ing, i) => {
           const parsedRowGrams = parseRequiredNumber(ing.gramsRaw);
           const canScanThisRow = parsedRowGrams.valid && parsedRowGrams.value !== null && parsedRowGrams.value > 0;
+          // The ROW's basis wins over the pot's; where a row has none it
+          // inherits the pot's. In a detailed pot no row sets a basis at all,
+          // so every label stays exactly "Raw g" as it always was.
+          //
+          // ⚠️ Known, bounded limitation: in a quick (cooked) pot a row added
+          // by hand or by barcode scan is also labelled "Cooked g", because
+          // the basis is a property of the pot and those paths carry no basis
+          // of their own. That is the right default (someone adding a barcode
+          // item to a finished-pot batch is far more likely topping up a
+          // cooked dish than logging a raw ingredient), but it is a label, not
+          // a conversion — the number the user types is stored exactly as
+          // typed either way. A per-row basis picker is the honest fix if this
+          // ever bites; it is not worth a control on every row today.
+          const rowBasis = ing.basis ?? potBasis;
           return (
             <View key={i} style={styles.ingredientCard}>
               <View style={styles.ingredientHeaderRow}>
@@ -583,7 +694,11 @@ export function PotCreateScreen() {
                   row's per-100g basis (applyIngredientGramsEdit) rather
                   than leaving them stale — see the header note on Bug 1. */}
               <View style={styles.row}>
-                <NumField label="Raw g" value={ing.gramsRaw} onChange={(v) => handleGramsChange(i, v)} />
+                <NumField
+                  label={rowBasis === 'cooked' ? 'Cooked g' : 'Raw g'}
+                  value={ing.gramsRaw}
+                  onChange={(v) => handleGramsChange(i, v)}
+                />
                 <NumField label="kcal (total)" value={ing.kcal} onChange={(v) => handleMacroChange(i, 'kcal', v)} />
               </View>
               <View style={styles.row}>
@@ -722,6 +837,15 @@ export function PotCreateScreen() {
           <Text style={styles.editNotice}>
             Saves apply to every serving logged from this pot from now on. Servings you&apos;ve already logged keep
             the numbers they were logged with.
+          </Text>
+        )}
+
+        {/* The reason the Save button is disabled, stated once, just above
+            it. `polite` because this changes as fields are filled in and
+            the button itself is not an announcement. */}
+        {saveBlockReason !== null && (
+          <Text style={styles.hintSmall} accessibilityLiveRegion="polite">
+            {saveBlockReason}
           </Text>
         )}
 
@@ -1120,5 +1244,42 @@ const styles = StyleSheet.create({
   saveText: {
     ...type.bodyStrong,
     color: colors.background,
+  },
+  // Quick-pot door. Uses `colors.surfaceAlt` rather than the accent: the
+  // accent is reserved for the ONE affirmative action on a screen (Save), and
+  // painting this one blue too would leave the quick flow with two identical
+  // primary buttons. A surface step plus a hairline border is this codebase's
+  // elevation idiom (see src/lib/cardStyle.ts — separation by surface step,
+  // never a drop shadow).
+  quickDoor: {
+    marginTop: spacing.md,
+  },
+  quickDoorButton: {
+    minHeight: minTouchTarget,
+    backgroundColor: colors.surfaceAlt,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radii.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.md,
+  },
+  quickDoorText: {
+    ...type.bodyStrong,
+    color: colors.text,
+  },
+  quickDoorHint: {
+    ...type.small,
+    color: colors.textSecondary,
+    marginTop: spacing.sm,
+  },
+  whyToggle: {
+    minHeight: minTouchTarget,
+    justifyContent: 'center',
+    marginBottom: spacing.sm,
+  },
+  whyToggleText: {
+    ...type.small,
+    color: colors.accent,
   },
 });

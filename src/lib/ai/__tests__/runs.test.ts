@@ -21,7 +21,9 @@
 //     AI entry, making the confidence ladder a constant.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { runLabelOcr, runMealPhoto, runPotIngredientsPhoto } from '../runs';
+import { runLabelOcr, runMealPhoto, runPotIngredientsPhoto, runServingPhotoAdjust } from '../runs';
+import { SERVING_PHOTO_MAX_SCALE } from '../schema';
+import { type ServingPhotoContext } from '../prompts';
 
 const ORIGINAL_URL = process.env.EXPO_PUBLIC_JOULE_PROXY_URL;
 const ORIGINAL_TOKEN = process.env.EXPO_PUBLIC_JOULE_PROXY_TOKEN;
@@ -243,5 +245,133 @@ describe('run* orchestration — proxy error mapping', () => {
     if (result.ok) return;
     expect(result.reason).toBe('proxy_model_not_permitted');
     expect(result.detail).toContain('openai/gpt-5-nano');
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════
+// SERVING PHOTO — "nudge the pot's average".
+//
+// The one property that differs from every other `run*`: this path uses a
+// SECOND contract, so it is the only caller of
+// `callOpenRouterStructuredTyped`. That makes the interesting assertions
+// (a) a food-shaped response is a parse failure here rather than a
+// partial success, and (b) the clamp is applied on the way IN, so no
+// caller — including a future debug screen — can ever hold an
+// out-of-range multiplier.
+// ═══════════════════════════════════════════════════════════════════════
+
+describe('runServingPhotoAdjust', () => {
+  const ctx: ServingPhotoContext = {
+    potName: 'Chicken and rice',
+    perGram: { kcal: 1.5, protein_g: 0.1, carbs_g: 0.2, fat_g: 0.05 },
+  };
+
+  beforeEach(() => {
+    configureProxy();
+  });
+
+  afterEach(() => {
+    process.env.EXPO_PUBLIC_JOULE_PROXY_URL = ORIGINAL_URL;
+    process.env.EXPO_PUBLIC_JOULE_PROXY_TOKEN = ORIGINAL_TOKEN;
+    global.fetch = ORIGINAL_FETCH;
+  });
+
+  it('returns missing_key when the proxy is not configured, without network access', async () => {
+    delete process.env.EXPO_PUBLIC_JOULE_PROXY_URL;
+    delete process.env.EXPO_PUBLIC_JOULE_PROXY_TOKEN;
+    global.fetch = jest.fn() as unknown as typeof fetch;
+
+    const result = await runServingPhotoAdjust('base64photo', ctx);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('missing_key');
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('returns the model adjustment, clamped on the way in', async () => {
+    mockFetchOnce(JSON.stringify({ multiplier: 2.1, reason: 'More chicken than the batch average.', confidence: 'high' }));
+
+    const result = await runServingPhotoAdjust('base64photo', ctx);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    // The model's 2.1 is kept as an honest report of what it saw, but the
+    // number that leaves this function is already inside the bound.
+    expect(result.adjustment.multiplier).toBe(SERVING_PHOTO_MAX_SCALE);
+    expect(result.adjustment.reason).toBe('More chicken than the batch average.');
+    expect(result.adjustment.confidence).toBe('high');
+  });
+
+  it('leaves an in-range multiplier and an honest 1.0 untouched', async () => {
+    mockFetchOnce(JSON.stringify({ multiplier: 1.25, reason: 'More rice.', confidence: 'medium' }));
+    const first = await runServingPhotoAdjust('base64photo', ctx);
+    expect(first.ok && first.adjustment.multiplier).toBe(1.25);
+
+    // The unusable-frame answer the prompt requires — an ordinary success,
+    // not a failure, because the screen mid-log has nowhere to route one.
+    mockFetchOnce(JSON.stringify({ multiplier: 1, reason: 'The photo is too blurry to judge this serving.', confidence: 'low' }));
+    const second = await runServingPhotoAdjust('base64photo', ctx);
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(second.adjustment.multiplier).toBe(1);
+    expect(second.adjustment.reason).toContain('too blurry');
+  });
+
+  it('rejects a food-shaped response as a parse failure rather than accepting it', async () => {
+    // The two contracts are different shapes. This is the assertion that
+    // the serving-photo path really is validating against its own schema
+    // and not silently reusing the food guard.
+    mockFetchOnce(JSON.stringify({ items: [{ name: 'Rice', grams: 100, kcal_per_100g: 130, confidence: 'high' }] }));
+
+    const result = await runServingPhotoAdjust('base64photo', ctx);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('parse_failed');
+  });
+
+  it("maps a proxy 401 to 'proxy_unauthorized' — the same switch every other run uses", async () => {
+    global.fetch = jest.fn(async () => ({
+      ok: false,
+      status: 401,
+      statusText: '',
+      json: async () => ({ error: { message: 'Unauthorized.' } }),
+    })) as unknown as typeof fetch;
+
+    const result = await runServingPhotoAdjust('base64photo', ctx);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('proxy_unauthorized');
+  });
+
+  it("maps a plain 500 to the generic 'network' bucket, not a proxy-specific reason", async () => {
+    global.fetch = jest.fn(async () => ({
+      ok: false,
+      status: 500,
+      statusText: 'Internal Server Error',
+      json: async () => ({}),
+    })) as unknown as typeof fetch;
+
+    const result = await runServingPhotoAdjust('base64photo', ctx);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('network');
+    expect(result.detail).toContain('500');
+  });
+
+  it("maps a thrown fetch to 'network'", async () => {
+    global.fetch = jest.fn(async () => {
+      throw new Error('boom');
+    }) as unknown as typeof fetch;
+
+    const result = await runServingPhotoAdjust('base64photo', ctx);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('network');
+    expect(result.detail).toContain('boom');
   });
 });

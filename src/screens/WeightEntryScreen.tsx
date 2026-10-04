@@ -7,13 +7,14 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useEffect, useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, numeric, radii, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
+import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
 import { relativeDayLabel } from '../lib/localDate';
 import { resolveCaptureDate } from '../lib/dateNav';
 import * as weightRepo from '../db/repositories/weightRepo';
@@ -81,7 +82,7 @@ export function WeightEntryScreen() {
   return (
     <KeyboardAvoidingView
       style={styles.screen}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior={MODAL_KEYBOARD_BEHAVIOR}
     >
       <Text style={styles.title}>Weight — {relativeDayLabel(date)}</Text>
 

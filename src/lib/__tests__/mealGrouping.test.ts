@@ -19,6 +19,7 @@ function entry(overrides: Partial<FoodEntryRow> & { id: string }): FoodEntryRow 
     meal_group_id: null,
     meal_name: null,
     tare_g: null,
+    photo_scale: null,
     ...overrides,
   };
 }

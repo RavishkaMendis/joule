@@ -37,7 +37,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View, ActivityIndicator } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult, type CameraCapturedPicture } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
 import { useNavigation, useRoute } from '@react-navigation/native';
@@ -47,6 +47,7 @@ import type { RouteProp } from '@react-navigation/native';
 import type { PotIngredientDraftParam, RootStackParamList } from '../lib/navigation';
 import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
+import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
 import { lookupByBarcode, describeCascadeMiss, type CascadeMissReason } from '../lib/foodSources/lookupCascade';
 import { scaleFromPer100g, type EntryConfidence, type PendingEntry } from '../lib/pendingEntry';
 import { parseRequiredNumber } from '../lib/numericInput';
@@ -355,7 +356,16 @@ export function PotBarcodeAddScreen() {
 
   if (state.phase === 'found') {
     return (
-      <View style={[styles.statusScreen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
+      // ⚠️ This route is `presentation: 'modal'` in App.tsx — a separate native
+      // window the OS does not resize for the keyboard on Android — and this is
+      // the one branch that raises the keyboard itself (`autoFocus` on the grams
+      // input) with the primary "Add ingredient" button directly beneath it. The
+      // content is vertically centred, so without MODAL_KEYBOARD_BEHAVIOR the
+      // button sits under the keypad. See src/lib/keyboardBehavior.ts.
+      <KeyboardAvoidingView
+        style={[styles.statusScreen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}
+        behavior={MODAL_KEYBOARD_BEHAVIOR}
+      >
         <Text style={styles.statusTitle}>{state.name}</Text>
         <Text style={styles.statusMessage}>How many RAW grams of this went into the pot?</Text>
         <View style={styles.gramsRow}>
@@ -384,7 +394,7 @@ export function PotBarcodeAddScreen() {
         <Pressable onPress={rescan} style={styles.statusButtonSecondary} accessibilityRole="button">
           <Text style={styles.statusButtonSecondaryText}>Scan a different barcode</Text>
         </Pressable>
-      </View>
+      </KeyboardAvoidingView>
     );
   }
 

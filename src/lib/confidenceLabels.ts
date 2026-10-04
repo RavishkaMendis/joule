@@ -95,3 +95,26 @@ export function confidenceLabel(
   if (noun) return `${word} ${noun}`;
   return level === 'low' ? `${word} — estimate` : word;
 }
+
+/**
+ * The label for a serving photo's multiplier — `×1.25`.
+ *
+ * Lives beside the confidence labels because it is the SECOND annotation a
+ * pot entry can carry, and the two must be readable as a pair: the ladder
+ * still says "High confidence" (the pot's per-gram basis is unchanged and
+ * as good as it ever was), while this says which way and how far the photo
+ * moved that basis for this one serving. A reader who sees only the
+ * confidence would think the serving was a plain weighed one.
+ *
+ * Shared between the two places that render it — the decision block on
+ * `PotLogServingScreen` and the "×1.25 from photo" badge in `EntryList` —
+ * rather than a one-liner in each, because a drift there would show the
+ * owner `×1.2` at log time and `×1.20` on Today for the same serving.
+ *
+ * Two decimals, trailing zeros trimmed: 1.4 reads `×1.4`, 1.25 reads
+ * `×1.25`. The clamp ceiling is 1.4 and the floor 0.7, so two decimals is
+ * always enough to distinguish two accepted values.
+ */
+export function formatPhotoScale(scale: number): string {
+  return `×${Number(scale.toFixed(2))}`;
+}

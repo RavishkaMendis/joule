@@ -303,6 +303,13 @@ export function SettingsScreen() {
         </Section>
 
         <Section
+          title="Dish & vessel weights"
+          subtitle="The bowl, tub or dish you weigh a finished pot in. Save its empty weight once and Joule subtracts it from the scale reading, so you never have to do the sum in your head at the counter."
+        >
+          <ActionButton label="Manage dish & vessel weights" onPress={() => navigation.navigate('Vessels')} />
+        </Section>
+
+        <Section
           title="How TDEE works"
           subtitle="Why the number ignores a formula after day 21, why it ignores your watch entirely, and why the range never shrinks to a point."
         >

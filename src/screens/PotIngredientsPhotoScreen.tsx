@@ -21,14 +21,15 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { CameraView, useCameraPermissions, type CameraCapturedPicture } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { PotIngredientDraftParam, RootStackParamList } from '../lib/navigation';
 import { colors, minTouchTarget, radii, spacing, type } from '../lib/theme';
+import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
 import { AI_UNAVAILABLE_MESSAGE, isAiConfigured } from '../lib/ai/transport';
 import { runPotIngredientsPhoto } from '../lib/ai/runs';
 import { describeAiFailure } from '../lib/captureJobs/jobReducer';
@@ -36,22 +37,36 @@ import { generateId } from '../lib/ids';
 import { pendingEntryToDraftParam } from '../lib/potActions';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'PotIngredientsPhoto'>;
+type Route = RouteProp<RootStackParamList, 'PotIngredientsPhoto'>;
 
 type Phase = { phase: 'camera' } | { phase: 'analysing' } | { phase: 'error'; message: string };
 
 export function PotIngredientsPhotoScreen() {
   const navigation = useNavigation<Nav>();
+  const route = useRoute<Route>();
+  // 'raw' is the original flow: photograph the ingredients before cooking.
+  // The quick-pot door opens this same screen with `basis: 'cooked'`, and
+  // everything below — the prompt the model is given, the on-screen hint, the
+  // label on the resulting rows — follows from it. See navigation.ts.
+  const basis = route.params?.basis ?? 'raw';
   const insets = useSafeAreaInsets();
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const [cameraRef, setCameraRef] = useState<CameraView | null>(null);
   const [phase, setPhase] = useState<Phase>({ phase: 'camera' });
+  // Optional typed context for the model — "chicken thighs, bone-in", "skin
+  // off", "this is paneer not tofu". The whole reason this field exists: a
+  // photo of a cut of meat cannot tell the model whether the bone is still
+  // in it, and that is a several-hundred-kcal difference on a pot. The
+  // plumbing (`buildPotIngredientsPrompt(textNote?)`) already accepted it;
+  // until now nothing on this screen ever passed it.
+  const [note, setNote] = useState('');
 
   const backToPotCreate = useCallback(() => navigation.goBack(), [navigation]);
 
   const analyse = useCallback(
     async (base64: string) => {
       setPhase({ phase: 'analysing' });
-      const result = await runPotIngredientsPhoto(base64);
+      const result = await runPotIngredientsPhoto(base64, { textNote: note.trim() || undefined, basis });
 
       if (!result.ok) {
         // Use the shared, EXHAUSTIVE mapping rather than a local ternary
@@ -70,7 +85,15 @@ export function PotIngredientsPhotoScreen() {
         return;
       }
 
-      const draftIngredients: PotIngredientDraftParam[] = result.entries.map((e) => pendingEntryToDraftParam(e));
+      // Stamp the basis onto every row: PotCreateScreen labels its grams
+      // column from the ROW's basis, so a cooked row never gets shown under a
+      // "raw weight" label. Only set for the cooked door — a raw row that
+      // carries `basis: 'raw'` explicitly is the same as one that omits it,
+      // and omitting keeps every existing raw-flow row byte-identical.
+      const draftIngredients: PotIngredientDraftParam[] = result.entries.map((e) => ({
+        ...pendingEntryToDraftParam(e),
+        ...(basis === 'cooked' ? { basis: 'cooked' as const } : {}),
+      }));
       // BUG FIX (same class as PotBarcodeAddScreen's — see its handleAddNew
       // comment): React Navigation v7's `navigate()` no longer pops back to
       // an existing same-named route unless it's already focused, so this
@@ -78,9 +101,11 @@ export function PotIngredientsPhotoScreen() {
       // to the in-progress one — losing the pot's name/cooked weight/every
       // other ingredient from the user's perspective. `popTo` is v7's
       // dedicated "go back to this screen, merging params" action.
+      // `quick` is deliberately NOT passed: merge keeps whatever mode
+      // PotCreate was opened in, and the rows already carry their own basis.
       navigation.popTo('PotCreate', { draftIngredients, draftKey: generateId('draft') }, { merge: true });
     },
-    [navigation]
+    [navigation, note, basis]
   );
 
   const capturePhoto = useCallback(async () => {
@@ -118,7 +143,14 @@ export function PotIngredientsPhotoScreen() {
     return (
       <View style={[styles.statusScreen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
         <ActivityIndicator color={colors.accent} size="large" />
-        <Text style={styles.statusMessage}>Identifying ingredients…</Text>
+        <Text style={styles.statusMessage}>
+          {basis === 'cooked' ? 'Reading the finished pot…' : 'Identifying ingredients…'}
+        </Text>
+        {note.trim().length > 0 && (
+          // Show it back verbatim: the user should be able to see exactly what
+          // context the model was given, and to check it was actually sent.
+          <Text style={styles.noteEcho}>Told the model: “{note.trim()}”</Text>
+        )}
       </View>
     );
   }
@@ -169,10 +201,33 @@ export function PotIngredientsPhotoScreen() {
   return (
     <View style={styles.screen}>
       <CameraView style={StyleSheet.absoluteFill} facing="back" ref={setCameraRef} />
-      <View style={[styles.overlay, { paddingTop: insets.top + spacing.lg, paddingBottom: insets.bottom + spacing.lg }]}>
+      {/* ⚠️ This route is `presentation: 'modal'` in App.tsx — a separate native
+          window Android does not resize for the keyboard — so the note field
+          below would otherwise be typed at blind, hidden behind the keypad. See
+          src/lib/keyboardBehavior.ts. */}
+      <KeyboardAvoidingView
+        style={[styles.overlay, { paddingTop: insets.top + spacing.lg, paddingBottom: insets.bottom + spacing.lg }]}
+        behavior={MODAL_KEYBOARD_BEHAVIOR}
+      >
         <View style={styles.hintPill}>
-          <Text style={styles.hintText}>Lay out the RAW ingredients — before cooking, before oil goes in</Text>
+          <Text style={styles.hintText}>
+            {basis === 'cooked'
+              ? 'Photograph the COOKED pot — the finished dish as it stands, not the raw ingredients'
+              : 'Lay out the RAW ingredients — before cooking, before oil goes in'}
+          </Text>
         </View>
+
+        <TextInput
+          style={styles.noteInput}
+          value={note}
+          onChangeText={setNote}
+          placeholder="Add a note — e.g. chicken thighs, bone-in"
+          placeholderTextColor={colors.textSecondary}
+          returnKeyType="done"
+          blurOnSubmit
+          maxLength={120}
+          accessibilityLabel="Note about these ingredients"
+        />
 
         <View style={styles.spacer} />
 
@@ -185,7 +240,7 @@ export function PotIngredientsPhotoScreen() {
             <Text style={styles.smallButtonText}>Cancel</Text>
           </Pressable>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </View>
   );
 }
@@ -209,6 +264,27 @@ const styles = StyleSheet.create({
   hintText: {
     ...type.caption,
     color: colors.text,
+  },
+  // Sits on the live camera feed, so it needs its own scrim — the same
+  // `colors.overlay` the hint pill above uses. The placeholder takes
+  // `colors.textSecondary` rather than the app's usual `textTertiary`: every
+  // other placeholder in this codebase sits on an opaque `colors.surface`,
+  // whereas this one sits over a photograph, where the tertiary grey is
+  // unreadable.
+  noteInput: {
+    width: '100%',
+    marginTop: spacing.sm,
+    minHeight: minTouchTarget,
+    backgroundColor: colors.overlay,
+    borderRadius: radii.pill,
+    paddingHorizontal: spacing.md,
+    ...type.body,
+    color: colors.text,
+  },
+  noteEcho: {
+    ...type.caption,
+    color: colors.textSecondary,
+    textAlign: 'center',
   },
   spacer: {
     flex: 1,

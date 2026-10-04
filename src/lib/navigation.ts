@@ -20,7 +20,7 @@ import type { EntryConfidence } from './pendingEntry';
  */
 export type PotIngredientDraftParam = {
   name: string;
-  /** Raw (pre-cook) weight in grams, as free text — PRD §7.5's raw-vs-cooked rule. */
+  /** Weight in grams, as free text. RAW (pre-cook) for every row that did not come from the quick-pot door — see `basis` below. */
   gramsRaw: string;
   kcal: string;
   protein_g: string;
@@ -54,6 +54,18 @@ export type PotIngredientDraftParam = {
    * exactly as before this field existed.
    */
   per100g?: { kcal: number; protein_g: number; carbs_g: number; fat_g: number };
+  /**
+   * Which weight `gramsRaw` is expressed in. Omitted means 'raw' — every row
+   * from the original detailed flow (typed by hand, barcode-scanned, or read
+   * off a photo of the raw ingredients laid out before cooking).
+   *
+   * ⚠️ This is the PRD §7.5 trap made explicit. The quick-pot door
+   * photographs a FINISHED, cooked pot, so its rows are cooked weights
+   * (~3x a raw rice figure). PotCreateScreen labels the grams column from
+   * this field rather than assuming — a cooked row shown under a "RAW
+   * weight" label is the exact 200% error the PRD warns about.
+   */
+  basis?: 'raw' | 'cooked';
 };
 
 /**
@@ -166,6 +178,19 @@ export type RootStackParamList = {
         upgradeIngredient?: { rowIndex: number; ingredient: PotIngredientDraftParam };
         /** Same "tell a fresh navigate() apart from a re-focus" guard as `draftKey`, for `upgradeIngredient`. */
         upgradeKey?: string;
+        /**
+         * Quick-pot mode: the second, much shorter door into a pot, added
+         * because typing six raw ingredients with macros is what stopped the
+         * household's second cook using the feature at all. Renders as
+         * name → 📷 Photograph the finished pot → cooked weight → Save, with
+         * the detailed flow's "why" paragraphs collapsed behind a disclosure.
+         *
+         * ⚠️ It is a PRESENTATION mode, not a second code path: the same
+         * `ingredientRowIsValid` gate, the same `createPot` call, and the same
+         * required cooked weight apply. Nothing about what a valid pot is
+         * changes here — see PotCreateScreen's header.
+         */
+        quick?: boolean;
       }
     | undefined;
   /**
@@ -180,8 +205,19 @@ export type RootStackParamList = {
    * future row into `food_entry` and corrupt the engine's daily axis.
    */
   PotLogServing: { potId: string; date?: string };
-  /** Photo of RAW, pre-cook ingredients -> the model identifies them -> back to PotCreate with draft rows prefilled (PRD §7.5). No `date` param: a pot isn't logged against a day, only servings from it are. */
-  PotIngredientsPhoto: undefined;
+  /**
+   * Ingredients photo -> the model identifies them -> back to PotCreate with
+   * draft rows prefilled (PRD §7.5). No `date` param: a pot isn't logged
+   * against a day, only servings from it are.
+   *
+   * `basis` selects which photo this is and, critically, which weight the
+   * model is asked to report: 'raw' (the default, and the original flow) is a
+   * photo of the raw ingredients laid out before cooking; 'cooked' is the
+   * quick-pot door's photo of the FINISHED pot, and asks for COOKED grams.
+   * The two are ~3x apart on rice, so the screen passes this straight through
+   * to `runPotIngredientsPhoto` and labels its own hint text from it.
+   */
+  PotIngredientsPhoto: { basis?: 'raw' | 'cooked' } | undefined;
   /**
    * Scan a packaged ingredient's barcode (a bag of rice, a tin of coconut
    * milk) -> saved_food/Open Food Facts cascade -> back to PotCreate with
@@ -226,6 +262,15 @@ export type RootStackParamList = {
   Targets: undefined;
   /** Supplements (vitamins/peptides) — due-today checklist + manage list (task brief "Feature 1 — Supplements"). Entry point lives on SettingsScreen. */
   Supplements: undefined;
+  /**
+   * Saved dish/bowl/vessel tare weights — the list behind Settings →
+   * "Dish & vessel weights". These are the same `pot_container` rows the
+   * serving-weigh flow has always offered; this screen is just a place to
+   * manage them without having to be mid-serve on a pot. Entry point lives
+   * on SettingsScreen; the rows are also read by PotLogServingScreen's
+   * "weigh this pot first" branch.
+   */
+  Vessels: undefined;
   /** Create (no id) or edit (id set) a single supplement's regimen. */
   SupplementForm: { id?: string } | undefined;
   /** Zepp export import — reference-only data into `external_estimate`, never read by the engine (task brief "Feature 2 — Zepp import"). Entry point lives on SettingsScreen. */

@@ -123,6 +123,15 @@ export type FoodEntryRow = {
    * pre-v6 row and every non-pot entry.
    */
   tare_g: number | null;
+  /**
+   * Schema v9 addition. The bounded, user-confirmed multiplier a serving
+   * photo applied to this pot serving — see schema.ts's v9 header. `grams`
+   * has ALREADY been scaled by it before this row was written, so this is
+   * bookkeeping ("why is this serving bigger than the scale said"), never
+   * a second factor anything downstream applies. NULL for every pre-v9 row
+   * and every plain weighed serving. Never read by `src/engine/**`.
+   */
+  photo_scale: number | null;
 };
 
 /** Row shape for `saved_food` (PRD §3). */

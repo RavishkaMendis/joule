@@ -114,6 +114,14 @@
 //     inserted before child (meal_template -> template_item); child
 //     deleted before parent (template_item -> meal_template), matching
 //     the ON DELETE CASCADE direction schema.ts declares.
+//
+// Schema v9 (serving photo nudge, see schema.ts's v9 header) is a pure
+// column addition and is handled the same way as v6's tare_g:
+//   - `food_entry.photo_scale` is new, so a pre-v9 snapshot's food_entry
+//     rows don't have this key at all -> normalized `undefined -> null`.
+//     NULL is exactly the "plain weighed serving" state schema.ts
+//     documents for every pre-v9 row. No new table, so nothing else
+//     changes.
 // ═══════════════════════════════════════════════════════════════════════
 
 import type { Database } from '../../db/database';
@@ -320,6 +328,13 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
       // three meal-grouping columns above — a pre-v6 backup's food_entry
       // rows simply don't have this key at all.
       const tareG = row.tare_g ?? null;
+      // Schema v9 addition: photo_scale. Same undefined-tolerant pattern
+      // again — a pre-v9 backup's food_entry rows don't have this key at
+      // all. NULL is exactly the "plain weighed serving" state schema.ts
+      // documents for every pre-v9 row, not an error. Restored verbatim
+      // rather than re-derived: `grams` in the same row was already scaled
+      // when it was written, so re-applying this factor would double it.
+      const photoScale = row.photo_scale ?? null;
 
       // Numeric normalization (audit finding). `FoodEntryRow`
       // (src/db/types.ts) declares kcal/grams and the four macro columns as
@@ -361,8 +376,8 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
 
       await db.runAsync(
         `INSERT INTO food_entry
-           (id, date, logged_at, name, grams, kcal, protein_g, carbs_g, fat_g, source, confidence, pot_id, raw_input, meal_type, meal_group_id, meal_name, tare_g)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, date, logged_at, name, grams, kcal, protein_g, carbs_g, fat_g, source, confidence, pot_id, raw_input, meal_type, meal_group_id, meal_name, tare_g, photo_scale)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           row.id,
           row.date,
@@ -381,6 +396,7 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
           mealGroupId,
           mealName,
           tareG,
+          photoScale,
         ]
       );
     }

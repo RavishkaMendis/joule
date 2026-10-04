@@ -25,6 +25,7 @@ import {
   SCHEMA_V6_SQL,
   SCHEMA_V7_SQL,
   SCHEMA_V8_SQL,
+  SCHEMA_V9_SQL,
 } from './schema';
 
 export type Migration = {
@@ -78,6 +79,11 @@ export const MIGRATIONS: Migration[] = [
     version: 8,
     name: 'meal templates: meal_template / template_item (per-100g snapshot, mirrors saved_food — never fed to the TDEE engine directly, only via the shared ConfirmSheet)',
     sql: SCHEMA_V8_SQL,
+  },
+  {
+    version: 9,
+    name: 'serving photo nudge: food_entry.photo_scale (bookkeeping only — grams already scaled before INSERT; never read by src/engine/**)',
+    sql: SCHEMA_V9_SQL,
   },
 ];
 

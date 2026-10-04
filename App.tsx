@@ -75,6 +75,7 @@ import { PotIngredientsPhotoScreen } from './src/screens/PotIngredientsPhotoScre
 import { PotBarcodeAddScreen } from './src/screens/PotBarcodeAddScreen';
 import { PotQuickAccessScreen } from './src/screens/PotQuickAccessScreen';
 import { SupplementsScreen } from './src/screens/SupplementsScreen';
+import { VesselsScreen } from './src/screens/VesselsScreen';
 import { SupplementFormScreen } from './src/screens/SupplementFormScreen';
 import { ZeppImportScreen } from './src/screens/ZeppImportScreen';
 // Strength training (Train tab) — PRD §1 non-goal reminder: none of these
@@ -299,6 +300,11 @@ export default function App() {
             <Stack.Screen name="PotQuickAccess" component={PotQuickAccessScreen} options={{ presentation: 'modal', headerShown: false }} />
             <Stack.Screen name="PotImport" component={PotImportScreen} options={{ presentation: 'modal', title: 'Import pot' }} />
             <Stack.Screen name="Supplements" component={SupplementsScreen} options={{ title: 'Supplements' }} />
+            {/* Saved dish/bowl tare weights (the `pot_container` rows the
+                serving-weigh flow already offers). A normal stack screen, not
+                a modal: it's a settings-style list, nothing is raised that
+                needs dismissing. */}
+            <Stack.Screen name="Vessels" component={VesselsScreen} options={{ title: 'Dish & vessel weights' }} />
             <Stack.Screen name="SupplementForm" component={SupplementFormScreen} options={{ presentation: 'modal', title: 'Supplement' }} />
             <Stack.Screen name="ZeppImport" component={ZeppImportScreen} options={{ title: 'Import Zepp data' }} />
             {/* Strength training (Train tab) — WorkoutSession doubles as both

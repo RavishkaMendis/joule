@@ -107,3 +107,104 @@ export function buildPotIngredientsPrompt(textNote?: string): string {
   lines.push(JSON_ONLY_REMINDER);
   return lines.join('\n');
 }
+
+/**
+ * Cooked-pot photo — the "quick pot" door's prompt, sibling to
+ * `buildPotIngredientsPrompt` above.
+ *
+ * The two prompts exist as separate functions rather than one with a flag
+ * because they ask the model for OPPOSITE weight bases, and that basis is
+ * the PRD §7.5 trap in its purest form: 100 g raw basmati ≈ 300 g cooked, so
+ * a model that answers in the wrong base mis-prices every future serving from
+ * the pot by ~3x. Keeping them apart means a caller cannot accidentally get
+ * the raw wording by forgetting an argument — `runs.ts` picks one explicitly.
+ *
+ * This one is for a photo of the FINISHED, COOKED pot — the shape a second
+ * cook in the house will actually take, because weighing six raw ingredients
+ * is the thing that stopped them using the feature. Everything the model
+ * reports here is therefore per-100g of the COOKED dish and grams of the
+ * COOKED dish, which is the same basis the pot's own cooked-weight field uses.
+ */
+export function buildCookedPotPrompt(textNote?: string): string {
+  const lines = [
+    'You are looking at a photo of a FINISHED, ALREADY-COOKED batch meal in a pot, pan or dish (e.g. a home-style South Asian/Sri Lankan curry, biryani, dal, or a cooked rice-and-protein pot) — NOT the raw ingredients laid out before cooking.',
+    'Estimate the composition of the dish as a whole and report the distinct energy-contributing components you can identify (e.g. "cooked rice", "chicken", "coconut milk gravy"). Report each as a separate item, even though they are mixed together in the pot — this is what lets the user correct your read.',
+    "CRITICAL: report `grams` as the COOKED weight of that component as it appears in the finished dish — NEVER a raw, pre-cook equivalent. Cooking adds water: 100g of raw rice becomes roughly 300g cooked, and a raw-vs-cooked mix-up here is a ~200% error once this pot's calories per gram are computed. Do not attempt to back-convert to raw.",
+    'For each item, report per-100g macros for that component IN ITS COOKED FORM as it appears in this dish (protein/carbs/fat in grams, energy in kcal_per_100g). Account for cooking water absorbed and for oil or fat you can actually see (a glossy sheen, visible oil pooling) — but never invent a measured quantity of oil you cannot see; if the dish looks fried or oily, reflect that in an honest estimate rather than a precise-sounding number.',
+    'Confidence should usually be "low" or "medium": a cooked, mixed dish genuinely hides its composition, and an honest low-confidence estimate the user then corrects is far more useful than a confident guess.',
+    'State your assumptions explicitly in "assumptions" for every item (e.g. "looks like roughly 2 parts cooked rice to 1 part chicken by volume", "assumed coconut milk in the gravy") — this is shown to the user to build trust and lets them correct the cooked grams before saving.',
+  ];
+
+  const note = textNote?.trim();
+  if (note) {
+    lines.push(
+      `The user typed this note about what they cooked: "${note}".` +
+        ' Treat it as authoritative about WHAT the dish is and what went into it (e.g. "chicken thighs, bone-in" tells you the protein, and that some of the reported weight is bone) — but keep your `grams` figures as COOKED weights of what is in the pot, and do not let the note turn into a raw-ingredient breakdown.'
+    );
+  }
+
+  lines.push(JSON_ONLY_REMINDER);
+  return lines.join('\n');
+}
+
+/**
+ * What the serving-photo prompt has to know about the pot it is adjusting.
+ *
+ * Deliberately NOT a `PotRow`: this is the only slice of the pot the model
+ * is allowed to see, and taking the whole row would invite a later edit to
+ * hand the model `remaining_g` or the stored ingredient list — neither of
+ * which is this call's business. The per-gram figures are the pot's own
+ * basis, restated per 100 g below because "0.034 g protein per gram" is not
+ * a number anyone (model or human) can reason about, while "a 100 g serving
+ * has 340 kcal and 20 g protein" is.
+ */
+export type ServingPhotoContext = {
+  /** The pot's name, e.g. "Chicken and rice". */
+  potName: string;
+  /** The batch average this photo is only ever a bounded adjustment to. */
+  perGram: { kcal: number; protein_g: number; carbs_g: number; fat_g: number };
+};
+
+/**
+ * Serving photo ("nudge the pot's average") — a photo of ONE portion taken
+ * from a pot whose kcal/g is already known, asked to answer exactly one
+ * question: how does this portion differ from the batch average?
+ *
+ * The whole design is in what this prompt refuses to ask for. It does not
+ * ask for grams, calories or macros, because the pot's per-gram basis is
+ * the source of truth and a model re-estimating the dish from scratch would
+ * replace a measured number with a guess. It asks for a single multiplier
+ * against a stated baseline, plus the one sentence that makes the number
+ * checkable ("more chicken, less rice than the batch average") — the user
+ * sees both and taps either way, so the reason is what lets them disagree
+ * usefully rather than simply trusting a figure.
+ *
+ * ⚠️ This prompt must never be able to produce a failure. A photo taken at
+ * the wrong moment — blurry, lid still on, a bare table — is an ordinary
+ * outcome, not an error, and a screen mid-log has nowhere to route an error
+ * to. The instructions below make 1.0-with-an-honest-reason the required
+ * answer in every one of those cases, so the caller gets a usable result
+ * from any frame.
+ */
+export function buildServingPhotoPrompt(ctx: ServingPhotoContext): string {
+  const per100 = {
+    kcal: ctx.perGram.kcal * 100,
+    protein_g: ctx.perGram.protein_g * 100,
+    carbs_g: ctx.perGram.carbs_g * 100,
+    fat_g: ctx.perGram.fat_g * 100,
+  };
+  const round1 = (n: number) => Math.round(n * 10) / 10;
+
+  return [
+    `You are looking at a photo of ONE SERVING taken from a pot of "${ctx.potName}".`,
+    "The pot's AVERAGE composition is already known and is NOT yours to restate. Per 100 g of this dish, averaged across the whole batch:",
+    `  ${Math.round(per100.kcal)} kcal, ${round1(per100.protein_g)} g protein, ${round1(per100.carbs_g)} g carbs, ${round1(per100.fat_g)} g fat.`,
+    'Your ONLY job is to say how THIS serving differs from that batch average — nothing else. Do NOT estimate grams, calories, or macros for the plate; do NOT restate the average above; do NOT describe the dish in general.',
+    'Return `multiplier`: how much more (or less) energy this serving carries than an average serving of the same weight from this batch. 1.0 means it looks like a typical, average portion. A portion visibly loaded with the denser component returns above 1.0; one mostly of the lighter component returns below 1.0.',
+    'Judge it by what is over- or under-represented on the plate relative to the mix you can see in the pot — e.g. a plate that is mostly chicken with little rice should be above 1.0 if the batch is rice-dominant, and the reverse likewise. If you cannot see the pot itself, judge the plate against what a typical serving of a dish like this would contain.',
+    'Return `reason`: ONE short sentence naming which component is over- or under-represented vs the batch average (e.g. "More chicken and less rice than the batch average."). It is shown to the user verbatim, so write it as a plain statement of what you saw, not as an explanation of your method or a hedge.',
+    'Set `confidence` honestly: "high" only when the difference is obvious and the plate is clearly visible; "low" when you are largely guessing or the frame is poor; "medium" otherwise.',
+    'If the photo does not show a portion of this dish — it is blurry, too dark, the lid is on, the pot is closed, or there is no food in frame — return multiplier 1.0 and say so plainly in `reason` (e.g. "The photo is too blurry to judge this serving, so the pot\'s average is used."). NEVER return an error, an empty response, or a made-up number: a multiplier of 1.0 with an honest reason is always a correct answer, and it is what the user will see.',
+    JSON_ONLY_REMINDER,
+  ].join('\n');
+}

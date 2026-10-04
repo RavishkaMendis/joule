@@ -13,29 +13,56 @@
 
 import type { PendingEntry } from '../pendingEntry';
 import { isAiConfigured } from './transport';
-import { callOpenRouterStructured, OPENROUTER_MODELS, type InlineMediaPart } from './openRouterClient';
+import {
+  callOpenRouterStructured,
+  callOpenRouterStructuredTyped,
+  OPENROUTER_MODELS,
+  type CallError,
+  type InlineMediaPart,
+  type StructuredContract,
+} from './openRouterClient';
 import {
   applyUserQuantityOverrides,
   mapResponseToPendingEntries,
   type UserQuantityOverride,
 } from './mapToPendingEntry';
-import { buildLabelOcrPrompt, buildMealPhotoPrompt, buildPotIngredientsPrompt } from './prompts';
+import {
+  buildCookedPotPrompt,
+  buildLabelOcrPrompt,
+  buildMealPhotoPrompt,
+  buildPotIngredientsPrompt,
+  buildServingPhotoPrompt,
+  type ServingPhotoContext,
+} from './prompts';
+import {
+  clampServingPhotoScale,
+  isServingPhotoResponse,
+  SERVING_PHOTO_RESPONSE_SCHEMA,
+  type ServingPhotoAdjustment,
+} from './schema';
 
-export type AiRunResult =
-  | { ok: true; entries: PendingEntry[]; rejectedCount: number }
-  | {
-      ok: false;
-      reason:
-        | 'missing_key'
-        | 'network'
-        | 'parse_failed'
-        | 'no_items'
-        /** Proxy rejected the request's `x-joule-token` (bad/missing) — a config problem on this device's proxy setup, distinct from "no proxy configured" or "can't reach the network". See transport.ts. */
-        | 'proxy_unauthorized'
-        /** Proxy's model allowlist doesn't include the model this client tried to use — the drift hazard documented in openRouterClient.ts, surfaced honestly instead of collapsing into a generic network failure. */
-        | 'proxy_model_not_permitted';
-      detail?: string;
-    };
+/**
+ * Every way an AI path can fail, shared by the food-shaped runs and the
+ * serving-photo run below so a screen's error copy is written once.
+ */
+export type AiRunFailureReason =
+  | 'missing_key'
+  | 'network'
+  | 'parse_failed'
+  | 'no_items'
+  /** Proxy rejected the request's `x-joule-token` (bad/missing) — a config problem on this device's proxy setup, distinct from "no proxy configured" or "can't reach the network". See transport.ts. */
+  | 'proxy_unauthorized'
+  /** Proxy's model allowlist doesn't include the model this client tried to use — the drift hazard documented in openRouterClient.ts, surfaced honestly instead of collapsing into a generic network failure. */
+  | 'proxy_model_not_permitted';
+
+/**
+ * The failure half, named so every `run*` returns a structurally identical
+ * one — `describeCallError` below builds exactly this, and each run's
+ * success half is the only thing that differs between them.
+ */
+export type AiRunFailure = { ok: false; reason: AiRunFailureReason; detail?: string };
+
+export type AiRunResult = { ok: true; entries: PendingEntry[]; rejectedCount: number } | AiRunFailure;
 
 /** PRD §7.3 label OCR: one nutrition-panel photo in, one entry out (usually). */
 export async function runLabelOcr(photoBase64: string, mimeType = 'image/jpeg'): Promise<AiRunResult> {
@@ -117,18 +144,119 @@ export async function runMealPhoto(
  */
 export async function runPotIngredientsPhoto(
   photoBase64: string,
-  options?: { mimeType?: string; textNote?: string }
+  options?: { mimeType?: string; textNote?: string; basis?: 'raw' | 'cooked' }
 ): Promise<AiRunResult> {
   if (!isAiConfigured()) return { ok: false, reason: 'missing_key' };
 
+  // Raw and cooked are ~3x apart on rice (PRD §7.5), so the basis has to be
+  // the caller's deliberate choice rather than something inferred here. The
+  // default is the original, detailed flow's behaviour (raw ingredients laid
+  // out before cooking); the quick-pot door passes 'cooked' explicitly, and
+  // every caller that shows the basis to the user passes it explicitly too.
+  const basis = options?.basis ?? 'raw';
+  const prompt =
+    basis === 'cooked'
+      ? buildCookedPotPrompt(options?.textNote)
+      : buildPotIngredientsPrompt(options?.textNote);
+
   const media: InlineMediaPart = { mimeType: options?.mimeType ?? 'image/jpeg', base64Data: photoBase64 };
-  const result = await callOpenRouterStructured(
+  const result = await callOpenRouterStructured(OPENROUTER_MODELS.mealPhoto, prompt, media);
+
+  return finishRun(result, 'meal_photo');
+}
+
+/**
+ * Serving-photo contract, built here rather than in `schema.ts` because
+ * that file must stay import-free of `openRouterClient` — it is the shared
+ * vocabulary both the client and the prompts depend on, and pulling the
+ * client into it would invert that. The contract's three parts still live
+ * together (see `StructuredContract`), just declared at the layer that
+ * already imports both halves.
+ *
+ * `name` is deliberately NOT the food contract's — the two schemas are
+ * different shapes, and announcing this one as `joule_structured_response`
+ * would make a serving-photo response indistinguishable from a food one in
+ * any log, proxy trace or future cache.
+ */
+const SERVING_PHOTO_CONTRACT: StructuredContract<ServingPhotoAdjustment> = {
+  name: 'joule_serving_photo_adjustment',
+  schema: SERVING_PHOTO_RESPONSE_SCHEMA,
+  isResponse: isServingPhotoResponse,
+};
+
+/**
+ * Serving photo — "nudge the pot's average". A photo of one portion plus
+ * the pot's own per-gram composition in, one bounded multiplier out.
+ *
+ * Reuses `OPENROUTER_MODELS.mealPhoto`: judging how a plate differs from a
+ * dish's average mix is the same class of multi-component vision task as
+ * identifying the plate's components in the first place, and reusing the id
+ * means **no proxy allowlist change** (see the drift-hazard note in
+ * openRouterClient.ts — a new model id here would need a matching edit in
+ * the deployed proxy, which this build cannot make).
+ *
+ * Two things this does that the food-shaped runs leave to their caller:
+ *
+ *   1. **It clamps.** `clampServingPhotoScale` runs here, on the way in,
+ *      so every consumer of this result — including a future debug screen —
+ *      is already holding a number inside `[0.7, 1.4]`. `potActions`
+ *      clamps again on the way to the database; the bound is what this app
+ *      is willing to write, so it is asserted at both ends rather than
+ *      trusted from either.
+ *   2. **It cannot fail on a bad photo.** The prompt requires a 1.0 answer
+ *      for an unusable frame (see `buildServingPhotoPrompt`), so the only
+ *      `ok: false` outcomes here are the transport/proxy ones every AI path
+ *      shares. A blurry photo is a successful call with an honest reason.
+ *
+ * Never touches the database, like every `run*` in this file — the result is
+ * a proposal the screen renders; the owner's tap is what writes.
+ */
+export type ServingPhotoRunResult = { ok: true; adjustment: ServingPhotoAdjustment } | AiRunFailure;
+
+export async function runServingPhotoAdjust(
+  photoBase64: string,
+  ctx: ServingPhotoContext,
+  mimeType = 'image/jpeg'
+): Promise<ServingPhotoRunResult> {
+  if (!isAiConfigured()) return { ok: false, reason: 'missing_key' };
+
+  const media: InlineMediaPart = { mimeType, base64Data: photoBase64 };
+  const result = await callOpenRouterStructuredTyped(
+    SERVING_PHOTO_CONTRACT,
     OPENROUTER_MODELS.mealPhoto,
-    buildPotIngredientsPrompt(options?.textNote),
+    buildServingPhotoPrompt(ctx),
     media
   );
 
-  return finishRun(result, 'meal_photo');
+  if (!result.ok) return describeCallError(result.error);
+
+  return {
+    ok: true,
+    adjustment: { ...result.response, multiplier: clampServingPhotoScale(result.response.multiplier) },
+  };
+}
+
+/**
+ * The one place a `CallError` becomes the reason + detail a screen shows.
+ * Both `finishRun` below and `runServingPhotoAdjust` above route through
+ * it, so the two paths cannot drift into describing the same proxy failure
+ * two different ways.
+ */
+function describeCallError(error: CallError): AiRunFailure {
+  switch (error.kind) {
+    case 'missing_key':
+      return { ok: false, reason: 'missing_key' };
+    case 'parse_failed_twice':
+      return { ok: false, reason: 'parse_failed', detail: error.lastRawText };
+    case 'http_error':
+      return { ok: false, reason: 'network', detail: `HTTP ${error.status}: ${error.message}` };
+    case 'unauthorized':
+      return { ok: false, reason: 'proxy_unauthorized', detail: error.message };
+    case 'model_not_permitted':
+      return { ok: false, reason: 'proxy_model_not_permitted', detail: error.message };
+    case 'network_error':
+      return { ok: false, reason: 'network', detail: error.message };
+  }
 }
 
 function finishRun(
@@ -137,20 +265,7 @@ function finishRun(
   userQuantities?: UserQuantityOverride[]
 ): AiRunResult {
   if (!result.ok) {
-    switch (result.error.kind) {
-      case 'missing_key':
-        return { ok: false, reason: 'missing_key' };
-      case 'parse_failed_twice':
-        return { ok: false, reason: 'parse_failed', detail: result.error.lastRawText };
-      case 'http_error':
-        return { ok: false, reason: 'network', detail: `HTTP ${result.error.status}: ${result.error.message}` };
-      case 'unauthorized':
-        return { ok: false, reason: 'proxy_unauthorized', detail: result.error.message };
-      case 'model_not_permitted':
-        return { ok: false, reason: 'proxy_model_not_permitted', detail: result.error.message };
-      case 'network_error':
-        return { ok: false, reason: 'network', detail: result.error.message };
-    }
+    return describeCallError(result.error);
   }
 
   const { entries, rejected } = mapResponseToPendingEntries(result.response, source, result.rawText);

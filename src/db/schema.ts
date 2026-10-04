@@ -1001,3 +1001,25 @@ CREATE INDEX IF NOT EXISTS idx_meal_template_frequency ON meal_template (use_cou
 -- "Log this template" -> its items in save order.
 CREATE INDEX IF NOT EXISTS idx_template_item_template ON template_item (meal_template_id, order_index);
 `;
+
+// ═══════════════════════════════════════════════════════════════════════
+// SCHEMA V9 — serving photo nudge: food_entry.photo_scale.
+//
+// A pot's kcal_per_g is a BATCH AVERAGE. When the user serves themselves a
+// portion that is not average — more chicken, less rice than the batch —
+// the batch average misprices that one serving. `photo_scale` records the
+// bounded, user-confirmed multiplier that a photo of the actual portion
+// applied to that serving.
+//
+// ⚠️ BOOKKEEPING ONLY. `food_entry.grams` has ALREADY been scaled by this
+// value before the row was written (see potActions.applyServingPhotoScale
+// and potRepo.logServing), so `kcal === grams × pot.kcal_per_g` still
+// holds for every row and the Data health arithmetic scan stays clean.
+// Never re-derive the row from this column, never apply it a second time,
+// and never let src/engine/** read it (same input wall as tare_g, v6).
+//
+// NULL = a plain weighed serving — including every row written before v9.
+// ═══════════════════════════════════════════════════════════════════════
+export const SCHEMA_V9_SQL = `
+ALTER TABLE food_entry ADD COLUMN photo_scale REAL;
+`;

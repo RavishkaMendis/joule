@@ -49,8 +49,9 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useRef } from 'react';
-import { Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Image, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors, minTouchTarget, radii, spacing, type } from '../../lib/theme';
+import { MODAL_KEYBOARD_BEHAVIOR } from '../../lib/keyboardBehavior';
 import type { CapturedPhoto } from './capturePhases';
 
 // ⚠️ 2026-09-29: the hold-to-record voice-note button (and the
@@ -73,13 +74,19 @@ export function ReviewPanel({ photo, textNote, onChangeTextNote, onRetake, onAna
   const inputRef = useRef<TextInput>(null);
 
   return (
-    // Same convention as FoodEntryScreen/OnboardingScreen/PotCreateScreen/
-    // WeightEntryScreen: KeyboardAvoidingView (padding on iOS; Android
-    // leans on windowSoftInputMode "resize" from app.json) wrapping a real
-    // ScrollView. See the file header for why the previous full-bleed
-    // overlay + marginTop:'auto' sheet didn't get this fallback and this
-    // one does.
-    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.container}>
+    // MODAL_KEYBOARD_BEHAVIOR, not the screen one — this panel renders
+    // inside MealPhotoScreen, which App.tsx registers `presentation:
+    // 'modal'`, and a native modal is a separate window that the app-level
+    // windowSoftInputMode "resize" never reaches (see keyboardBehavior.ts).
+    // It used to inline the screen expression here, on the reasoning that
+    // Android's resize would cover it — the same reasoning the pot-import
+    // bug disproved. On Android that made this a no-op View sitting under
+    // an auto-focused multiline field with the "Analyse" button below it.
+    //
+    // The ScrollView stays: it is what gives Android's native "scroll the
+    // focused input into view" something to act on (see the file header on
+    // why the previous full-bleed overlay had no such fallback).
+    <KeyboardAvoidingView behavior={MODAL_KEYBOARD_BEHAVIOR} style={styles.container}>
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled"

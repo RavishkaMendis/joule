@@ -222,16 +222,38 @@ export function FoodsScreen() {
         </>
       ) : (
         <>
+          {/* The same two doors PotQuickAccessScreen offers, kept identical
+              here so the choice does not depend on which tab the user came
+              from. Labels are shortened for the row width; the accessibility
+              labels carry the full intent. */}
           <View style={styles.potActionsRow}>
-            <Pressable style={styles.createPotButton} onPress={() => navigation.navigate('PotCreate')} accessibilityRole="button">
+            <Pressable
+              style={styles.createPotButton}
+              onPress={() => navigation.navigate('PotCreate', { quick: true })}
+              accessibilityRole="button"
+              accessibilityLabel="Quick pot — photograph the finished pot"
+            >
+              <Text style={styles.createPotButtonText}>📷 Quick pot</Text>
+            </Pressable>
+            <Pressable
+              style={styles.createPotButton}
+              onPress={() => navigation.navigate('PotCreate')}
+              accessibilityRole="button"
+              accessibilityLabel="New pot — log every ingredient in detail"
+            >
               <Text style={styles.createPotButtonText}>+ New pot</Text>
             </Pressable>
             {/* The receiving end of a pot shared from another phone — see
-                PotImportScreen / src/lib/potShare.ts. Sits beside "+ New
-                pot" because from here they are the same intent ("get a pot
-                onto this device"), just a different source. */}
-            <Pressable style={styles.createPotButton} onPress={() => navigation.navigate('PotImport')} accessibilityRole="button">
-              <Text style={styles.createPotButtonText}>Import pot</Text>
+                PotImportScreen / src/lib/potShare.ts. Sits beside the two
+                new-pot doors because from here they are the same intent
+                ("get a pot onto this device"), just a different source. */}
+            <Pressable
+              style={styles.createPotButton}
+              onPress={() => navigation.navigate('PotImport')}
+              accessibilityRole="button"
+              accessibilityLabel="Import a pot shared from another phone"
+            >
+              <Text style={styles.createPotButtonText}>Import</Text>
             </Pressable>
           </View>
           {/* Task brief #3: past (finished) pots are a recipe, not trash —
@@ -434,6 +456,7 @@ const styles = StyleSheet.create({
   createPotButton: {
     flex: 1,
     paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.xs,
     minHeight: minTouchTarget,
     alignItems: 'center',
     justifyContent: 'center',
@@ -445,6 +468,9 @@ const styles = StyleSheet.create({
   createPotButtonText: {
     ...type.bodyStrong,
     color: colors.accent,
+    // Three of these share the row now, so a long label wraps rather than
+    // pushing its neighbours around.
+    textAlign: 'center',
   },
   potFilterRow: {
     flexDirection: 'row',

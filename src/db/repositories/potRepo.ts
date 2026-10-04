@@ -361,6 +361,18 @@ export async function logServing(
      * afterwards — see the note on the container update.
      */
     containerId?: string | null;
+    /**
+     * Schema v9. The bounded, user-confirmed multiplier a serving photo
+     * applied to this serving — bookkeeping only (schema.ts's v9 header).
+     *
+     * ⚠️ `args.grams` is ALREADY the scaled weight by the time it reaches
+     * here: `potActions.logPotServing` applies the factor via
+     * `applyServingPhotoScale` before calling this, so `servedGrams *
+     * kcal_per_g` and the `remaining_g` decrement below are both correct
+     * without knowing about it. Stored verbatim for "why is this serving
+     * bigger than the scale said". NULL for a plain weighed serving.
+     */
+    photoScale?: number | null;
   }
 ): Promise<{ entry: FoodEntryRow; pot: PotRow }> {
   const pot = await getPot(db, args.potId);
@@ -382,6 +394,7 @@ export async function logServing(
   const servedGrams = args.grams;
   const newRemaining = Math.max(0, pot.remaining_g - servedGrams);
   const tareG = args.tareG ?? null;
+  const photoScale = args.photoScale ?? null;
 
   // Hoisted out of `pot` because the write below now happens inside a
   // callback: TypeScript discards property-narrowing from the null guard
@@ -417,8 +430,8 @@ export async function logServing(
 
     await db.runAsync(
       `INSERT INTO food_entry
-         (id, date, logged_at, name, grams, kcal, protein_g, carbs_g, fat_g, source, confidence, pot_id, raw_input, tare_g, meal_type)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pot', 'high', ?, NULL, ?, ?)`,
+         (id, date, logged_at, name, grams, kcal, protein_g, carbs_g, fat_g, source, confidence, pot_id, raw_input, tare_g, meal_type, photo_scale)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pot', 'high', ?, NULL, ?, ?, ?)`,
       [
         args.entryId,
         args.date,
@@ -432,6 +445,7 @@ export async function logServing(
         args.potId,
         tareG,
         args.mealType ?? null,
+        photoScale,
       ]
     );
 

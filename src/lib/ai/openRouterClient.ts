@@ -71,7 +71,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { getAiTransport, type AiProxyConfig } from './transport';
-import { convertToOpenAiStrictSchema } from './schemaConverter';
+import { convertToOpenAiStrictSchema, type JsonSchemaNode } from './schemaConverter';
 import { FOOD_RESPONSE_SCHEMA, isStructuredFoodResponse, type StructuredFoodResponse } from './schema';
 
 export const OPENROUTER_MODELS = {
@@ -88,9 +88,45 @@ export type InlineMediaPart = {
   base64Data: string;
 };
 
-export type StructuredCallResult =
-  | { ok: true; response: StructuredFoodResponse; rawText: string; retried: boolean }
+/**
+ * Everything that varies between one structured call and another: the
+ * name the schema is announced under, the schema itself, and the runtime
+ * guard for the parsed result.
+ *
+ * These three belong together as one value rather than as three separate
+ * parameters because a mismatch between them fails *quietly* — a guard
+ * that is laxer than its schema accepts a half-shaped object and the
+ * caller reads `undefined` off it, and a schema announced under the wrong
+ * name is invisible in the request. Bundling them means there is exactly
+ * one place to get all three right, and adding a second AI path (the
+ * serving-photo adjustment) cannot accidentally reuse the food guard.
+ */
+export type StructuredContract<T> = {
+  /** Announced to the API as `json_schema.name`. */
+  name: string;
+  /** OpenAPI-3.0-subset schema node; converted to OpenAI strict form on the way out. */
+  schema: JsonSchemaNode;
+  /** A parsed response failing this is a parse failure, not a partial success. */
+  isResponse: (value: unknown) => value is T;
+};
+
+/** The food/meal/ingredient contract — the app's original and still its main structured call. */
+export const FOOD_CONTRACT: StructuredContract<StructuredFoodResponse> = {
+  name: 'joule_structured_response',
+  schema: FOOD_RESPONSE_SCHEMA,
+  isResponse: isStructuredFoodResponse,
+};
+
+export type TypedStructuredCallResult<T> =
+  | { ok: true; response: T; rawText: string; retried: boolean }
   | { ok: false; error: CallError };
+
+/**
+ * The food contract's result — the shape every pre-existing caller and test
+ * was written against. Kept as a plain (non-generic) name for exactly that
+ * reason; new contracts use `TypedStructuredCallResult<T>` directly.
+ */
+export type StructuredCallResult = TypedStructuredCallResult<StructuredFoodResponse>;
 
 export type CallError =
   | { kind: 'missing_key' }
@@ -111,6 +147,12 @@ export type CallError =
  * entry". The "fall back to manual entry" half of that sentence is the
  * caller's job: this function just reports `{ ok: false }` so the screen
  * can route there.
+ *
+ * ⚠️ Signature is load-bearing: this is the food path's original shape and
+ * `openRouterClient.test.ts` calls it positionally with `fetchImpl` fourth.
+ * It now delegates to `callOpenRouterStructuredTyped` with `FOOD_CONTRACT`
+ * rather than carrying its own copy of the retry logic — do not "tidy" it
+ * into the generic form, and do not add a parameter.
  */
 export async function callOpenRouterStructured(
   modelId: string,
@@ -118,10 +160,26 @@ export async function callOpenRouterStructured(
   media?: InlineMediaPart | InlineMediaPart[],
   fetchImpl: typeof fetch = fetch
 ): Promise<StructuredCallResult> {
+  return callOpenRouterStructuredTyped(FOOD_CONTRACT, modelId, prompt, media, fetchImpl);
+}
+
+/**
+ * The same call, against any contract. Everything about retry, error
+ * classification and envelope extraction is identical — only what the
+ * response is forced into, and what counts as a parse failure, come from
+ * `contract`. See `StructuredContract` for why those travel together.
+ */
+export async function callOpenRouterStructuredTyped<T>(
+  contract: StructuredContract<T>,
+  modelId: string,
+  prompt: string,
+  media?: InlineMediaPart | InlineMediaPart[],
+  fetchImpl: typeof fetch = fetch
+): Promise<TypedStructuredCallResult<T>> {
   const config = getAiTransport();
   if (!config) return { ok: false, error: { kind: 'missing_key' } };
 
-  const first = await callOnce(modelId, prompt, media, config, fetchImpl);
+  const first = await callOnce(contract, modelId, prompt, media, config, fetchImpl);
   if (first.kind === 'ok') {
     return { ok: true, response: first.response, rawText: first.rawText, retried: false };
   }
@@ -139,7 +197,7 @@ export async function callOpenRouterStructured(
   // First attempt parsed to invalid/malformed JSON — retry once with a
   // stricter reminder, per PRD §8.
   const retryPrompt = `${prompt}\n\nIMPORTANT: Your previous response could not be parsed. Respond with ONLY valid JSON matching the required schema — no markdown fences, no commentary, no trailing text.`;
-  const second = await callOnce(modelId, retryPrompt, media, config, fetchImpl);
+  const second = await callOnce(contract, modelId, retryPrompt, media, config, fetchImpl);
   if (second.kind === 'ok') {
     return { ok: true, response: second.response, rawText: second.rawText, retried: true };
   }
@@ -167,23 +225,24 @@ function classifyHttpError(status: number, message: string): CallError {
   return { kind: 'http_error', status, message };
 }
 
-type CallOnceResult =
-  | { kind: 'ok'; response: StructuredFoodResponse; rawText: string }
+type CallOnceResult<T> =
+  | { kind: 'ok'; response: T; rawText: string }
   | { kind: 'parse_failed'; rawText: string }
   | { kind: 'http_error'; status: number; message: string }
   | { kind: 'network_error'; message: string };
 
-async function callOnce(
+async function callOnce<T>(
+  contract: StructuredContract<T>,
   modelId: string,
   prompt: string,
   media: InlineMediaPart | InlineMediaPart[] | undefined,
   config: AiProxyConfig,
   fetchImpl: typeof fetch
-): Promise<CallOnceResult> {
+): Promise<CallOnceResult<T>> {
   // Contract (proxy/api/ai.js, proxy/README.md): POST the model id and the
   // untouched chat-completions body together; auth is the `x-joule-token`
   // header, never a URL query param.
-  const payload = buildOpenRouterBody(modelId, prompt, media);
+  const payload = buildOpenRouterBody(contract, modelId, prompt, media);
 
   let res: Response;
   try {
@@ -224,7 +283,7 @@ async function callOnce(
     return { kind: 'parse_failed', rawText };
   }
 
-  if (!isStructuredFoodResponse(parsed)) {
+  if (!contract.isResponse(parsed)) {
     return { kind: 'parse_failed', rawText };
   }
 
@@ -241,7 +300,8 @@ async function callOnce(
  * outright on 2026-09-29 (see captureJobs/types.ts), so `image_url` is now
  * the only media part this app can produce and no guard is needed.
  */
-function buildOpenRouterBody(
+function buildOpenRouterBody<T>(
+  contract: StructuredContract<T>,
   modelId: string,
   prompt: string,
   media: InlineMediaPart | InlineMediaPart[] | undefined
@@ -258,9 +318,9 @@ function buildOpenRouterBody(
     response_format: {
       type: 'json_schema',
       json_schema: {
-        name: 'joule_structured_response',
+        name: contract.name,
         strict: true,
-        schema: convertToOpenAiStrictSchema(FOOD_RESPONSE_SCHEMA),
+        schema: convertToOpenAiStrictSchema(contract.schema),
       },
     },
   };
