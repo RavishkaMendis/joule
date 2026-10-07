@@ -27,8 +27,10 @@
 // FoodEntryScreen's `logQuickAdd` one-tap path deliberately still does.
 //
 // WHAT DATE DOES IT LOG AGAINST? This screen has its own `DateHeader`
-// (below), defaulting to today. It used to hardcode `todayLocalISO()`,
-// reasoning that Foods is a bottom TAB with no `date` param and no
+// (below). It defaults to today when opened cold (no param), but since the
+// backfill fix's second report the FAB passes the day the user was browsing
+// on Today, and that becomes the INITIAL value here — see the date-state
+// doc below. It used to hardcode `todayLocalISO()`, reasoning that Foods is a bottom TAB with no `date` param and no
 // cross-screen "day the app is showing" to read — which was true, but
 // answered the wrong question. The owner's actual report was: "I forgot
 // to log a meal yesterday and I can't log a saved meal for yesterday. Can
@@ -48,7 +50,7 @@
 
 import { useCallback, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, numeric, radii, spacing, type, minTouchTarget } from '../lib/theme';
@@ -58,12 +60,12 @@ import * as potRepo from '../db/repositories/potRepo';
 import type { SavedFoodRow, PotRow } from '../db/types';
 import { potRemainingStatus } from '../lib/potActions';
 import { pendingEntryFromSavedFood, recordSavedFoodUse } from '../lib/foodEntryActions';
-import { todayLocalISO } from '../lib/localDate';
-import { clampToToday } from '../lib/dateNav';
+import { clampToToday, resolveCaptureDate } from '../lib/dateNav';
 import { ConfirmSheet } from '../components/ConfirmSheet';
 import { DateHeader } from '../components/DateHeader';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
+type Route = RouteProp<RootStackParamList, 'Foods'>;
 type Tab = 'foods' | 'pots';
 /**
  * Task brief #3 ("an archived pot is a recipe... reachable and
@@ -77,6 +79,7 @@ type PotFilter = 'active' | 'finished';
 
 export function FoodsScreen() {
   const navigation = useNavigation<Nav>();
+  const route = useRoute<Route>();
   // No `useSafeAreaInsets` here any more: this screen is a pushed stack
   // route since 2026-09-26 (see navigation.ts's Foods doc), so the stack
   // header already owns the top inset.
@@ -107,13 +110,21 @@ export function FoodsScreen() {
    * (same arrows, same calendar grid, same future days visibly disabled),
    * so there is one date-switching control in the app, not two.
    *
-   * Defaults to today, so the common case — open Foods, tap a food, log it
-   * — is exactly as fast as it was before this control existed. Every
-   * write below runs through `clampToToday` (via DateHeader's own steps
-   * and `resolveCaptureDate` downstream) so a future date can never reach
-   * `food_entry` and corrupt the engine's daily axis.
+   * Initial value (backfill fix, second report — "I cannot still add pots
+   * and saved meals to the day before"): Today's FAB now passes the day the
+   * user was BROWSING, and that becomes the starting point here — so the
+   * user who scrolled to yesterday on Today and tapped "Saved" lands on
+   * Foods already looking at yesterday, instead of at a screen silently
+   * reset to today that made them find and re-pick the date (which is what
+   * "can't log for yesterday" felt like in practice). It is an initial
+   * value, not a pin: the DateHeader below is unchanged and remains the
+   * in-screen control, so opening Foods cold (no param) still defaults to
+   * today exactly as before. Resolved through `resolveCaptureDate`, which
+   * also runs every write through `clampToToday` (via DateHeader's own
+   * steps and `resolveCaptureDate` downstream) so a future date can never
+   * reach `food_entry` and corrupt the engine's daily axis.
    */
-  const [date, setDate] = useState<string>(() => todayLocalISO());
+  const [date, setDate] = useState<string>(() => resolveCaptureDate(route.params?.date));
 
   const loadFoods = useCallback(async (q: string) => {
     const db = await getDatabase();

@@ -108,8 +108,20 @@ export type RootStackParamList = {
    * yesterday. Only its address moved. The other half of the fix is
    * `ConfirmSheet`'s "Save this for later", which is what finally puts
    * anything IN the library.
+   *
+   * `date` (backfill fix, second report: "I cannot still add pots and
+   * saved meals to the day before"): the day the user was browsing on
+   * Today when they opened this screen, used as the INITIAL value of
+   * FoodsScreen's own `date` state — not a pin. The screen keeps its
+   * DateHeader and can switch days freely from there; this only means it
+   * now OPENS on the day the user was already looking at, instead of
+   * silently resetting to today and making them find and re-pick the date
+   * (the exact failure mode that made backfill "impossible" from the FAB:
+   * the machinery worked, the entry point just never carried the day).
+   * Resolved through `dateNav.resolveCaptureDate` on read, like every
+   * other threaded date.
    */
-  Foods: undefined;
+  Foods: { date?: string } | undefined;
   WeightEntry: { date?: string } | undefined;
   /**
    * The weight history list — every reading, newest first, each row
@@ -197,12 +209,14 @@ export type RootStackParamList = {
    * `date` (backfill fix — the owner's own report: "I forgot to log a meal
    * yesterday and I can't log a saved meal for yesterday"): the day this
    * serving should land on, passed by FoodsScreen from its own date
-   * switcher. Optional so every older caller (the FAB's PotQuickAccess,
-   * "Cook this again"'s `navigation.replace`) keeps working unchanged and
-   * lands on today — PotLogServingScreen resolves it through
-   * dateNav.resolveCaptureDate, the same choke point every other capture
-   * route goes through, so a malformed or future-dated param can't slip a
-   * future row into `food_entry` and corrupt the engine's daily axis.
+   * switcher, and (second report: "I cannot still add pots and saved meals
+   * to the day before") by the FAB's PotQuickAccess from Today's browsed
+   * day. "Cook this again"'s `navigation.replace` keeps threading it
+   * unchanged. Optional so an absent param still resolves to today —
+   * PotLogServingScreen resolves it through dateNav.resolveCaptureDate,
+   * the same choke point every other capture route goes through, so a
+   * malformed or future-dated param can't slip a future row into
+   * `food_entry` and corrupt the engine's daily axis.
    */
   PotLogServing: { potId: string; date?: string };
   /**
@@ -245,7 +259,15 @@ export type RootStackParamList = {
    * (or start a new one) list. Never a dead end, never more than one
    * extra tap versus already knowing which screen you wanted.
    */
-  PotQuickAccess: undefined;
+  /**
+   * The `date` param (backfill fix, second report): the day the user was
+   * browsing on Today when they opened Meal prep. Threaded through to
+   * `PotLogServing` on every exit so a serving backfills the browsed day
+   * instead of silently landing on today. PotCreate stays date-free —
+   * creating a pot is not day-scoped; only serving from one is. Resolved
+   * through `dateNav.resolveCaptureDate` on read.
+   */
+  PotQuickAccess: { date?: string } | undefined;
   /**
    * Paste a pot share code sent from another phone -> preview what it
    * would create -> import it (src/lib/potShare.ts owns the code format).

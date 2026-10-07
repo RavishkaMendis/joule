@@ -23,14 +23,22 @@
 // stack. (`replace` on the two doors below is deliberate and load-bearing:
 // a `navigate` would leave this router on the stack, so backing out of the
 // new pot would land the user back on the router with no way forward.)
+//
+// Backfill fix, second report ("I cannot still add pots and saved meals to
+// the day before"): this router used to drop Today's browsed day on the
+// floor, so every PotLogServing handoff landed a serving on TODAY no matter
+// which day the user was browsing. It now threads `date` (resolved through
+// dateNav.resolveCaptureDate) into every PotLogServing replace; the two
+// PotCreate doors stay date-free because creating a pot is not day-scoped.
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useEffect, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../lib/navigation';
+import { resolveCaptureDate } from '../lib/dateNav';
 import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
 import * as potRepo from '../db/repositories/potRepo';
@@ -38,11 +46,20 @@ import type { PotRow } from '../db/types';
 import { potRemainingStatus } from '../lib/potActions';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'PotQuickAccess'>;
+type Route = RouteProp<RootStackParamList, 'PotQuickAccess'>;
 
 export function PotQuickAccessScreen() {
   const navigation = useNavigation<Nav>();
+  const route = useRoute<Route>();
   const insets = useSafeAreaInsets();
   const [pots, setPots] = useState<PotRow[] | null>(null);
+
+  // Backfill fix, second report ("I cannot still add pots and saved meals
+  // to the day before"): the browsed day from Today, resolved through the
+  // same choke point every capture route uses. Threaded into every
+  // PotLogServing replace below; the PotCreate replaces stay date-free
+  // (creating a pot is not day-scoped, only serving from one is).
+  const date = resolveCaptureDate(route.params?.date);
 
   useEffect(() => {
     let cancelled = false;
@@ -55,7 +72,7 @@ export function PotQuickAccessScreen() {
       // the detailed flow the silent default for the very person most likely
       // to bounce off it. An empty list here renders the two doors below.
       if (active.length === 1) {
-        navigation.replace('PotLogServing', { potId: active[0].id });
+        navigation.replace('PotLogServing', { potId: active[0].id, date });
         return;
       }
       setPots(active);
@@ -63,7 +80,7 @@ export function PotQuickAccessScreen() {
     return () => {
       cancelled = true;
     };
-  }, [navigation]);
+  }, [navigation, date]);
 
   // Zero/one-pot cases replace immediately above and never render this
   // list at all — it only ever shows for 2+ active pots, while the
@@ -86,7 +103,7 @@ export function PotQuickAccessScreen() {
         ListEmptyComponent={<Text style={styles.emptyNote}>Nothing cooked yet. Both doors below start a pot.</Text>}
         renderItem={({ item }) => (
           <Pressable
-            onPress={() => navigation.replace('PotLogServing', { potId: item.id })}
+            onPress={() => navigation.replace('PotLogServing', { potId: item.id, date })}
             style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
             accessibilityRole="button"
           >

@@ -223,19 +223,25 @@ export function TodayScreen() {
           // not this tab's — Foods stopped being a tab on 2026-09-26 (see
           // navigation.ts's Foods doc), so it is reached from here, which is
           // where logging starts and therefore the only place a "use what I
-          // saved" option means anything. Deliberately carries no `date`:
-          // FoodsScreen owns its own date switcher (it is also the way to
-          // backfill a meal you forgot yesterday), so pinning it to
-          // `selectedDate` here would silently take that away.
-          navigation.navigate('Foods');
+          // saved" option means anything. `date` (backfill fix, second
+          // report: "I cannot still add pots and saved meals to the day
+          // before") carries the browsed day so Foods OPENS on it instead of
+          // silently resetting to today. This is an initial value, not a
+          // pin: FoodsScreen keeps its own DateHeader and can switch days
+          // freely from there, so backfilling a different past day is still
+          // fully in-screen — see FoodsScreen's date-state doc.
+          navigation.navigate('Foods', { date: selectedDate });
           break;
         case 'pot':
-          // Meal prep is not date-threaded like the other capture routes:
-          // a pot itself isn't logged against a day, and PotQuickAccess
-          // always logs a serving against TODAY specifically (matching
-          // the live "weigh what's in front of you right now" nature of
-          // the task).
-          navigation.navigate('PotQuickAccess');
+          // `date` (backfill fix, second report — the case above has the
+          // full story): a pot itself isn't logged against a day, but a
+          // serving from one is, and PotQuickAccess's whole job is to hand
+          // off to PotLogServing. Without this, that handoff landed every
+          // serving on today no matter which day the user was browsing —
+          // the exact "can't add pots to the day before" report. Resolved
+          // by PotQuickAccess through dateNav.resolveCaptureDate like
+          // every other capture route.
+          navigation.navigate('PotQuickAccess', { date: selectedDate });
           break;
         case 'barcode':
           navigation.navigate('BarcodeScan', { date: selectedDate });
