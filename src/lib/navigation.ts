@@ -272,8 +272,15 @@ export type RootStackParamList = {
    * Paste a pot share code sent from another phone -> preview what it
    * would create -> import it (src/lib/potShare.ts owns the code format).
    * Entry point lives on FoodsScreen's Pots tab, next to "+ New pot".
+   *
+   * `date` (backfill consistency pass): the day FoodsScreen was showing
+   * when "+ Import" was tapped. Importing itself is not day-scoped — like
+   * PotCreate, a pot isn't logged against a day — but this screen's only
+   * exit is straight into PotLogServing, and that serving must land on the
+   * browsed day, not reset to today. Resolved through
+   * `dateNav.resolveCaptureDate` on read.
    */
-  PotImport: undefined;
+  PotImport: { date?: string } | undefined;
   /**
    * The user's own daily calorie/macro targets, editable any time
    * (src/lib/targetOverrideStore.ts). Entry point lives on SettingsScreen.

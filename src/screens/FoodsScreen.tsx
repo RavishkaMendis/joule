@@ -260,7 +260,7 @@ export function FoodsScreen() {
                 ("get a pot onto this device"), just a different source. */}
             <Pressable
               style={styles.createPotButton}
-              onPress={() => navigation.navigate('PotImport')}
+              onPress={() => navigation.navigate('PotImport', { date })}
               accessibilityRole="button"
               accessibilityLabel="Import a pot shared from another phone"
             >

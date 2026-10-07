@@ -165,8 +165,11 @@ export function MealPhotoScreen() {
 
   const goToPotFromNudge = useCallback(() => {
     dismissPotNudgeBanner();
-    navigation.navigate('PotQuickAccess');
-  }, [dismissPotNudgeBanner, navigation]);
+    // Backfill consistency: this screen already holds the threaded date —
+    // hand it to the pot router instead of letting the handoff reset the
+    // day to today (PotQuickAccess threads it into PotLogServing).
+    navigation.navigate('PotQuickAccess', { date });
+  }, [dismissPotNudgeBanner, navigation, date]);
 
   // Abandons whatever job this screen is currently tracking — the shared
   // meaning behind "Cancel", the hardware back button during processing,

@@ -28,12 +28,13 @@
 
 import { useCallback, useState } from 'react';
 import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, radii, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
 import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
+import { resolveCaptureDate } from '../lib/dateNav';
 import * as potRepo from '../db/repositories/potRepo';
 import {
   computePotConfidenceSummary,
@@ -46,6 +47,7 @@ import { decodePotCode, type DecodedPot } from '../lib/potShare';
 import type { PotRow } from '../db/types';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'PotImport'>;
+type Route = RouteProp<RootStackParamList, 'PotImport'>;
 
 function round(n: number): number {
   return Math.round(n);
@@ -53,6 +55,11 @@ function round(n: number): number {
 
 export function PotImportScreen() {
   const navigation = useNavigation<Nav>();
+  const route = useRoute<Route>();
+  // Backfill consistency: the day FoodsScreen was showing when "+ Import"
+  // was tapped. Only used for the PotLogServing handoff below — importing
+  // a pot itself is not day-scoped.
+  const date = resolveCaptureDate(route.params?.date);
   const [codeText, setCodeText] = useState('');
   const [decoded, setDecoded] = useState<DecodedPot | null>(null);
   const [existing, setExisting] = useState<PotRow | null>(null);
@@ -117,15 +124,17 @@ export function PotImportScreen() {
                 ingredients: decoded.ingredients,
               });
         // Straight to the pot itself, so the next thing the user can do is
-        // the thing they actually wanted: weigh a serving out of it.
-        navigation.replace('PotLogServing', { potId: pot.id });
+        // the thing they actually wanted: weigh a serving out of it. The
+        // handoff carries the browsed day — a serving is day-scoped even
+        // though the import itself is not.
+        navigation.replace('PotLogServing', { potId: pot.id, date });
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       } finally {
         setBusy(false);
       }
     },
-    [decoded, existing, navigation]
+    [decoded, existing, navigation, date]
   );
 
   const totals = decoded ? sumPotIngredientTotals(decoded.ingredients) : null;
