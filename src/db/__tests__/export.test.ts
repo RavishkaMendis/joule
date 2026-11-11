@@ -91,6 +91,8 @@ describe('export', () => {
         'coach_memory',
         'coach_message',
         'workout_session_exercise',
+        'routine',
+        'routine_exercise',
         'day_intake',
         'external_estimate',
         'exercise',

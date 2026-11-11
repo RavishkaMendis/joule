@@ -273,6 +273,12 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
     // workout_session_exercise (schema v12): exercise_id is a plain FK like
     // workout_set's, so it must go before `exercise` or the delete throws.
     await deleteAll(db, 'workout_session_exercise');
+    // routine_exercise (schema v13) has the same plain FK to exercise, so it
+    // also goes before `exercise`; routine_exercise before its parent routine.
+    // workout_session_draft (v13) is intentionally not in the backup; it is
+    // ON DELETE CASCADE from workout_session so deleting sessions clears it.
+    await deleteAll(db, 'routine_exercise');
+    await deleteAll(db, 'routine');
     await deleteAll(db, 'workout_session');
     await deleteAll(db, 'exercise');
 
@@ -531,10 +537,21 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
     // the child (workout_set), matching the delete order above in reverse.
     for (const row of snapshot.exercise ?? []) {
       await db.runAsync(
-        `INSERT INTO exercise (id, name, category, equipment, is_custom, is_archived) VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO exercise (id, name, category, equipment, is_custom, is_archived, secondary_muscles, exercise_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         // Schema v12 addition: is_archived. Absent in any older backup ->
         // 0, i.e. visible, which is what every pre-v12 exercise was.
-        [row.id, row.name, row.category, row.equipment, row.is_custom, row.is_archived ?? 0]
+        // Schema v13 additions: secondary_muscles (absent -> null) and
+        // exercise_type (absent -> 'weight_reps', the column default).
+        [
+          row.id,
+          row.name,
+          row.category,
+          row.equipment,
+          row.is_custom,
+          row.is_archived ?? 0,
+          row.secondary_muscles ?? null,
+          row.exercise_type ?? 'weight_reps',
+        ]
       );
     }
     rowCounts.exercise = (snapshot.exercise ?? []).length;
@@ -547,8 +564,9 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
       const programDayId = row.program_day_id ?? null;
 
       await db.runAsync(
-        `INSERT INTO workout_session (id, date, name, started_at, notes, program_day_id) VALUES (?, ?, ?, ?, ?, ?)`,
-        [row.id, row.date, row.name, row.started_at, row.notes, programDayId]
+        `INSERT INTO workout_session (id, date, name, started_at, notes, program_day_id, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        // Schema v13 addition: ended_at. Absent -> null (duration unknown).
+        [row.id, row.date, row.name, row.started_at, row.notes, programDayId, row.ended_at ?? null]
       );
     }
     rowCounts.workout_session = (snapshot.workout_session ?? []).length;
@@ -564,12 +582,40 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
       for (const row of snapshot.workout_session_exercise ?? []) {
         if (!sessionIds.has(row.session_id) || !exerciseIds.has(row.exercise_id)) continue;
         await db.runAsync(
-          `INSERT INTO workout_session_exercise (id, session_id, exercise_id, position, note) VALUES (?, ?, ?, ?, ?)`,
-          [row.id, row.session_id, row.exercise_id, row.position, row.note ?? null]
+          `INSERT INTO workout_session_exercise (id, session_id, exercise_id, position, note, superset_group) VALUES (?, ?, ?, ?, ?, ?)`,
+          // Schema v13 addition: superset_group. Absent -> null (no superset).
+          [row.id, row.session_id, row.exercise_id, row.position, row.note ?? null, row.superset_group ?? null]
         );
         slots += 1;
       }
       rowCounts.workout_session_exercise = slots;
+    }
+
+    // routine / routine_exercise (schema v13) — absent from any older backup
+    // -> []. A routine_exercise whose routine or exercise is not in this
+    // restore is skipped, not fatal (same rule as workout_session_exercise).
+    {
+      const exerciseIds = new Set((snapshot.exercise ?? []).map((r) => r.id));
+      for (const row of snapshot.routine ?? []) {
+        await db.runAsync(`INSERT INTO routine (id, name, created_at, last_used_at) VALUES (?, ?, ?, ?)`, [
+          row.id,
+          row.name,
+          row.created_at,
+          row.last_used_at ?? null,
+        ]);
+      }
+      rowCounts.routine = (snapshot.routine ?? []).length;
+      const routineIds = new Set((snapshot.routine ?? []).map((r) => r.id));
+      let routineSlots = 0;
+      for (const row of snapshot.routine_exercise ?? []) {
+        if (!routineIds.has(row.routine_id) || !exerciseIds.has(row.exercise_id)) continue;
+        await db.runAsync(
+          `INSERT INTO routine_exercise (id, routine_id, exercise_id, position, superset_group) VALUES (?, ?, ?, ?, ?)`,
+          [row.id, row.routine_id, row.exercise_id, row.position, row.superset_group ?? null]
+        );
+        routineSlots += 1;
+      }
+      rowCounts.routine_exercise = routineSlots;
     }
 
     for (const row of snapshot.workout_set ?? []) {
@@ -909,6 +955,8 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
       'workout_set',
       'workout_set_segment',
       'workout_session_exercise',
+      'routine',
+      'routine_exercise',
       'coach_message',
       'coach_memory',
       'program',

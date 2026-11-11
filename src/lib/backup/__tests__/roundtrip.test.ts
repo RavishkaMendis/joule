@@ -53,6 +53,8 @@ async function getAllTables(db: Database) {
     meal_template: await db.getAllAsync('SELECT * FROM meal_template ORDER BY id'),
     template_item: await db.getAllAsync('SELECT * FROM template_item ORDER BY id'),
     workout_session_exercise: await db.getAllAsync('SELECT * FROM workout_session_exercise ORDER BY id'),
+    routine: await db.getAllAsync('SELECT * FROM routine ORDER BY id'),
+    routine_exercise: await db.getAllAsync('SELECT * FROM routine_exercise ORDER BY id'),
     coach_message: await db.getAllAsync('SELECT * FROM coach_message ORDER BY id'),
     coach_memory: await db.getAllAsync('SELECT * FROM coach_memory ORDER BY id'),
     app_target_snapshot: await db.getAllAsync('SELECT * FROM app_target_snapshot'),
@@ -247,6 +249,12 @@ async function populate(db: Database): Promise<void> {
     `INSERT INTO workout_session_exercise (id, session_id, exercise_id, position, note) VALUES (?, ?, ?, ?, ?)`,
     ['wse1', 'session1', 'custom_sissy_squat', 0, 'slow eccentric']
   );
+  // v13: superset group, session end time, custom-exercise type and secondary muscles, and a routine.
+  await db.runAsync(`UPDATE workout_session_exercise SET superset_group = 2 WHERE id = 'wse1'`);
+  await db.runAsync(`UPDATE workout_session SET ended_at = 123456 WHERE id = 'session1'`);
+  await db.runAsync(`UPDATE exercise SET exercise_type = 'duration', secondary_muscles = 'core,legs' WHERE id = 'custom_sissy_squat'`);
+  await db.runAsync(`INSERT INTO routine (id, name, created_at, last_used_at) VALUES ('r1', 'Leg day', 100, 200)`);
+  await db.runAsync(`INSERT INTO routine_exercise (id, routine_id, exercise_id, position, superset_group) VALUES ('re1', 'r1', 'custom_sissy_squat', 0, 1)`);
   await db.runAsync(`UPDATE exercise SET is_archived = 1 WHERE id = 'custom_sissy_squat'`);
 
   // AI coach (v11): a transcript with a photo reference whose row/file is
@@ -372,6 +380,15 @@ describe('backup round-trip', () => {
     expect(afterTables.template_item).toEqual(beforeTables.template_item);
     expect(afterTables.workout_session_exercise).toEqual(beforeTables.workout_session_exercise);
     expect(afterTables.workout_session_exercise).toHaveLength(1);
+    expect(afterTables.routine).toEqual(beforeTables.routine);
+    expect(afterTables.routine).toHaveLength(1);
+    expect(afterTables.routine_exercise).toEqual(beforeTables.routine_exercise);
+    expect(afterTables.routine_exercise).toHaveLength(1);
+    expect((afterTables.workout_session_exercise as { superset_group: number }[])[0].superset_group).toBe(2);
+    expect((afterTables.workout_session as { id: string; ended_at: number | null }[]).find((r) => r.id === 'session1')?.ended_at).toBe(123456);
+    expect(
+      (afterTables.exercise as { id: string; exercise_type: string; secondary_muscles: string }[]).find((e) => e.id === 'custom_sissy_squat')
+    ).toMatchObject({ exercise_type: 'duration', secondary_muscles: 'core,legs' });
     expect(afterTables.coach_message).toEqual(beforeTables.coach_message);
     expect(afterTables.coach_message).toHaveLength(2);
     expect(afterTables.coach_memory).toEqual(beforeTables.coach_memory);
@@ -1043,6 +1060,88 @@ describe('backup round-trip', () => {
     const result = await restoreFromSnapshot(dest, snapshot);
     expect(result.rowCounts.workout_session_exercise).toBe(1);
     expect(await dest.getAllAsync<{ id: string }>('SELECT id FROM workout_session_exercise')).toEqual([{ id: 'ok' }]);
+  });
+
+  test('a pre-v13 snapshot restores with v13 columns defaulted and stale routines cleared', async () => {
+    const dest = await freshDb();
+    resetTargetsStoreForTesting();
+    resetOnboardingStoreForTesting();
+    resetCheckInHistoryForTesting();
+    resetNotificationSettingsStoreForTesting();
+    resetTargetOverrideForTesting();
+
+    await dest.runAsync(`INSERT INTO exercise (id, name, category, equipment, is_custom) VALUES ('ex-stale', 'Stale', 'legs', 'barbell', 1)`);
+    await dest.runAsync(`INSERT INTO routine (id, name, created_at) VALUES ('r-stale', 'Stale', 1)`);
+    await dest.runAsync(`INSERT INTO routine_exercise (id, routine_id, exercise_id, position) VALUES ('re-stale', 'r-stale', 'ex-stale', 0)`);
+
+    const snapshot = {
+      exported_at: '2026-06-01T00:00:00.000Z',
+      schema_version: 12,
+      backup_format_version: 1,
+      day_intake: [],
+      weight_log: [],
+      food_entry: [],
+      saved_food: [],
+      pot: [],
+      exercise: [{ id: 'e1', name: 'Press', category: 'push', equipment: 'barbell', is_custom: 1, is_archived: 0 }],
+      workout_session: [{ id: 's1', date: '2026-06-01', name: null, started_at: 10, notes: null, program_day_id: null }],
+      workout_session_exercise: [{ id: 'w1', session_id: 's1', exercise_id: 'e1', position: 0, note: null }],
+      supplement: [],
+      user_profile: [],
+      app_target_snapshot: null,
+      app_household_prefs: null,
+      app_checkin_history: null,
+      // NOTE: no routine/routine_exercise keys, no v13 columns.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any;
+
+    const result = await restoreFromSnapshot(dest, snapshot);
+    expect(result.rowCounts.routine).toBe(0);
+    expect(result.rowCounts.routine_exercise).toBe(0);
+    expect(await dest.getAllAsync('SELECT * FROM routine')).toEqual([]);
+    expect(await dest.getAllAsync('SELECT * FROM routine_exercise')).toEqual([]);
+    expect(await dest.getAllAsync('SELECT id, secondary_muscles, exercise_type FROM exercise')).toEqual([
+      { id: 'e1', secondary_muscles: null, exercise_type: 'weight_reps' },
+    ]);
+    expect(await dest.getAllAsync('SELECT id, ended_at FROM workout_session')).toEqual([{ id: 's1', ended_at: null }]);
+    expect(await dest.getAllAsync('SELECT id, superset_group FROM workout_session_exercise')).toEqual([{ id: 'w1', superset_group: null }]);
+  });
+
+  test('a routine_exercise row whose routine or exercise is missing from the backup is skipped, not fatal', async () => {
+    const dest = await freshDb();
+    resetTargetsStoreForTesting();
+    resetOnboardingStoreForTesting();
+    resetCheckInHistoryForTesting();
+    resetNotificationSettingsStoreForTesting();
+    resetTargetOverrideForTesting();
+
+    const snapshot = {
+      exported_at: '2026-06-01T00:00:00.000Z',
+      schema_version: 13,
+      backup_format_version: 1,
+      day_intake: [],
+      weight_log: [],
+      food_entry: [],
+      saved_food: [],
+      pot: [],
+      exercise: [{ id: 'e1', name: 'Press', category: 'push', equipment: 'barbell', is_custom: 1, is_archived: 0, secondary_muscles: null, exercise_type: 'weight_reps' }],
+      routine: [{ id: 'r1', name: 'Push', created_at: 1, last_used_at: null }],
+      routine_exercise: [
+        { id: 'ok', routine_id: 'r1', exercise_id: 'e1', position: 0, superset_group: null },
+        { id: 'orphan-routine', routine_id: 'gone', exercise_id: 'e1', position: 1, superset_group: null },
+        { id: 'orphan-exercise', routine_id: 'r1', exercise_id: 'gone', position: 2, superset_group: null },
+      ],
+      supplement: [],
+      user_profile: [],
+      app_target_snapshot: null,
+      app_household_prefs: null,
+      app_checkin_history: null,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any;
+
+    const result = await restoreFromSnapshot(dest, snapshot);
+    expect(result.rowCounts.routine_exercise).toBe(1);
+    expect(await dest.getAllAsync<{ id: string }>('SELECT id FROM routine_exercise')).toEqual([{ id: 'ok' }]);
   });
 
   test('restoring a snapshot with no accepted targets / household prefs / check-in leaves those tables empty, not errored', async () => {

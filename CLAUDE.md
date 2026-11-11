@@ -107,6 +107,8 @@ This is worse than an ordinary stale cache for three reasons. It is **silent** �
 
 The symptom to recognise: `getAiTransport()` returns null on a device that has a correctly configured `.env`. Before believing an env fix has shipped, confirm the value is in the bundle rather than in the environment — `npx expo export --platform <p> --output-dir /tmp/x` then `strings` the `.hbc` for the value. **Check every platform you published, not the one you happened to test.** Publishing with `--clear-cache` is cheap; do it whenever `.env` changes.
 
+**Runtime 1.1.0 (2026-11-11).** `runtimeVersion` follows `appVersion`. 1.1.0 added native modules (`expo-image-manipulator`, `expo-haptics`, `expo-linear-gradient`), so its JS must never reach a 1.0.0 install — bumping the version is what guarantees that. Any future native dependency needs the same bump plus a fresh build for **both** platforms; an `eas update` alone would crash the installed apps. Friends install the `preview` APK from its EAS build link and then receive the same `preview` update stream.
+
 `--branch preview` names the EAS branch, **not** the git branch. Publishing from a feature branch is correct and expected; publishing to `--branch <git-branch-name>` would reach no device.
 
 ## Secrets
