@@ -24,9 +24,18 @@
 export type CapturedPhoto = {
   /** Local file uri (camera capture or gallery pick) — used to render the preview. */
   uri: string;
-  /** Base64-encoded bytes, sent straight to the model (PRD §7.4). */
-  base64: string;
+  /**
+   * Base64 bytes, if the source handed them over. New captures do NOT ask
+   * for base64 any more: the job runner decodes and downsizes from `uri`
+   * (ai/imagePrep.ts), so encoding a full-size frame here would be wasted
+   * work and memory. Optional rather than removed so a draft carrying it
+   * still type-checks.
+   */
+  base64?: string;
 };
+
+/** Most photos one meal log may carry (the first shot plus up to three more angles). */
+export const MAX_MEAL_PHOTOS = 4;
 
 /**
  * The review-phase draft: everything the user has entered about the shot
@@ -39,6 +48,13 @@ export type CapturedPhoto = {
  */
 export type ReviewDraft = {
   photo: CapturedPhoto;
+  /**
+   * Additional angles of the same meal, in the order they were added. Absent
+   * (not `[]`) until the user adds one, so a single-photo draft is exactly
+   * the shape it always was. Total photos = 1 + extraPhotos.length, capped
+   * at `MAX_MEAL_PHOTOS`. Read through `draftPhotos`.
+   */
+  extraPhotos?: CapturedPhoto[];
   /** Typed context, e.g. "chicken sushi", "5 pieces", "fried in 2 tbsp oil". */
   textNote: string;
 };
@@ -56,6 +72,46 @@ export const INITIAL_CAPTURE_PHASE: CapturePhase = { phase: 'camera' };
 /** camera -> review, after a shutter press or gallery pick lands a photo. */
 export function toReview(photo: CapturedPhoto): CapturePhase {
   return { phase: 'review', draft: { photo, textNote: '' } };
+}
+
+/** Every photo in a draft, primary first. */
+export function draftPhotos(draft: ReviewDraft): CapturedPhoto[] {
+  return [draft.photo, ...(draft.extraPhotos ?? [])];
+}
+
+/** How many more angles this draft can take. */
+export function remainingPhotoSlots(draft: ReviewDraft): number {
+  return Math.max(0, MAX_MEAL_PHOTOS - draftPhotos(draft).length);
+}
+
+/**
+ * Adds more angles while in `review`, silently dropping any beyond
+ * `MAX_MEAL_PHOTOS` (a gallery multi-select can over-deliver). No-op outside
+ * `review`.
+ */
+export function addExtraPhotos(state: CapturePhase, photos: CapturedPhoto[]): CapturePhase {
+  if (state.phase !== 'review' || photos.length === 0) return state;
+  const accepted = photos.slice(0, remainingPhotoSlots(state.draft));
+  if (accepted.length === 0) return state;
+  return { ...state, draft: { ...state.draft, extraPhotos: [...(state.draft.extraPhotos ?? []), ...accepted] } };
+}
+
+/**
+ * Removes the photo at `index` (0 = primary) while in `review`. Removing the
+ * primary promotes the next angle; removing the only photo is a retake and
+ * goes back to the camera, like the Retake button. Out-of-range is a no-op.
+ */
+export function removePhotoAt(state: CapturePhase, index: number): CapturePhase {
+  if (state.phase !== 'review') return state;
+  const all = draftPhotos(state.draft);
+  if (!Number.isInteger(index) || index < 0 || index >= all.length) return state;
+  const rest = all.filter((_, i) => i !== index);
+  if (rest.length === 0) return toCamera();
+  const [photo, ...extras] = rest;
+  return {
+    phase: 'review',
+    draft: { photo, textNote: state.draft.textNote, ...(extras.length > 0 ? { extraPhotos: extras } : {}) },
+  };
 }
 
 /** Pure update of the in-progress typed note while still in `review`. */

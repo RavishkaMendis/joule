@@ -294,6 +294,28 @@ export type ExerciseRow = {
   equipment: ExerciseEquipment | null;
   /** 0 = seeded library exercise, 1 = user-added. SQLite stores booleans as 0/1. */
   is_custom: number;
+  /**
+   * Schema v12. 1 = hidden from the exercise picker. Used instead of a
+   * delete when a custom exercise already has logged history (deleting it
+   * would be refused by the foreign key, and would take that history with
+   * it). History screens still resolve a hidden exercise by id.
+   */
+  is_archived: number;
+};
+
+/**
+ * Row shape for `workout_session_exercise` (schema v12): one exercise slot
+ * within a session — its position, and a free-text note. A slot can exist
+ * with no sets yet (exercise added, nothing logged), which is something
+ * `workout_set` alone could never express.
+ */
+export type WorkoutSessionExerciseRow = {
+  id: string;
+  session_id: string;
+  exercise_id: string;
+  /** 0-based position within the session. */
+  position: number;
+  note: string | null;
 };
 
 /** Row shape for `workout_session` (schema v4, +program_day_id in v6→v7). */
@@ -326,7 +348,7 @@ export type WorkoutSessionRow = {
  * header for why reconciling the two by adding a `'warmup'` value here
  * would be duplication, not reconciliation).
  */
-export type SetType = 'straight' | 'drop' | 'myo_rep' | 'partials';
+export type SetType = 'straight' | 'drop' | 'myo_rep' | 'partials' | 'failure';
 
 /** Row shape for `workout_set` (schema v4, +set_type in v7). */
 export type WorkoutSetRow = {

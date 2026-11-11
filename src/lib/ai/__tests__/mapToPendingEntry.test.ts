@@ -13,6 +13,7 @@ import {
   mapItemToPendingEntry,
   mapResponseToPendingEntries,
   normalizeKcalPer100g,
+  sanitizeMicros,
 } from '../mapToPendingEntry';
 import type { FoodEstimateItem, StructuredFoodResponse } from '../schema';
 
@@ -226,5 +227,54 @@ describe('confidence passes through untouched', () => {
     const { entries } = mapResponseToPendingEntries(response, 'label_ocr');
 
     expect(entries.map((e) => e.confidence)).toEqual(['exact', 'high', 'medium', 'low']);
+  });
+});
+
+
+describe('micros_per_100g mapping', () => {
+  it('maps registry keys onto the PendingEntry and tags photo paths as an estimate', () => {
+    const result = mapItemToPendingEntry(
+      fixtureItem({ micros_per_100g: { fiber: 6.5, sodium: 120, vitamin_d: 0 } }),
+      'meal_photo'
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    // An explicit 0 is a real value (the food has none) and must survive.
+    expect(result.entry.microsPer100g).toEqual({ fiber: 6.5, sodium: 120, vitamin_d: 0 });
+    expect(result.entry.microsSource).toBe('estimate');
+  });
+
+  it('tags label OCR micros as printed-on-the-label', () => {
+    const result = mapItemToPendingEntry(fixtureItem({ micros_per_100g: { sodium: 410 } }), 'label_ocr');
+    expect(result.ok && result.entry.microsSource).toBe('label');
+  });
+
+  it('drops nulls, negatives, NaN/Infinity and keys outside the registry', () => {
+    expect(
+      sanitizeMicros({ fiber: null, sugars: -1, iron: Number.NaN, zinc: Number.POSITIVE_INFINITY, calcium: 80, omega_3: 2 })
+    ).toEqual({ calcium: 80 });
+  });
+
+  it('drops physically impossible amounts (more than 100 g of a nutrient in 100 g of food — a unit mix-up)', () => {
+    expect(sanitizeMicros({ sodium: 250000, vitamin_b12: 2e8, fiber: 120, iron: 3 })).toEqual({ iron: 3 });
+  });
+
+  it('leaves the entry free of micros fields when nothing usable came back (unknown is not zero)', () => {
+    for (const micros of [undefined, null, {}, { fiber: null }]) {
+      const result = mapItemToPendingEntry(fixtureItem({ micros_per_100g: micros }), 'meal_photo');
+      expect(result.ok).toBe(true);
+      if (!result.ok) continue;
+      expect(result.entry.microsPer100g).toBeUndefined();
+      expect(result.entry.microsSource).toBeUndefined();
+    }
+  });
+
+  it('survives a user quantity override (micros ride on the per-100g basis)', () => {
+    const [entry] = mapResponseToPendingEntries(
+      { items: [fixtureItem({ name: 'Rice', micros_per_100g: { iron: 1 } })] },
+      'meal_photo'
+    ).entries;
+    const [overridden] = applyUserQuantityOverrides([entry], [{ name: 'rice', grams: 300 }]);
+    expect(overridden.microsPer100g).toEqual({ iron: 1 });
   });
 });

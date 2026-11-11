@@ -229,3 +229,84 @@ describe('formatAtwaterNote', () => {
     expect(note).toContain('268 kcal');
   });
 });
+
+describe('energy outside P/C/F — alcohol, sugar alcohols, fibre', () => {
+  it('alcohol: a beer-like drink is consistent once ethanol counts at 7 kcal/g', () => {
+    // 100 ml of a 17% vol liqueur: 25C 13F 3P, 13.4 g ethanol, stated 327 kcal.
+    const bare = checkAtwaterConsistency({ kcal: 327, protein_g: 3, carbs_g: 25, fat_g: 13 });
+    expect(bare.status).toBe('mismatch');
+    const withAlcohol = checkAtwaterConsistency({ kcal: 327, protein_g: 3, carbs_g: 25, fat_g: 13, alcohol_g: 13.4 });
+    expect(withAlcohol.status).toBe('ok');
+  });
+
+  it('polyols: a sugar-free product at 2.4 kcal/g agrees; the same panel without the term does not', () => {
+    // 50 g polyols inside 70 g "carbs" (US convention), stated 240 kcal.
+    // Bare 4/4/9 says 314, which is 74 off against a 63 kcal tolerance.
+    const input = { kcal: 240, protein_g: 4, carbs_g: 70, fat_g: 2 };
+    expect(checkAtwaterConsistency(input).status).toBe('mismatch');
+    expect(checkAtwaterConsistency({ ...input, polyols_g: 50 }).status).toBe('ok');
+  });
+
+  it('fibre: accepts the figure under either label convention, never under a unit error', () => {
+    // 40 g fibre. Additive (AU): 4*10+4*37+9*12+2*40 = 376. Inclusive (US): 4*10+4*(37-40->0)+108+80 = 228.
+    const base = { protein_g: 10, carbs_g: 37, fat_g: 12, fiber_g: 40 };
+    expect(checkAtwaterConsistency({ ...base, kcal: 376 }).status).toBe('ok');
+    expect(checkAtwaterConsistency({ ...base, kcal: 228 }).status).toBe('ok');
+    // 4x too low (a kJ figure mistaken for kcal) is far from both candidates.
+    expect(checkAtwaterConsistency({ ...base, kcal: 94 }).status).toBe('mismatch');
+    // 4x too high likewise.
+    expect(checkAtwaterConsistency({ ...base, kcal: 1500 }).status).toBe('mismatch');
+  });
+
+  it('absent or non-positive extras change nothing and never make an entry unknown', () => {
+    const plain = checkAtwaterConsistency({ kcal: 64, protein_g: 0, carbs_g: 67, fat_g: 0 });
+    const withNulls = checkAtwaterConsistency({
+      kcal: 64, protein_g: 0, carbs_g: 67, fat_g: 0, alcohol_g: null, polyols_g: undefined, fiber_g: 0,
+    });
+    expect(withNulls).toEqual({ ...plain, terms: { alcohol: false, polyols: false, fiber: false } });
+    expect(withNulls.status).toBe('mismatch');
+  });
+
+  it('the coconut-water 4x bug still flags even with generous extras present', () => {
+    const r = checkAtwaterConsistency({ kcal: 64, protein_g: 0, carbs_g: 67, fat_g: 0, fiber_g: 0.5 });
+    expect(r.status).toBe('mismatch');
+  });
+
+  it('the tolerance itself is unchanged', () => {
+    expect(ATWATER_TOLERANCE_FRACTION).toBe(0.2);
+    expect(ATWATER_TOLERANCE_FLOOR_KCAL).toBe(50);
+  });
+});
+
+describe('formatAtwaterNote — specific and calm', () => {
+  it('names the sum, both figures, and the kJ action for an under-stated energy', () => {
+    const r = checkAtwaterConsistency({ kcal: 64, protein_g: 0, carbs_g: 67, fat_g: 0 });
+    if (r.status !== 'mismatch') throw new Error('expected mismatch');
+    expect(formatAtwaterNote(r)).toBe(
+      "Calories don't match the macros: 4P+4C+9F ≈ 268 kcal, but this entry says 64 kcal. Check the label's kJ figure (kcal = kJ ÷ 4.184)."
+    );
+  });
+
+  it('names only the terms that were counted', () => {
+    const r = checkAtwaterConsistency({ kcal: 900, protein_g: 3, carbs_g: 25, fat_g: 13, alcohol_g: 13.4, fiber_g: 2 });
+    if (r.status !== 'mismatch') throw new Error('expected mismatch');
+    const note = formatAtwaterNote(r);
+    expect(note).toContain('4P+4C+9F+7×alcohol+2×fibre ≈');
+    expect(note).not.toContain('+2.4×sugar alcohol');
+  });
+
+  it('points at alcohol/fibre/sugar alcohols when the stated energy is the higher one', () => {
+    const r = checkAtwaterConsistency({ kcal: 600, protein_g: 5, carbs_g: 20, fat_g: 10 });
+    if (r.status !== 'mismatch') throw new Error('expected mismatch');
+    expect(formatAtwaterNote(r)).toMatch(/Alcohol, sugar alcohols and fibre carry energy too/);
+    expect(formatAtwaterNote(r)).not.toMatch(/kJ/);
+  });
+
+  it('uses no accusing words (PRD §10)', () => {
+    for (const kcal of [10, 900]) {
+      const r = checkAtwaterConsistency({ kcal, protein_g: 10, carbs_g: 30, fat_g: 10 });
+      if (r.status !== 'mismatch') throw new Error('expected mismatch');
+      expect(formatAtwaterNote(r).toLowerCase()).not.toMatch(/wrong|error|bad|warning|incorrect|mistake|invalid/);
+    }
+  });
+});

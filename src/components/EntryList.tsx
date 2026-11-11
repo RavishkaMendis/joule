@@ -43,6 +43,7 @@
 
 import { useState } from 'react';
 import { Pressable, Text, View, StyleSheet } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import Swipeable from 'react-native-gesture-handler/Swipeable';
 import { colors, numeric, radii, spacing, type } from '../lib/theme';
 import { confidenceStripe } from '../lib/cardStyle';
@@ -50,6 +51,7 @@ import { confidenceRank, formatPhotoScale } from '../lib/confidenceLabels';
 import type { EntryConfidence, FoodEntryRow, MealType } from '../db/types';
 import { type MealGroup } from '../lib/mealGrouping';
 import { groupEntriesBySection, type MealSection } from '../lib/mealSections';
+import { groupDisplayLabel } from '../lib/mealGroupActions';
 import { SourceIcon } from './SourceIcon';
 import { MealTypeSheet } from './MealTypeSheet';
 
@@ -112,6 +114,14 @@ type Props = {
    * exactly as before (no swipe action added).
    */
   onSaveGroupAsTemplate?: (group: MealGroup) => void;
+  /**
+   * "Save to my foods" for a single logged entry — the library's other write
+   * door. Rendered as a visible bookmark on the row (and a swipe action), not
+   * swipe alone: swipe-only on grouped rows was the door the owner never found.
+   */
+  onSaveEntryToFoods?: (entry: FoodEntryRow) => void;
+  /** Rename a meal group (a name stamped from its biggest item reads wrongly for a ten-item plate). */
+  onRenameGroup?: (group: MealGroup) => void;
 };
 
 /** What MealTypeSheet is currently open for — cleared once a selection is made or the sheet is dismissed. */
@@ -128,6 +138,8 @@ export function EntryList({
   onDeleteGroup,
   onChangeMealType,
   onSaveGroupAsTemplate,
+  onSaveEntryToFoods,
+  onRenameGroup,
 }: Props) {
   const [sheetTarget, setSheetTarget] = useState<SheetTarget | null>(null);
 
@@ -142,7 +154,7 @@ export function EntryList({
             quick-add chip row (since deleted, see TodayScreen's header)
             happened to be rendering, which was the only reason it could
             ever mention a control that wasn't on screen. */}
-        <Text style={styles.emptySubtext}>Tap + to log your first meal, or add a saved food from the Foods tab.</Text>
+        <Text style={styles.emptySubtext}>Tap + to log a meal, or pick one you saved under Saved.</Text>
       </View>
     );
   }
@@ -160,6 +172,8 @@ export function EntryList({
           onDeleteGroup={onDeleteGroup}
           onRequestReassign={setSheetTarget}
           onSaveGroupAsTemplate={onSaveGroupAsTemplate}
+          onSaveEntryToFoods={onSaveEntryToFoods}
+          onRenameGroup={onRenameGroup}
         />
       ))}
 
@@ -184,6 +198,8 @@ function SectionBlock({
   onDeleteGroup,
   onRequestReassign,
   onSaveGroupAsTemplate,
+  onSaveEntryToFoods,
+  onRenameGroup,
 }: {
   section: MealSection;
   onEdit: (entry: FoodEntryRow) => void;
@@ -191,6 +207,8 @@ function SectionBlock({
   onDeleteGroup: (mealGroupId: string) => void;
   onRequestReassign: (target: SheetTarget) => void;
   onSaveGroupAsTemplate?: (group: MealGroup) => void;
+  onSaveEntryToFoods?: (entry: FoodEntryRow) => void;
+  onRenameGroup?: (group: MealGroup) => void;
 }) {
   return (
     <View style={styles.section}>
@@ -206,6 +224,7 @@ function SectionBlock({
             entry={group.members[0]}
             onEdit={onEdit}
             onDelete={onDelete}
+            onSaveToFoods={onSaveEntryToFoods ? () => onSaveEntryToFoods(group.members[0]) : undefined}
             onLongPress={() =>
               onRequestReassign({
                 entryIds: [group.members[0].id],
@@ -223,11 +242,12 @@ function SectionBlock({
             onLongPress={() =>
               onRequestReassign({
                 entryIds: group.members.map((m) => m.id),
-                subjectLabel: group.displayName,
+                subjectLabel: groupDisplayLabel(group),
                 currentMealType: group.members[0].meal_type,
               })
             }
             onSaveAsTemplate={onSaveGroupAsTemplate ? () => onSaveGroupAsTemplate(group) : undefined}
+            onRename={onRenameGroup ? () => onRenameGroup(group) : undefined}
           />
         )
       )}
@@ -239,25 +259,40 @@ function StandaloneRow({
   entry,
   onEdit,
   onDelete,
+  onSaveToFoods,
   onLongPress,
 }: {
   entry: FoodEntryRow;
   onEdit: (entry: FoodEntryRow) => void;
   onDelete: (entry: FoodEntryRow) => void;
+  /** "Save to my foods" — undefined renders neither the swipe action nor the bookmark. */
+  onSaveToFoods?: () => void;
   /** Opens MealTypeSheet for this entry — never fires alongside onPress (RN treats tap vs. long-press as mutually exclusive gestures). */
   onLongPress: () => void;
 }) {
   return (
     <Swipeable
       renderRightActions={() => (
-        <Pressable
-          onPress={() => onDelete(entry)}
-          style={styles.deleteAction}
-          accessibilityRole="button"
-          accessibilityLabel={`Delete ${entry.name}`}
-        >
-          <Text style={styles.deleteText}>Delete</Text>
-        </Pressable>
+        <>
+          {onSaveToFoods && (
+            <Pressable
+              onPress={onSaveToFoods}
+              style={styles.saveTemplateAction}
+              accessibilityRole="button"
+              accessibilityLabel={`Save ${entry.name} to my foods`}
+            >
+              <Text style={styles.saveTemplateText}>Save</Text>
+            </Pressable>
+          )}
+          <Pressable
+            onPress={() => onDelete(entry)}
+            style={styles.deleteAction}
+            accessibilityRole="button"
+            accessibilityLabel={`Delete ${entry.name}`}
+          >
+            <Text style={styles.deleteText}>Delete</Text>
+          </Pressable>
+        </>
       )}
     >
       <Pressable
@@ -281,6 +316,16 @@ function StandaloneRow({
             {Math.round(entry.fat_g)}
           </Text>
         </View>
+        {onSaveToFoods && (
+          <Pressable
+            onPress={onSaveToFoods}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel={`Save ${entry.name} to my foods`}
+          >
+            <Ionicons name="bookmark-outline" size={18} color={colors.textSecondary} />
+          </Pressable>
+        )}
         <Text style={styles.rowKcal}>{Math.round(entry.kcal)}</Text>
       </Pressable>
     </Swipeable>
@@ -293,6 +338,7 @@ function GroupedRow({
   onDeleteGroup,
   onLongPress,
   onSaveAsTemplate,
+  onRename,
 }: {
   group: MealGroup;
   onEdit: (entry: FoodEntryRow) => void;
@@ -301,8 +347,11 @@ function GroupedRow({
   onLongPress: () => void;
   /** R1 — swipe action alongside Delete. Undefined when the caller doesn't wire template support (renders Delete only, unchanged from before this feature existed). */
   onSaveAsTemplate?: () => void;
+  /** Opens the rename sheet. Undefined hides the control. */
+  onRename?: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const label = groupDisplayLabel(group);
 
   return (
     <View>
@@ -314,7 +363,7 @@ function GroupedRow({
                 onPress={onSaveAsTemplate}
                 style={styles.saveTemplateAction}
                 accessibilityRole="button"
-                accessibilityLabel={`Save ${group.displayName} as a template`}
+                accessibilityLabel={`Save ${label} as a meal`}
               >
                 <Text style={styles.saveTemplateText}>Save</Text>
               </Pressable>
@@ -323,7 +372,7 @@ function GroupedRow({
               onPress={onDeleteGroup}
               style={styles.deleteAction}
               accessibilityRole="button"
-              accessibilityLabel={`Delete ${group.displayName} (${group.members.length} items)`}
+              accessibilityLabel={`Delete ${label} (${group.members.length} items)`}
             >
               <Text style={styles.deleteText}>Delete</Text>
             </Pressable>
@@ -335,7 +384,7 @@ function GroupedRow({
           onLongPress={onLongPress}
           style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
           accessibilityRole="button"
-          accessibilityLabel={`${group.displayName}, ${Math.round(group.totals.kcal)} calories, ${group.members.length} items, ${expanded ? 'expanded' : 'collapsed'}`}
+          accessibilityLabel={`${label}, ${Math.round(group.totals.kcal)} calories, ${group.members.length} items, ${expanded ? 'expanded' : 'collapsed'}`}
           accessibilityHint="Long press to change meal"
         >
           <ConfidenceStripe confidence={worstConfidence(group.members)} />
@@ -344,13 +393,23 @@ function GroupedRow({
           </View>
           <View style={styles.rowMiddle}>
             <Text style={styles.rowName} numberOfLines={1}>
-              {group.displayName}
+              {label}
             </Text>
             <Text style={styles.rowMacros}>
               {group.members.length} items · P{Math.round(group.totals.protein_g)} C{Math.round(group.totals.carbs_g)} F
               {Math.round(group.totals.fat_g)}
             </Text>
           </View>
+          {onSaveAsTemplate && (
+            <Pressable
+              onPress={onSaveAsTemplate}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel={`Save ${label} as a meal`}
+            >
+              <Ionicons name="bookmark-outline" size={18} color={colors.textSecondary} />
+            </Pressable>
+          )}
           <Text style={styles.rowKcal}>{Math.round(group.totals.kcal)}</Text>
         </Pressable>
       </Swipeable>
@@ -381,6 +440,20 @@ function GroupedRow({
               <Text style={styles.rowKcalSmall}>{Math.round(member.kcal)}</Text>
             </Pressable>
           ))}
+          {(onSaveAsTemplate || onRename) && (
+            <View style={styles.groupActions}>
+              {onSaveAsTemplate && (
+                <Pressable onPress={onSaveAsTemplate} accessibilityRole="button" hitSlop={8}>
+                  <Text style={styles.groupActionText}>Save as meal</Text>
+                </Pressable>
+              )}
+              {onRename && (
+                <Pressable onPress={onRename} accessibilityRole="button" hitSlop={8}>
+                  <Text style={styles.groupActionText}>Rename</Text>
+                </Pressable>
+              )}
+            </View>
+          )}
         </View>
       )}
     </View>
@@ -504,6 +577,16 @@ const styles = StyleSheet.create({
   saveTemplateText: {
     ...type.body,
     color: colors.textSecondary,
+  },
+  groupActions: {
+    flexDirection: 'row',
+    gap: spacing.lg,
+    paddingVertical: spacing.sm,
+    paddingLeft: spacing.sm,
+  },
+  groupActionText: {
+    ...type.caption,
+    color: colors.accent,
   },
   groupIconStack: {
     alignItems: 'center',

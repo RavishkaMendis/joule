@@ -23,6 +23,8 @@
 import type { Database } from '../db/database';
 import type { FoodEntryRow, SavedFoodRow } from '../db/types';
 import * as foodRepo from '../db/repositories/foodRepo';
+import * as nutrientRepo from '../db/repositories/nutrientRepo';
+import type { MicrosPer100g, MicrosSource } from './nutrients';
 import { generateId } from './ids';
 import { scaleFromPer100g, type PendingEntry } from './pendingEntry';
 
@@ -83,6 +85,12 @@ export async function logQuickAdd(
 
   await foodRepo.incrementUse(db, savedFood.id, loggedAt);
 
+  // A saved food's micronutrients travel with it into the entry (per-100g,
+  // so the entry's grams scale them). A saved food with none stored writes
+  // nothing — unknown stays unknown, it is never filled with zeros.
+  const stored = await nutrientRepo.getForSavedFood(db, savedFood.id);
+  if (stored) await nutrientRepo.setForEntry(db, entry.id, stored.micros, stored.source);
+
   return entry;
 }
 
@@ -128,6 +136,19 @@ export function pendingEntryFromSavedFood(savedFood: SavedFoodRow): PendingEntry
 }
 
 /**
+ * `pendingEntryFromSavedFood` plus the saved food's stored micronutrients,
+ * so logging it through the shared sheet carries them into the new entry.
+ * Kept separate because the original is pure and synchronous and several
+ * callers render it inline; this one has to read the DB. Anything with a
+ * `Database` in hand should prefer this one.
+ */
+export async function loadPendingEntryFromSavedFood(db: Database, savedFood: SavedFoodRow): Promise<PendingEntry> {
+  const entry = pendingEntryFromSavedFood(savedFood);
+  const stored = await nutrientRepo.getForSavedFood(db, savedFood.id);
+  return stored ? { ...entry, microsPer100g: stored.micros, microsSource: stored.source } : entry;
+}
+
+/**
  * Bumps a saved food's `use_count`/`last_used` once the shared
  * `ConfirmSheet` has logged it via `pendingEntryFromSavedFood` above.
  * ConfirmSheet's own `foodRepo.addEntry` write has no idea a given
@@ -161,6 +182,14 @@ export type ManualEntryInput = {
    */
   source?: FoodEntryRow['source'];
   saveToMyFoods?: boolean;
+  /**
+   * Micronutrients per 100 g and their source, when the origin knows them
+   * (an Open Food Facts result). Optional and sparse — absent means unknown,
+   * and nothing is written. Stored against the entry (and the saved food,
+   * when `saveToMyFoods`).
+   */
+  microsPer100g?: MicrosPer100g;
+  microsSource?: MicrosSource;
 };
 
 /**
@@ -187,6 +216,9 @@ export async function logManualEntry(
     source: input.source ?? 'manual',
     confidence: input.confidence ?? 'exact',
   });
+  if (input.microsPer100g) {
+    await nutrientRepo.setForEntry(db, entry.id, input.microsPer100g, input.microsSource ?? 'label');
+  }
 
   let savedFood: SavedFoodRow | null = null;
   if (input.saveToMyFoods && input.grams > 0) {
@@ -204,6 +236,9 @@ export async function logManualEntry(
       // logQuickAdd's doc above for why this matters (PRD §10).
       confidence: entry.confidence,
     });
+    if (input.microsPer100g) {
+      await nutrientRepo.setForSavedFood(db, savedFood.id, input.microsPer100g, input.microsSource ?? 'label');
+    }
   }
 
   return { entry, savedFood };
@@ -300,5 +335,13 @@ export async function pendingEntriesForMealOnDate(
   mealType: NonNullable<FoodEntryRow['meal_type']>
 ): Promise<PendingEntry[]> {
   const entries = await getEntriesForMealOnDate(db, date, mealType);
-  return entries.map(pendingEntryFromFoodEntry);
+  // A repeated meal keeps its micronutrients: the per-100g values are copied
+  // onto the replayed PendingEntry, and the shared sheet re-saves them.
+  return Promise.all(
+    entries.map(async (e) => {
+      const pending = pendingEntryFromFoodEntry(e);
+      const stored = await nutrientRepo.getForEntry(db, e.id);
+      return stored ? { ...pending, microsPer100g: stored.micros, microsSource: stored.source } : pending;
+    })
+  );
 }

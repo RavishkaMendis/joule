@@ -19,44 +19,6 @@ export async function startNewSession(
   return workoutRepo.startSession(db, { id: generateId('session'), date, started_at: startedAt });
 }
 
-export type SetDraft = {
-  weightKg: number;
-  reps: number;
-};
-
-/**
- * What to pre-fill a brand-new set's inputs with. Deliberately the SAME
- * query as "last time" below with no session excluded: if this exercise
- * already has a set logged earlier in the CURRENT session, that most
- * recent set wins (in-session progressive pre-fill — set 3 pre-fills from
- * set 2). If not, it falls back to the most recent set from any past
- * session. `null` means this exercise has never been logged at all —
- * the input starts blank, never a fabricated default.
- */
-export async function getPrefillForExercise(db: Database, exerciseId: string): Promise<SetDraft | null> {
-  const last = await workoutRepo.getLastSetForExercise(db, exerciseId);
-  if (!last) return null;
-  return { weightKg: last.weight_kg, reps: last.reps };
-}
-
-/**
- * "Last time's numbers" for the reference line shown while logging —
- * always the most recent set from a DIFFERENT (earlier) session, even if
- * the current session already has sets logged for this exercise. This is
- * intentionally distinct from getPrefillForExercise: pre-fill wants
- * same-session continuity, this wants a fixed comparison point so
- * progressive overload within today's session stays visible against a
- * stable baseline rather than a baseline that shifts every time you log
- * another set today.
- */
-export async function getLastTimeForExercise(
-  db: Database,
-  exerciseId: string,
-  currentSessionId: string
-): Promise<WorkoutSetRow | null> {
-  return workoutRepo.getLastSetForExercise(db, exerciseId, currentSessionId);
-}
-
 export type LogSetInput = {
   sessionId: string;
   exerciseId: string;
@@ -102,4 +64,92 @@ export async function addCustomExercise(
   equipment?: ExerciseEquipment | null
 ): Promise<ExerciseRow> {
   return workoutExerciseRepo.addCustomExercise(db, { id: generateId('exercise'), name, category, equipment });
+}
+
+// ─── Active-session logger ──────────────────────────────────────────────
+
+import * as workoutSessionRepo from '../../db/repositories/workoutSessionRepo';
+import type { WorkoutSetSegmentRow } from '../../db/types';
+import { shapePreviousSets, type PreviousSet } from './previousSets';
+import { fieldsForKind, type SetKind } from './setKind';
+
+/**
+ * "Start workout". Reuses today's untouched session (no sets, no exercises,
+ * no title) rather than creating another, so a stray tap never leaves an
+ * empty row in the history.
+ */
+export async function startOrReuseSession(db: Database, date: string, now: number = Date.now()): Promise<WorkoutSessionRow> {
+  const untouched = await workoutSessionRepo.findUntouchedSession(db, date);
+  if (untouched) return untouched;
+  return startNewSession(db, date, now);
+}
+
+export type SlotSet = { row: WorkoutSetRow; segments: WorkoutSetSegmentRow[] };
+
+export type SlotData = {
+  exercise: ExerciseRow;
+  note: string | null;
+  sets: SlotSet[];
+  /** Last time's sets for this exercise, shaped for the Previous column. */
+  previous: PreviousSet[];
+};
+
+export type SessionView = { session: WorkoutSessionRow; slots: SlotData[] };
+
+/** Everything the session screen renders, in one read: slots in order, each with its sets, drop segments and previous-session numbers. */
+export async function loadSessionView(db: Database, sessionId: string): Promise<SessionView | null> {
+  const session = await workoutRepo.getSession(db, sessionId);
+  if (!session) return null;
+  const slots = await workoutSessionRepo.ensureSlots(db, sessionId);
+  const [sets, segments] = await Promise.all([
+    workoutRepo.getSetsForSession(db, sessionId),
+    workoutRepo.getSegmentsForSession(db, sessionId),
+  ]);
+  const segmentsBySet = new Map<string, WorkoutSetSegmentRow[]>();
+  for (const seg of segments) {
+    const bucket = segmentsBySet.get(seg.workout_set_id) ?? [];
+    bucket.push(seg);
+    segmentsBySet.set(seg.workout_set_id, bucket);
+  }
+  const out: SlotData[] = [];
+  for (const slot of slots) {
+    const exercise = await workoutExerciseRepo.getExercise(db, slot.exercise_id);
+    if (!exercise) continue;
+    const mine = sets
+      .filter((s) => s.exercise_id === slot.exercise_id)
+      .sort((a, b) => a.set_index - b.set_index || a.logged_at - b.logged_at);
+    const previousRows = await workoutSessionRepo.getPreviousSets(db, slot.exercise_id, sessionId, session.started_at);
+    out.push({
+      exercise,
+      note: slot.note,
+      sets: mine.map((row) => ({ row, segments: segmentsBySet.get(row.id) ?? [] })),
+      previous: shapePreviousSets(previousRows),
+    });
+  }
+  return { session, slots: out };
+}
+
+/** Log one extra drop segment after a set's own top weight/reps. */
+export async function logSegment(
+  db: Database,
+  setId: string,
+  weightKg: number,
+  reps: number
+): Promise<WorkoutSetSegmentRow> {
+  if (reps <= 0) throw new Error('logSegment: reps must be > 0');
+  if (weightKg < 0) throw new Error('logSegment: weightKg must be >= 0');
+  const existing = await workoutRepo.getSegmentsForSet(db, setId);
+  return workoutRepo.addSetSegment(db, {
+    id: generateId('segment'),
+    workout_set_id: setId,
+    segment_index: existing.length + 1,
+    weight_kg: weightKg,
+    reps,
+  });
+}
+
+/** Change a set's kind (normal / warm-up / drop / failure) without touching its numbers. */
+export async function changeSetKind(db: Database, setId: string, kind: SetKind): Promise<void> {
+  const f = fieldsForKind(kind);
+  await workoutRepo.updateSet(db, setId, { is_warmup: f.is_warmup, set_type: f.set_type });
 }

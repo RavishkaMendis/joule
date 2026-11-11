@@ -40,6 +40,23 @@ describe('MealPrompt', () => {
     expect(onTap).toHaveBeenCalledWith('lunch');
   });
 
+  test('can be hidden for the day: a second, separately labelled control that never fires the repeat', () => {
+    const onTap = jest.fn();
+    const onDismiss = jest.fn();
+    let renderer!: ReturnType<typeof create>;
+    act(() => {
+      renderer = create(<MealPrompt mealType="lunch" onTap={onTap} onDismiss={onDismiss} />);
+    });
+    const dismiss = renderer.root.find((n) => /hide this suggestion/i.test(String(n.props.accessibilityLabel)) && typeof n.props.onPress === 'function');
+    act(() => {
+      dismiss.props.onPress();
+    });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(onTap).not.toHaveBeenCalled();
+    // Its wording is about the suggestion, never the user's conduct.
+    expect(String(dismiss.props.accessibilityLabel)).not.toMatch(/skip|missed|haven't/i);
+  });
+
   test('names the meal in its accessibility label', () => {
     const renderer = render('dinner', () => {});
     const label = String(

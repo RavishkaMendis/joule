@@ -58,7 +58,7 @@ describe('schema v7 migration — additive, non-destructive upgrade', () => {
 
   it('does not add or drop any other table — same tables as v6 plus the four program_* tables', async () => {
     const db = createTestDatabase();
-    await runMigrations(db);
+    await runMigrations(db, MIGRATIONS.filter((m) => m.version <= 8)); // expected list below includes the v8 meal tables; later migrations add their own
     const tables = await db.getAllAsync<{ name: string }>(
       "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
     );

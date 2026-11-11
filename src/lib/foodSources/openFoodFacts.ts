@@ -21,6 +21,8 @@
 
 import type { EntryConfidence, PendingEntry } from '../pendingEntry';
 import { isPlausibleKcalPer100g, kjToKcal } from '../pendingEntry';
+import { checkAtwaterConsistency } from '../atwaterCheck';
+import { extractEnergyExtras, extractMicrosPer100g, panelLooksSane } from './offNutrients';
 import { resolveServingBasis, type OffServingNutriments } from './servingSize';
 
 const USER_AGENT = 'Joule/1.0 (github.com/rav/joule)';
@@ -65,6 +67,13 @@ type OffNutriments = OffServingNutriments & {
   proteins_100g?: number | string | null;
   carbohydrates_100g?: number | string | null;
   fat_100g?: number | string | null;
+  fiber_100g?: number | string | null;
+  sugars_100g?: number | string | null;
+  polyols_100g?: number | string | null;
+  alcohol_100g?: number | string | null;
+  alcohol_unit?: string | null;
+  // Micronutrient stems (`${stem}_100g`) are read by name in offNutrients.ts.
+  [key: string]: number | string | null | undefined;
 };
 
 type OffProduct = {
@@ -173,6 +182,69 @@ export function resolveKcalPer100g(n: OffNutriments): number | null {
   return null;
 }
 
+/**
+ * Relative gap above which an explicit `energy-kcal_100g` and an explicit
+ * `energy-kj_100g` are treated as disagreeing. Rounding between the two
+ * printed figures is a few percent at most; 10% is well clear of it.
+ */
+const ENERGY_CONFLICT_FRACTION = 0.1;
+
+export type ResolvedEnergy = { kcal: number; note?: string };
+
+/**
+ * Chooses kcal/100g when OFF carries BOTH an explicit kcal and an explicit
+ * kJ figure that disagree.
+ *
+ * ⚠️ BUG HISTORY. `resolveKcalPer100g` always preferred the kcal field. In
+ * a live sample of Australian products, `energy-kcal_100g` was simply wrong
+ * on several rows while `energy-kj_100g` and the macros agreed with each
+ * other: a sandwich bread at 746 kcal against 980 kJ (234 kcal; its macros
+ * sum to 217), potato crisps at 96 kcal against 2166 kJ (518 kcal; macros
+ * 511), a vanilla yoghurt at 10 kcal against 473 kJ (113 kcal; macros 112).
+ * Each logged at the wrong figure and then tripped the Atwater cross-check
+ * — which was right, and correctly pointed at a bad number, but the number
+ * came from this mapping choosing the unreliable field. Whichever of the
+ * two fields is wrong varies by row, so neither can be preferred by rule.
+ *
+ * The arbiter is the product's own macros, through the same Atwater check
+ * the sheet uses (with alcohol / polyols / fibre when OFF supplies them). A
+ * figure is chosen ONLY when exactly one of the two is within tolerance of
+ * what the macros imply AND the macros are not visibly corrupt. The choice
+ * is stated in `note` so the sheet shows both figures — the owner, not the
+ * mapping, has the last word. Anything undecidable keeps the kcal field
+ * (the previous behaviour) and still says the source disagrees with itself.
+ * The tolerance is the check's own; nothing is widened to make this work.
+ */
+export function resolveEnergy(n: OffNutriments): ResolvedEnergy | null {
+  const fallback = resolveKcalPer100g(n);
+  if (fallback === null) return null;
+
+  const explicitKcal = toNumber(n['energy-kcal_100g']);
+  const kj = toNumber(n['energy-kj_100g']);
+  if (explicitKcal === null || kj === null || !isPlausibleKcalPer100g(explicitKcal)) return { kcal: fallback };
+  const fromKj = kjToKcal(kj);
+  if (!isPlausibleKcalPer100g(fromKj)) return { kcal: fallback };
+
+  const gap = Math.abs(explicitKcal - fromKj) / Math.max(explicitKcal, fromKj, 1);
+  if (gap <= ENERGY_CONFLICT_FRACTION) return { kcal: fallback };
+
+  const protein = macroOrNull(n.proteins_100g);
+  const carbs = macroOrNull(n.carbohydrates_100g);
+  const fat = macroOrNull(n.fat_100g);
+  const both = `Open Food Facts lists ${Math.round(explicitKcal)} kcal and ${Math.round(kj)} kJ (≈${Math.round(fromKj)} kcal) for this product.`;
+
+  if (protein !== null && carbs !== null && fat !== null && panelLooksSane(n)) {
+    const extras = extractEnergyExtras(n);
+    const agrees = (kcal: number) =>
+      checkAtwaterConsistency({ kcal, protein_g: protein, carbs_g: carbs, fat_g: fat, ...extras }).status === 'ok';
+    const kcalOk = agrees(explicitKcal);
+    const kjOk = agrees(fromKj);
+    if (kjOk && !kcalOk) return { kcal: fromKj, note: `${both} Used the kJ figure because it matches the macros — check the label.` };
+    if (kcalOk && !kjOk) return { kcal: explicitKcal, note: `${both} Used the kcal figure because it matches the macros — check the label.` };
+  }
+  return { kcal: fallback, note: `${both} They disagree, so check the label.` };
+}
+
 function macroOrNull(v: number | string | null | undefined): number | null {
   const n = toNumber(v);
   return n !== null && n >= 0 ? n : null;
@@ -265,8 +337,9 @@ function productToPendingEntry(
 ): PendingEntry | null {
   const name = cleanProductName(rawName, barcode);
 
-  const kcal = resolveKcalPer100g(n);
-  if (kcal === null) return null;
+  const energy = resolveEnergy(n);
+  if (energy === null) return null;
+  const kcal = energy.kcal;
 
   const protein = macroOrNull(n.proteins_100g);
   const carbs = macroOrNull(n.carbohydrates_100g);
@@ -294,6 +367,24 @@ function productToPendingEntry(
   // unparseable, never a guessed default.
   const servingBasis = resolveServingBasis(n);
 
+  // Everything the Atwater cross-check needs beyond P/C/F, plus which
+  // macros OFF never gave. The entry stores 0 for those (a column cannot
+  // be null) so the check must be told they are unknown, not measured.
+  const unknownMacros: NonNullable<NonNullable<PendingEntry['energyBasis']>['unknownMacros']> = [];
+  if (protein === null) unknownMacros.push('protein_g');
+  if (carbs === null) unknownMacros.push('carbs_g');
+  if (fat === null) unknownMacros.push('fat_g');
+  const energyBasis = {
+    ...extractEnergyExtras(n),
+    ...(unknownMacros.length > 0 ? { unknownMacros } : {}),
+  };
+
+  // Micronutrients straight off the product's own panel data. `source:
+  // 'label'` — OFF carries what was printed on the pack (user-contributed
+  // transcription, but of the label, not an estimate).
+  const micros = extractMicrosPer100g(n);
+  const hasMicros = Object.keys(micros).length > 0;
+
   return {
     name,
     grams: 100,
@@ -306,6 +397,9 @@ function productToPendingEntry(
     per100g,
     barcode,
     servingBasis,
+    ...(energy.note ? { assumptions: energy.note } : {}),
+    ...(Object.keys(energyBasis).length > 0 ? { energyBasis } : {}),
+    ...(hasMicros ? { microsPer100g: micros, microsSource: 'label' as const } : {}),
   };
 }
 

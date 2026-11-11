@@ -17,6 +17,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import type { PendingEntry } from '../pendingEntry';
+import type { GuidePlacement } from '../scanGuide';
 
 /**
  * Mirrors the AI capture paths that can run long enough to matter (PRD
@@ -50,7 +51,22 @@ export type CaptureJobKind = 'meal_photo' | 'label_ocr';
 export type CaptureJobInput =
   | {
       kind: 'meal_photo';
+      /**
+       * The first (primary) photo. Kept as its own required field — rather
+       * than folded into `photoUris` — because every row persisted before
+       * multi-angle meal photos has exactly this shape, and
+       * `captureJobSourceExists`/the failed-job prompt read it. Read photos
+       * through `mealPhotoUris`, never `photoUri` alone.
+       */
       photoUri: string;
+      /**
+       * Every photo of the meal, in order, INCLUDING the first (so
+       * `photoUris[0] === photoUri`). Absent on a job persisted before
+       * multi-angle support, which means "just `photoUri`" — see
+       * `mealPhotoUris`. Only URIs are persisted, never base64.
+       */
+      photoUris?: string[];
+      /** Legacy in-memory fast path for the primary photo only; new jobs leave it unset and the runner downsizes from the file. */
       photoBase64?: string;
       photoMimeType?: string;
       /** Typed context, e.g. "chicken sushi, 2 tbsp oil" — PRD §7.4/§7.5. */
@@ -61,7 +77,24 @@ export type CaptureJobInput =
       photoUri: string;
       photoBase64?: string;
       photoMimeType?: string;
+      /**
+       * Where the scan guide sat in the camera preview at capture time. When
+       * present the runner crops the photo to it (see ai/imagePrep.ts);
+       * absent for gallery picks, for rows persisted before cropping existed,
+       * and wherever the capture screen could not measure the preview — all
+       * of which send the full frame, as they always did.
+       */
+      guide?: GuidePlacement;
     };
+
+/**
+ * All photo URIs of a meal-photo input, primary first. The one place that
+ * knows an old persisted job (`photoUri` only) and a new one (`photoUris`)
+ * are the same thing.
+ */
+export function mealPhotoUris(input: Extract<CaptureJobInput, { kind: 'meal_photo' }>): string[] {
+  return input.photoUris && input.photoUris.length > 0 ? input.photoUris : [input.photoUri];
+}
 
 export type CaptureJobStatus = 'processing' | 'done' | 'error';
 

@@ -10,7 +10,8 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { convertToOpenAiStrictSchema, type JsonSchemaNode } from '../schemaConverter';
-import { FOOD_RESPONSE_SCHEMA } from '../schema';
+import { FOOD_RESPONSE_SCHEMA, isStructuredFoodResponse } from '../schema';
+import { NUTRIENT_IDS } from '../../nutrients';
 
 /** Recursively asserts every object node in a converted schema is OpenAI-strict-legal. */
 function assertStrict(node: JsonSchemaNode, path = '$') {
@@ -186,5 +187,39 @@ describe('convertToOpenAiStrictSchema — optional fields become nullable, not d
     expect(detail.type).toEqual(expect.arrayContaining(['object', 'null']));
     expect(detail.additionalProperties).toBe(false);
     expect(converted.required).toEqual(['detail']);
+  });
+});
+
+
+describe('micros_per_100g in the real food schema', () => {
+  const converted = convertToOpenAiStrictSchema(FOOD_RESPONSE_SCHEMA as unknown as JsonSchemaNode);
+  const item = ((converted.properties as Record<string, JsonSchemaNode>).items.items as JsonSchemaNode);
+  const micros = (item.properties as Record<string, JsonSchemaNode>).micros_per_100g;
+
+  it('has exactly the registry ids as keys', () => {
+    expect(Object.keys(micros.properties as object).sort()).toEqual([...NUTRIENT_IDS].sort());
+  });
+
+  it('is optional on the item (nullable + still listed in required), and strict all the way down', () => {
+    expect(micros.type).toEqual(['object', 'null']);
+    expect(item.required as string[]).toContain('micros_per_100g');
+    assertStrict(converted);
+    // every micro key: nullable number AND present in `required`
+    for (const id of NUTRIENT_IDS) {
+      expect((micros.properties as Record<string, JsonSchemaNode>)[id].type).toEqual(['number', 'null']);
+    }
+    expect([...(micros.required as string[])].sort()).toEqual([...NUTRIENT_IDS].sort());
+    expect(micros.additionalProperties).toBe(false);
+  });
+
+  it('keeps the base item fields required and non-nullable (micros did not loosen them)', () => {
+    expect((item.properties as Record<string, JsonSchemaNode>).kcal_per_100g.type).toBe('number');
+  });
+
+  it('the response guard accepts items with, without, and with null micros', () => {
+    const base = { name: 'x', grams: 1, kcal_per_100g: 1, energy_unit_detected: 'kcal', protein_per_100g: 0, carbs_per_100g: 0, fat_per_100g: 0, confidence: 'low', assumptions: '' };
+    expect(isStructuredFoodResponse({ items: [base] })).toBe(true);
+    expect(isStructuredFoodResponse({ items: [{ ...base, micros_per_100g: null }] })).toBe(true);
+    expect(isStructuredFoodResponse({ items: [{ ...base, micros_per_100g: { iron: 1 } }] })).toBe(true);
   });
 });

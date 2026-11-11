@@ -137,3 +137,18 @@ describe('buildServingPhotoPrompt', () => {
     expect(prompt).toContain('shown to the user verbatim');
   });
 });
+
+describe('buildServingPhotoPrompt — optional owner note', () => {
+  it('is unchanged when there is no note (or only whitespace)', () => {
+    expect(buildServingPhotoPrompt({ ...CTX, textNote: '   ' })).toBe(buildServingPhotoPrompt(CTX));
+    expect(buildServingPhotoPrompt(CTX)).not.toContain('owner added this note');
+  });
+
+  it('includes the note as context, without widening the output contract', () => {
+    const prompt = buildServingPhotoPrompt({ ...CTX, textNote: 'mostly chicken, picked the peas out' });
+    expect(prompt).toContain('mostly chicken, picked the peas out');
+    expect(prompt).toContain('you still return only the multiplier, reason and confidence');
+    // the never-fail rule still comes after it
+    expect(prompt.indexOf('owner added this note')).toBeLessThan(prompt.indexOf('NEVER return an error'));
+  });
+});

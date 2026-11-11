@@ -50,8 +50,8 @@
 // alone, keeping the border it shared.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { Text, View, StyleSheet } from 'react-native';
-import { colors, numeric, spacing, type } from '../lib/theme';
+import { Pressable, Text, View, StyleSheet } from 'react-native';
+import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
 import type { TDEEResult } from '../engine/types';
 import type { StoredTargets } from '../lib/targetsStore';
 import { MacroTiles } from './MacroTiles';
@@ -75,6 +75,10 @@ type Props = {
    * legitimate way to use the app, not a problem to correct).
    */
   targetsAreManual?: boolean;
+  /** The last accepted (measured) target, so the manual banner can say what the hand-set number is standing in front of. */
+  measuredKcal?: number | null;
+  /** Tapping the manual banner opens Settings → Daily targets, where the measured target can be handed back. */
+  onManualTargetsPress?: () => void;
   tdee: TDEEResult | null;
 };
 
@@ -89,7 +93,7 @@ function tdeeQualityLabel(quality: TDEEResult['dataQuality']): string | null {
   return null;
 }
 
-export function StatusBlock({ totals, targets, targetsAreManual = false, tdee }: Props) {
+export function StatusBlock({ totals, targets, targetsAreManual = false, measuredKcal = null, onManualTargetsPress, tdee }: Props) {
   const targetKcal = targets?.targetKcal ?? null;
   const remaining = targetKcal !== null ? targetKcal - totals.kcal : null;
 
@@ -124,7 +128,24 @@ export function StatusBlock({ totals, targets, targetsAreManual = false, tdee }:
       )}
 
       {targets !== null && targetsAreManual && (
-        <Text style={styles.manualTargetsHint}>Targets set by hand — change them in Settings → Daily targets.</Text>
+        // A banner, not a caption: this number is the owner's own, not the
+        // engine's, and the way back to the measured one must be findable.
+        // Neutral surface and a hairline accent border — the accent is
+        // for links, and this is one; no red, it is a legitimate mode.
+        <Pressable
+          onPress={onManualTargetsPress}
+          disabled={!onManualTargetsPress}
+          style={({ pressed }) => [styles.manualBanner, pressed && styles.manualBannerPressed]}
+          accessibilityRole="button"
+          accessibilityLabel="Manual targets are in effect. Open Daily targets."
+        >
+          <Text style={styles.manualBannerTitle}>Manual targets in use</Text>
+          <Text style={styles.manualBannerBody}>
+            {measuredKcal !== null && Math.round(measuredKcal) !== Math.round(targets.targetKcal)
+              ? `These are your numbers, not the measured ${round(measuredKcal).toLocaleString()} kcal. Tap to review or switch back.`
+              : 'These are your numbers, not a measured target. Tap to review or switch back.'}
+          </Text>
+        </Pressable>
       )}
 
       <View style={styles.macroBlock}>
@@ -207,10 +228,28 @@ const styles = StyleSheet.create({
     color: colors.textTertiary,
     marginTop: spacing.xs,
   },
-  manualTargetsHint: {
+  manualBanner: {
+    marginTop: spacing.md,
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    minHeight: minTouchTarget,
+    justifyContent: 'center',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.accent,
+  },
+  manualBannerPressed: {
+    backgroundColor: colors.surface,
+  },
+  manualBannerTitle: {
+    ...type.bodyStrong,
+    color: colors.text,
+  },
+  manualBannerBody: {
     ...type.caption,
-    color: colors.textTertiary,
-    marginTop: spacing.xs,
+    color: colors.textSecondary,
+    marginTop: 2,
   },
   // Wraps MacroTiles — the `xl` step separates the day's macro reading
   // from the hero above it, matching the gap this block used to give the

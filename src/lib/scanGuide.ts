@@ -7,11 +7,13 @@
 // insets, what rectangle should the guide be?
 //
 // Two things this deliberately does NOT do:
-//   - It does not crop anything. `expo-image-manipulator` is not
-//     installed (an intentional scope boundary — adding it means a new
-//     native build), so the full camera frame is still what's captured
-//     and sent to the model. This guide is honest framing help, not a crop
-//     boundary — see LabelScanScreen's hint copy, which says so.
+//   - It does not crop by itself. This file only knows GEOMETRY. The crop
+//     is applied by `ai/imagePrep.ts` (expo-image-manipulator), which turns
+//     the guide's on-screen rectangle into a pixel rectangle on the real
+//     photo via `mapGuideToPhotoCrop` below. That mapping is the part that
+//     can go wrong — the preview and the captured photo have different
+//     sizes and often different aspect ratios — so it is pure and tested,
+//     and returns null (=> send the full frame) whenever it cannot be sure.
 //   - It does not hardcode pixels. The old box was a fixed 300×200
 //     (landscape) rectangle that had no relationship to the phone it ran
 //     on. This scales from the actual viewport (`useWindowDimensions`)
@@ -99,4 +101,121 @@ export function computeScanGuideRect(
     width: Math.max(width, 1),
     height: Math.max(height, 1),
   };
+}
+
+// ─── Guide → photo-pixel crop ─────────────────────────────────────────
+
+/** A rectangle in the camera PREVIEW's own coordinate space (layout points). */
+export interface GuidePlacement {
+  /** Size of the preview view the camera feed is drawn into. */
+  previewWidth: number;
+  previewHeight: number;
+  /** The guide box inside that preview. */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** A crop in the PHOTO's own pixels — the shape expo-image-manipulator's `crop` takes. */
+export interface PhotoCropRect {
+  originX: number;
+  originY: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Extra photo kept around the guide on every side, as a fraction of the
+ * guide's size. The guide is a framing aid held by a shaky hand and the
+ * preview→photo mapping is an approximation (see `mapGuideToPhotoCrop`), so
+ * cropping exactly to the line would sometimes clip the panel's own edge —
+ * and a clipped panel is worse than one with a little background around it,
+ * which the label prompt already tells the model to ignore.
+ */
+export const SCAN_CROP_MARGIN = 0.06;
+
+/** Below this many pixels on either side a crop is not a label any more. */
+const MIN_CROP_PIXELS = 64;
+
+/**
+ * Where the guide sits inside the preview. The screen lays the guide out
+ * centred (equal flex bands above and below, equal side scrims), so this is
+ * just the centred rectangle — kept as a function so the screen and the
+ * tests share one definition of "centred".
+ */
+export function placeGuideInPreview(
+  previewWidth: number,
+  previewHeight: number,
+  guide: ScanGuideRect
+): GuidePlacement {
+  return {
+    previewWidth,
+    previewHeight,
+    x: (previewWidth - guide.width) / 2,
+    y: (previewHeight - guide.height) / 2,
+    width: guide.width,
+    height: guide.height,
+  };
+}
+
+/**
+ * Maps the on-screen guide to a pixel crop of the captured photo, or returns
+ * null when it cannot do so honestly — the caller then sends the whole frame,
+ * exactly as before this existed.
+ *
+ * The preview draws the camera feed "cover"-style: scaled uniformly until it
+ * fills the view, with the overflow on the long axis cut off equally from both
+ * sides. The captured photo is the whole frame, so the preview shows a
+ * centred sub-region of it. With `s = max(previewW / photoW, previewH / photoH)`
+ * (preview points per photo pixel) the visible region is `previewW / s` by
+ * `previewH / s` photo pixels, centred, and a preview point maps to
+ * `offset + point / s`. That handles a 4:3 sensor behind a 9:20 screen, which
+ * is the normal case, where the photo is much wider than the preview shows.
+ *
+ * Returns null when:
+ *   - any input is non-finite or non-positive;
+ *   - the preview and photo disagree about orientation (one portrait, one
+ *     landscape) — that is a rotated/un-rotated mismatch, and guessing which
+ *     would crop the wrong part of the label;
+ *   - the guide lies outside the preview (stale layout);
+ *   - the resulting crop would be tiny.
+ *
+ * The result is padded by `SCAN_CROP_MARGIN`, clamped to the photo, and
+ * rounded to whole pixels (the native crop wants integers).
+ */
+export function mapGuideToPhotoCrop(
+  placement: GuidePlacement,
+  photoWidth: number,
+  photoHeight: number,
+  margin: number = SCAN_CROP_MARGIN
+): PhotoCropRect | null {
+  const { previewWidth, previewHeight, x, y, width, height } = placement;
+  const all = [previewWidth, previewHeight, x, y, width, height, photoWidth, photoHeight, margin];
+  if (!all.every(Number.isFinite)) return null;
+  if (previewWidth <= 0 || previewHeight <= 0 || photoWidth <= 0 || photoHeight <= 0) return null;
+  if (width <= 0 || height <= 0 || margin < 0) return null;
+  if ((previewWidth < previewHeight) !== (photoWidth < photoHeight)) return null;
+  if (x < 0 || y < 0 || x + width > previewWidth + 0.5 || y + height > previewHeight + 0.5) return null;
+
+  const scale = Math.max(previewWidth / photoWidth, previewHeight / photoHeight);
+  const visibleW = previewWidth / scale;
+  const visibleH = previewHeight / scale;
+  const offsetX = (photoWidth - visibleW) / 2;
+  const offsetY = (photoHeight - visibleH) / 2;
+
+  const padX = width * margin;
+  const padY = height * margin;
+  const left = Math.max(0, offsetX + (x - padX) / scale);
+  const top = Math.max(0, offsetY + (y - padY) / scale);
+  const right = Math.min(photoWidth, offsetX + (x + width + padX) / scale);
+  const bottom = Math.min(photoHeight, offsetY + (y + height + padY) / scale);
+
+  const originX = Math.floor(left);
+  const originY = Math.floor(top);
+  const cropW = Math.floor(right) - originX;
+  const cropH = Math.floor(bottom) - originY;
+  if (cropW < MIN_CROP_PIXELS || cropH < MIN_CROP_PIXELS) return null;
+
+  return { originX, originY, width: cropW, height: cropH };
 }

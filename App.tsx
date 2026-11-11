@@ -42,6 +42,13 @@ import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import {
+  useFonts,
+  Geist_400Regular,
+  Geist_500Medium,
+  Geist_600SemiBold,
+  Geist_700Bold,
+} from '@expo-google-fonts/geist';
 import type { RootStackParamList, TabParamList } from './src/lib/navigation';
 import { colors } from './src/lib/theme';
 import { getDatabase } from './src/lib/db';
@@ -57,6 +64,8 @@ import { ErrorBoundary } from './src/components/ErrorBoundary';
 import { TodayScreen } from './src/screens/TodayScreen';
 import { TrendsScreen } from './src/screens/TrendsScreen';
 import { FoodsScreen } from './src/screens/FoodsScreen';
+import { SavedFoodEditScreen } from './src/screens/SavedFoodEditScreen';
+import { MealTemplateEditScreen } from './src/screens/MealTemplateEditScreen';
 import { WeightEntryScreen } from './src/screens/WeightEntryScreen';
 import { WeightHistoryScreen } from './src/screens/WeightHistoryScreen';
 import { FoodEntryScreen } from './src/screens/FoodEntryScreen';
@@ -66,6 +75,7 @@ import { RestoreOfferScreen } from './src/screens/RestoreOfferScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { ProfileScreen } from './src/screens/ProfileScreen';
 import { DataHealthScreen } from './src/screens/DataHealthScreen';
+import { NutrientsScreen } from './src/screens/NutrientsScreen';
 import { TdeeExplainerScreen } from './src/screens/TdeeExplainerScreen';
 import { TargetsScreen } from './src/screens/TargetsScreen';
 import { PotImportScreen } from './src/screens/PotImportScreen';
@@ -85,19 +95,16 @@ import { WorkoutSessionScreen } from './src/screens/WorkoutSessionScreen';
 import { WorkoutExercisePickerScreen } from './src/screens/WorkoutExercisePickerScreen';
 import { WorkoutExerciseHistoryScreen } from './src/screens/WorkoutExerciseHistoryScreen';
 import { WorkoutDashboardScreen } from './src/screens/WorkoutDashboardScreen';
-// Training programs/templates (schema v7) — editing surface, separate
-// from the fast ad-hoc logging screens above (see navigation.ts's header
-// for these routes).
-import { ProgramsScreen } from './src/screens/ProgramsScreen';
-import { ProgramDetailScreen } from './src/screens/ProgramDetailScreen';
-import { ProgramFormScreen } from './src/screens/ProgramFormScreen';
-import { ProgramDayScreen } from './src/screens/ProgramDayScreen';
-import { ProgramDayFormScreen } from './src/screens/ProgramDayFormScreen';
-import { ProgramExerciseFormScreen } from './src/screens/ProgramExerciseFormScreen';
+import { WorkoutExerciseFormScreen } from './src/screens/WorkoutExerciseFormScreen';
+import { WorkoutSummaryScreen } from './src/screens/WorkoutSummaryScreen';
 // Capture routes (PRD §7) — five input paths, one shared ConfirmSheet.
 import { BarcodeScanScreen } from './src/screens/BarcodeScanScreen';
 import { LabelScanScreen } from './src/screens/LabelScanScreen';
 import { MealPhotoScreen } from './src/screens/MealPhotoScreen';
+// AI coach (Coach tab) and its two pushed screens.
+import { CoachScreen } from './src/screens/CoachScreen';
+import { CoachMemoryScreen } from './src/screens/CoachMemoryScreen';
+import { ProgressPhotosScreen } from './src/screens/ProgressPhotosScreen';
 
 const Tab = createBottomTabNavigator<TabParamList>();
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -134,6 +141,7 @@ const TAB_ICONS: Record<keyof TabParamList, { active: IoniconName; inactive: Ion
   Today: { active: 'home', inactive: 'home-outline' },
   Trends: { active: 'stats-chart', inactive: 'stats-chart-outline' },
   Train: { active: 'barbell', inactive: 'barbell-outline' },
+  Coach: { active: 'chatbubbles', inactive: 'chatbubbles-outline' },
   // Registration point: if a new tab is added later (e.g. a dedicated
   // "Scan" tab for barcode/photo capture), add its icon names here — do
   // not guess at the route name until it's actually wired into
@@ -160,12 +168,33 @@ function TabNavigator() {
       <Tab.Screen name="Today" component={TodayScreen} />
       <Tab.Screen name="Trends" component={TrendsScreen} />
       <Tab.Screen name="Train" component={WorkoutHomeScreen} />
+      <Tab.Screen name="Coach" component={CoachScreen} />
     </Tab.Navigator>
   );
 }
 
+// How long the first render may wait for Geist before giving up and
+// showing the system font. The faces are bundled (no network), so this is
+// a safety net for a pathological device, not an expected wait.
+const FONT_TIMEOUT_MS = 3000;
+
 export default function App() {
   const [checkingProfile, setCheckingProfile] = useState(true);
+  // Fonts gate the first real render so there is no flash of unstyled
+  // text. `fontsError` and the timeout both release the gate: a font
+  // failure must degrade to the system font, never to a blank screen.
+  const [fontsLoaded, fontsError] = useFonts({
+    Geist_400Regular,
+    Geist_500Medium,
+    Geist_600SemiBold,
+    Geist_700Bold,
+  });
+  const [fontsTimedOut, setFontsTimedOut] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setFontsTimedOut(true), FONT_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  const fontsReady = fontsLoaded || fontsError !== null || fontsTimedOut;
   const [hasProfile, setHasProfile] = useState(false);
   const appState = useRef<AppStateStatus>(AppState.currentState);
 
@@ -219,7 +248,7 @@ export default function App() {
     return () => subscription.remove();
   }, []);
 
-  if (checkingProfile) {
+  if (checkingProfile || !fontsReady) {
     return (
       <SafeAreaProvider>
         <ErrorBoundary>
@@ -276,6 +305,9 @@ export default function App() {
             {/* Saved foods and pots — moved off the tab bar (see
                 navigation.ts's Foods doc). Reached from the `+` menu. */}
             <Stack.Screen name="Foods" component={FoodsScreen} options={{ title: 'Saved' }} />
+            {/* Plain pushed routes (NOT modal) — SCREEN_KEYBOARD_BEHAVIOR. */}
+            <Stack.Screen name="SavedFoodEdit" component={SavedFoodEditScreen} options={{ title: 'Edit food' }} />
+            <Stack.Screen name="MealTemplateEdit" component={MealTemplateEditScreen} options={{ title: 'Edit meal' }} />
             <Stack.Screen name="FoodEntry" component={FoodEntryScreen} options={{ presentation: 'modal', title: 'Food entry' }} />
             <Stack.Screen name="WeeklyCheckIn" component={WeeklyCheckInScreen} options={{ presentation: 'fullScreenModal', headerShown: false }} />
             <Stack.Screen name="Onboarding" component={OnboardingScreen} options={{ headerShown: false, gestureEnabled: false }} />
@@ -283,6 +315,7 @@ export default function App() {
             <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings' }} />
             <Stack.Screen name="Profile" component={ProfileScreen} options={{ title: 'Your details' }} />
             <Stack.Screen name="DataHealth" component={DataHealthScreen} options={{ title: 'Data health' }} />
+            <Stack.Screen name="Nutrients" component={NutrientsScreen} options={{ title: 'Nutrients' }} />
             <Stack.Screen name="TdeeExplainer" component={TdeeExplainerScreen} options={{ title: 'How TDEE works' }} />
             {/* The user's own hand-set targets (src/lib/targetOverrideStore.ts) — separate from WeeklyCheckIn, which reviews the app's measured one. */}
             <Stack.Screen name="Targets" component={TargetsScreen} options={{ title: 'Daily targets' }} />
@@ -313,13 +346,11 @@ export default function App() {
             <Stack.Screen name="WorkoutExercisePicker" component={WorkoutExercisePickerScreen} options={{ presentation: 'modal', title: 'Add exercise' }} />
             <Stack.Screen name="WorkoutExerciseHistory" component={WorkoutExerciseHistoryScreen} options={{ title: 'History' }} />
             <Stack.Screen name="WorkoutDashboard" component={WorkoutDashboardScreen} options={{ title: 'Progress' }} />
-            {/* Training programs/templates — settings-shaped editing surface (task brief: "clarity beats speed" here), separate from the fast ad-hoc logging screens above. */}
-            <Stack.Screen name="Programs" component={ProgramsScreen} options={{ title: 'Programs' }} />
-            <Stack.Screen name="ProgramDetail" component={ProgramDetailScreen} options={{ title: 'Program' }} />
-            <Stack.Screen name="ProgramForm" component={ProgramFormScreen} options={{ presentation: 'modal', title: 'Program' }} />
-            <Stack.Screen name="ProgramDay" component={ProgramDayScreen} options={{ title: 'Day' }} />
-            <Stack.Screen name="ProgramDayForm" component={ProgramDayFormScreen} options={{ presentation: 'modal', title: 'Day' }} />
-            <Stack.Screen name="ProgramExerciseForm" component={ProgramExerciseFormScreen} options={{ presentation: 'modal', title: 'Exercise' }} />
+            {/* AI coach — memory list and the progress-photo gallery. Plain pushed routes (NOT modal), so both use SCREEN_KEYBOARD_BEHAVIOR. */}
+            <Stack.Screen name="CoachMemory" component={CoachMemoryScreen} options={{ title: 'What the coach remembers' }} />
+            <Stack.Screen name="ProgressPhotos" component={ProgressPhotosScreen} options={{ title: 'Progress photos' }} />
+            <Stack.Screen name="WorkoutExerciseForm" component={WorkoutExerciseFormScreen} options={{ presentation: 'modal', title: 'Exercise' }} />
+            <Stack.Screen name="WorkoutSummary" component={WorkoutSummaryScreen} options={{ title: 'Workout complete', headerBackVisible: false }} />
           {/*
             Capture routes. These hide the header so the viewfinder is
             unobstructed. Voice logging (a fourth capture route) was

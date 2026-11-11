@@ -94,7 +94,8 @@ export async function runLabelOcr(photoBase64: string, mimeType = 'image/jpeg'):
  * returned, same "user wins" rule.
  */
 export async function runMealPhoto(
-  photoBase64: string,
+  /** One photo, or several angles of the SAME meal (the prompt is told how many). */
+  photoBase64: string | string[],
   options?: {
     photoMimeType?: string;
     /**
@@ -108,10 +109,13 @@ export async function runMealPhoto(
 ): Promise<AiRunResult> {
   if (!isAiConfigured()) return { ok: false, reason: 'missing_key' };
 
-  const media: InlineMediaPart = { mimeType: options?.photoMimeType ?? 'image/jpeg', base64Data: photoBase64 };
+  const photos = Array.isArray(photoBase64) ? photoBase64 : [photoBase64];
+  if (photos.length === 0) return { ok: false, reason: 'no_items', detail: 'no photo supplied' };
+  const mimeType = options?.photoMimeType ?? 'image/jpeg';
+  const media: InlineMediaPart[] = photos.map((base64Data) => ({ mimeType, base64Data }));
   const result = await callOpenRouterStructured(
     OPENROUTER_MODELS.mealPhoto,
-    buildMealPhotoPrompt(options?.textNote),
+    buildMealPhotoPrompt(options?.textNote, photos.length),
     media
   );
 

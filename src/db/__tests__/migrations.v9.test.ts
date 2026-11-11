@@ -51,7 +51,7 @@ describe('schema v9 migration — additive, non-destructive column addition', ()
     );
 
     const db2 = createTestDatabase();
-    await runMigrations(db2, MIGRATIONS);
+    await runMigrations(db2, MIGRATIONS.filter((m) => m.version <= 9)); // later migrations add their own tables
     const v9Tables = await db2.getAllAsync<{ name: string }>(
       "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
     );

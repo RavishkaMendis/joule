@@ -58,15 +58,22 @@ import { getDatabase } from '../lib/db';
 import * as foodRepo from '../db/repositories/foodRepo';
 import * as potRepo from '../db/repositories/potRepo';
 import type { SavedFoodRow, PotRow } from '../db/types';
+import {
+  listTemplateSummaries,
+  pendingEntriesFromTemplate,
+  recordTemplateUse,
+  type TemplateSummary,
+} from '../lib/mealTemplateActions';
 import { potRemainingStatus } from '../lib/potActions';
 import { pendingEntryFromSavedFood, recordSavedFoodUse } from '../lib/foodEntryActions';
 import { clampToToday, resolveCaptureDate } from '../lib/dateNav';
 import { ConfirmSheet } from '../components/ConfirmSheet';
 import { DateHeader } from '../components/DateHeader';
+import type { PendingEntry } from '../lib/pendingEntry';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 type Route = RouteProp<RootStackParamList, 'Foods'>;
-type Tab = 'foods' | 'pots';
+type Tab = 'foods' | 'meals' | 'pots';
 /**
  * Task brief #3 ("an archived pot is a recipe... reachable and
  * reopenable"): pots was previously a single always-active list with no
@@ -83,11 +90,17 @@ export function FoodsScreen() {
   // No `useSafeAreaInsets` here any more: this screen is a pushed stack
   // route since 2026-09-26 (see navigation.ts's Foods doc), so the stack
   // header already owns the top inset.
-  const [tab, setTab] = useState<Tab>('foods');
+  // `route.params.tab` lets the + menu's "Saved meals" row open straight on Meals.
+  const [tab, setTab] = useState<Tab>(route.params?.tab ?? 'foods');
   const [potFilter, setPotFilter] = useState<PotFilter>('active');
   const [query, setQuery] = useState('');
   const [foods, setFoods] = useState<SavedFoodRow[]>([]);
   const [pots, setPots] = useState<PotRow[]>([]);
+  // Saved meals (meal_template) — logged from here exactly like a saved food:
+  // tap -> ConfirmSheet on this screen's date. `confirmMeal` keeps the id for
+  // the use_count bump ConfirmSheet cannot do.
+  const [meals, setMeals] = useState<TemplateSummary[]>([]);
+  const [confirmMeal, setConfirmMeal] = useState<{ id: string; entries: PendingEntry[] } | null>(null);
   // The saved food currently open in the confirmation sheet, or null when
   // it's closed. Kept as the whole row (not just a built PendingEntry) so
   // the confirm handler below can still reach `.id` for the use_count
@@ -132,6 +145,11 @@ export function FoodsScreen() {
     setFoods(rows);
   }, []);
 
+  const loadMeals = useCallback(async () => {
+    const db = await getDatabase();
+    setMeals(await listTemplateSummaries(db));
+  }, []);
+
   const loadPots = useCallback(async (filter: PotFilter) => {
     const db = await getDatabase();
     const rows = filter === 'active' ? await potRepo.getActivePots(db) : await potRepo.getArchivedPots(db);
@@ -147,7 +165,8 @@ export function FoodsScreen() {
       // re-run independently of this focus effect.
       void loadFoods(query);
       void loadPots(potFilter);
-    }, [loadFoods, loadPots])
+      void loadMeals();
+    }, [loadFoods, loadPots, loadMeals])
   );
 
   const handleQueryChange = (text: string) => {
@@ -167,6 +186,20 @@ export function FoodsScreen() {
   const handleFoodTap = useCallback((food: SavedFoodRow) => {
     setConfirmFood(food);
   }, []);
+
+  const handleMealTap = useCallback(async (summary: TemplateSummary) => {
+    const db = await getDatabase();
+    const entries = await pendingEntriesFromTemplate(db, summary.template.id);
+    setConfirmMeal({ id: summary.template.id, entries });
+  }, []);
+
+  const handleConfirmMealLogged = useCallback(async () => {
+    if (!confirmMeal) return;
+    const db = await getDatabase();
+    await recordTemplateUse(db, confirmMeal.id);
+    setConfirmMeal(null);
+    void loadMeals();
+  }, [confirmMeal, loadMeals]);
 
   const handleConfirmFoodLogged = useCallback(async () => {
     if (!confirmFood) return;
@@ -201,10 +234,39 @@ export function FoodsScreen() {
 
       <View style={styles.tabRow}>
         <TabButton label="Saved foods" active={tab === 'foods'} onPress={() => setTab('foods')} />
+        <TabButton label="Meals" active={tab === 'meals'} onPress={() => setTab('meals')} />
         <TabButton label="Pots" active={tab === 'pots'} onPress={() => setTab('pots')} />
       </View>
 
-      {tab === 'foods' ? (
+      {tab === 'meals' ? (
+        <>
+          <TextInput
+            style={styles.searchInput}
+            value={query}
+            onChangeText={handleQueryChange}
+            placeholder="Search your meals…"
+            placeholderTextColor={colors.textTertiary}
+          />
+          <FlatList
+            data={meals.filter((m) => m.template.name.toLowerCase().includes(query.trim().toLowerCase()))}
+            keyExtractor={(item) => item.template.id}
+            contentContainerStyle={styles.listContent}
+            renderItem={({ item }) => (
+              <SavedMealRowItem
+                summary={item}
+                onTap={() => void handleMealTap(item)}
+                onEdit={() => navigation.navigate('MealTemplateEdit', { templateId: item.template.id })}
+              />
+            )}
+            ListEmptyComponent={
+              <Text style={styles.emptyText}>
+                No saved meals yet — expand a meal on Today and tap Save as meal, or tap the bookmark on it.
+              </Text>
+            }
+            keyboardShouldPersistTaps="handled"
+          />
+        </>
+      ) : tab === 'foods' ? (
         <>
           <TextInput
             style={styles.searchInput}
@@ -217,8 +279,14 @@ export function FoodsScreen() {
             data={foods}
             keyExtractor={(item) => item.id}
             contentContainerStyle={styles.listContent}
-            renderItem={({ item }) => <SavedFoodRowItem food={item} onTap={() => handleFoodTap(item)} />}
-            ListEmptyComponent={<Text style={styles.emptyText}>No saved foods yet — they&apos;re added from the food entry screen.</Text>}
+            renderItem={({ item }) => (
+              <SavedFoodRowItem
+                food={item}
+                onTap={() => handleFoodTap(item)}
+                onEdit={() => navigation.navigate('SavedFoodEdit', { savedFoodId: item.id })}
+              />
+            )}
+            ListEmptyComponent={<Text style={styles.emptyText}>No saved foods yet — tap the bookmark on a logged food on Today, or tick Save when you log one.</Text>}
             // The search TextInput above keeps focus (and the keyboard up)
             // while this list is scrolled/tapped. Without this prop RN's
             // default ("never") means the FIRST tap on anything in the
@@ -302,6 +370,15 @@ export function FoodsScreen() {
           confidence reasoning. Rendered as a sibling of the tab content
           (ConfirmSheet is its own full-screen Modal) so mounting/
           unmounting it doesn't disturb the list's scroll position. */}
+      {confirmMeal && (
+        <ConfirmSheet
+          entries={confirmMeal.entries}
+          date={date}
+          onConfirm={handleConfirmMealLogged}
+          onCancel={() => setConfirmMeal(null)}
+          fallbackAction={undefined}
+        />
+      )}
       {confirmFood && (
         <ConfirmSheet
           entries={[pendingEntryFromSavedFood(confirmFood)]}
@@ -346,22 +423,52 @@ function TabButton({ label, active, onPress }: { label: string; active: boolean;
 // Tappable — matches PotRowItem's own row-interaction pattern in this
 // same screen (Pressable row, pressed-state highlight) rather than
 // inventing a different one for the Foods tab (task brief).
-function SavedFoodRowItem({ food, onTap }: { food: SavedFoodRow; onTap: () => void }) {
+function SavedFoodRowItem({ food, onTap, onEdit }: { food: SavedFoodRow; onTap: () => void; onEdit: () => void }) {
   return (
-    <Pressable
-      onPress={onTap}
-      style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-      accessibilityRole="button"
-      accessibilityLabel={`Log ${food.name}, ${Math.round(food.default_grams)} grams`}
-    >
-      <View style={styles.rowMiddle}>
-        <Text style={styles.rowName}>{food.name}</Text>
-        <Text style={styles.rowMeta}>
-          {Math.round(food.kcal_per_100g)} kcal/100g · used {food.use_count}×
-        </Text>
-      </View>
-      <Text style={styles.rowGrams}>{Math.round(food.default_grams)}g</Text>
-    </Pressable>
+    <View style={styles.row}>
+      <Pressable
+        onPress={onTap}
+        style={({ pressed }) => [styles.rowMain, pressed && styles.rowPressed]}
+        accessibilityRole="button"
+        accessibilityLabel={`Log ${food.name}, ${Math.round(food.default_grams)} grams`}
+      >
+        <View style={styles.rowMiddle}>
+          <Text style={styles.rowName}>{food.name}</Text>
+          <Text style={styles.rowMeta}>
+            {Math.round(food.kcal_per_100g)} kcal/100g · used {food.use_count}×
+          </Text>
+        </View>
+        <Text style={styles.rowGrams}>{Math.round(food.default_grams)}g</Text>
+      </Pressable>
+      <Pressable onPress={onEdit} style={styles.editButton} accessibilityRole="button" accessibilityLabel={`Edit ${food.name}`}>
+        <Text style={styles.editButtonText}>Edit</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function SavedMealRowItem({ summary, onTap, onEdit }: { summary: TemplateSummary; onTap: () => void; onEdit: () => void }) {
+  const { template, itemCount, totals } = summary;
+  return (
+    <View style={styles.row}>
+      <Pressable
+        onPress={onTap}
+        style={({ pressed }) => [styles.rowMain, pressed && styles.rowPressed]}
+        accessibilityRole="button"
+        accessibilityLabel={`Log ${template.name}, ${itemCount} items`}
+      >
+        <View style={styles.rowMiddle}>
+          <Text style={styles.rowName}>{template.name}</Text>
+          <Text style={styles.rowMeta}>
+            {itemCount} {itemCount === 1 ? 'item' : 'items'} · used {template.use_count}×
+          </Text>
+        </View>
+        <Text style={styles.rowGrams}>{Math.round(totals.kcal)} kcal</Text>
+      </Pressable>
+      <Pressable onPress={onEdit} style={styles.editButton} accessibilityRole="button" accessibilityLabel={`Edit ${template.name}`}>
+        <Text style={styles.editButtonText}>Edit</Text>
+      </Pressable>
+    </View>
   );
 }
 
@@ -507,6 +614,23 @@ const styles = StyleSheet.create({
   },
   rowPressed: {
     backgroundColor: colors.surface,
+  },
+  rowMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: minTouchTarget,
+  },
+  editButton: {
+    minWidth: minTouchTarget,
+    minHeight: minTouchTarget,
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    paddingLeft: spacing.md,
+  },
+  editButtonText: {
+    ...type.body,
+    color: colors.accent,
   },
   rowMiddle: {
     flex: 1,

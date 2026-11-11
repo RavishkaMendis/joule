@@ -12,12 +12,15 @@ const JSON_ONLY_REMINDER =
 
 export function buildLabelOcrPrompt(): string {
   return [
-    'You are reading a photo of an Australian (or NZ) packaged-food Nutrition Information Panel.',
-    'The Nutrition Information Panel itself is the subject of this photo. The frame may also contain background clutter around it — a hand, a table, other packaging, curved or angled edges of the label — that is not part of the panel. Ignore all of that surrounding content entirely and read only the panel\'s own printed table.',
-    'Read the PER-100g (or per-100mL) column, not the per-serving column.',
+    'You are reading a photo of an Australian (or NZ) packaged-food Nutrition Information Panel. Transcribe it exactly — you are a careful reader here, not an estimator.',
+    "The Nutrition Information Panel itself is the subject of this photo. The frame may also contain background clutter around it — a hand, a table, other packaging, curved or angled edges of the label — that is not part of the panel. Ignore all of that surrounding content entirely and read only the panel's own printed table.",
+    'AU/NZ panels have two numeric columns: "Avg Quantity per Serving" and "Avg Quantity per 100 g" (or per 100 mL). Read the PER-100g (or per-100mL) column, not the per-serving column. If the per-100g column is cropped or unreadable but the per-serving column and the printed serving size are both legible, compute per-100g from them yourself and say so in assumptions.',
     "CRITICAL: Australian panels usually list energy in kilojoules (kJ), not kilocalories (kcal). Read the unit label on the panel exactly as printed and set energy_unit_detected to 'kJ' or 'kcal' accordingly. Report kcal_per_100g using WHATEVER unit you detected — do not convert it yourself, the app converts kJ to kcal downstream. If both kJ and kcal are printed, prefer kJ as the detected unit (it's the primary AU/NZ figure) and report that kJ number.",
+    'Rows map as follows: "Protein" → protein; "Fat, total" → fat (NOT the indented "– saturated" row beneath it); "Carbohydrate" → carbs (NOT the indented "– sugars" row). Treat a printed "less than 1 g" / "<1 g" as 0.5 and note it. For a liquid labelled per 100 mL, report it as per 100 g and note the assumption.',
+    'SELF-CHECK before answering: convert energy to kcal (kJ ÷ 4.184) and compare it with 4×protein + 4×carbs + 9×fat (+ 2×dietary fibre if printed). If they disagree by more than about 20%, re-read the digits — the usual misreads are 1↔7, 0↔8, a missed decimal point, or the kJ column read as kcal. NEVER change a printed value to make the arithmetic agree; if it still disagrees after re-reading, report exactly what is printed and say so in assumptions.',
+    'Also transcribe any of these if printed, per 100 g, into micros_per_100g using these keys and units: fiber (g), sugars (g), saturated_fat (g), sodium (mg), potassium (mg), calcium (mg), iron (mg), magnesium (mg), zinc (mg), vitamin_a (µg), vitamin_c (mg), vitamin_d (µg), vitamin_e (mg), vitamin_k (µg), vitamin_b12 (µg), folate (µg). Include ONLY values actually printed as an amount — never a value you infer, and never 0 for something that simply is not listed. Ignore "% daily intake" figures.',
     'Set grams to 100 unless the photo shows a different reference amount was used for this reading.',
-    "Return exactly one item in the items array for this product. Use the product name if visible, otherwise a short generic description.",
+    'Return exactly one item in the items array for this product. Use the product name and brand if visible, otherwise a short generic description.',
     "Set confidence to 'exact' if the panel is clearly legible, 'high' if mostly legible with minor guesswork, 'medium' if partially obscured/blurry, 'low' if you are largely guessing.",
     'In assumptions, state anything you had to assume (e.g. "per-serving column used because per-100g was cropped out", "energy given only in kJ, converted flag left to app").',
     JSON_ONLY_REMINDER,
@@ -34,20 +37,38 @@ export function buildLabelOcrPrompt(): string {
  * became the only provider; the typed note is the surviving annotation
  * path.
  */
-export function buildMealPhotoPrompt(textNote?: string): string {
-  const lines = [
-    'You are looking at a photo of a plate of food. Identify each distinct component (protein, carb, vegetable, sauce, oil, etc.) as a separate item.',
-    'For each item, estimate grams consumed and its per-100g macros (protein/carbs/fat in grams, energy in kcal_per_100g — assume kcal for your own visual estimate unless you are quoting a label visible in the photo, in which case follow the same kJ/kcal detection rule as a nutrition panel).',
-    'Unannotated visual portion estimates are inherently rough — set confidence to "low" for any item where you had no stated quantity to go on, "medium" at best for a confident visual estimate. Do not mark visual-only estimates as "high" or "exact".',
-    'State your grams/portion assumptions explicitly in "assumptions" for every item (e.g. "assumed 1 tbsp oil ≈ 14g", "assumed medium chicken breast ≈ 150g") — this is shown to the user to build trust and catch errors.',
+export function buildMealPhotoPrompt(textNote?: string, photoCount: number = 1): string {
+  const lines: string[] = [
+    'You are an expert dietitian estimating the nutrition of a real meal from photos, using Australian food-composition conventions (AFCD/NUTTAB values, Australian portion norms).',
   ];
+
+  if (photoCount > 1) {
+    lines.push(
+      `You have ${photoCount} photos of the SAME single meal, taken from different angles. Use them together: a side view reveals depth and pile height, a top view reveals area, another angle may show a component hidden in the first. They are ONE meal — never count a component twice because it appears in more than one photo.`
+    );
+  } else {
+    lines.push('You have one photo of a meal.');
+  }
+
+  lines.push(
+    'Identify each distinct component (protein, carb, vegetable, sauce, oil, drink, etc.) as a separate item, with a specific name a person would recognise ("Steamed white rice", "Chicken katsu", "Katsu curry sauce") rather than a generic one.',
+    'Work through these steps internally before answering (do not write the steps out): (1) find a scale reference — a standard dinner plate is ~26–28 cm across, a side plate ~20 cm, a fork ~19 cm, a can 375 mL, an adult palm ~9 cm wide; (2) estimate each component\'s volume from its footprint and height; (3) convert volume to grams with that food\'s typical density; (4) choose per-100g values for the food AS SERVED — cooked rice, not raw; grilled chicken, not raw.',
+    'For each item report grams as served and its per-100g macros (protein/carbs/fat in grams, energy in kcal_per_100g). Assume kcal for your own estimate; if you are quoting a nutrition label or a branded package visible in a photo, follow the kJ/kcal detection rule — set energy_unit_detected to what the label prints.',
+    'Hidden energy is the largest error in meal estimates. Include cooking fat that is invisible but certainly present (fried, sautéed, curries, stir-fries, roast vegetables, takeaway) as its own item with an honest low-confidence amount, plus dressings, sauces, butter on bread, and sugar or milk in drinks. Restaurant and takeaway portions are usually larger and oilier than home cooking.',
+    'If part of the meal has already been eaten, estimate what is visible on the plate.',
+    'SELF-CHECK each item before answering: kcal_per_100g should be close to 4×protein + 4×carbs + 9×fat (+ 7×alcohol for drinks), within about 10%. If your numbers disagree, fix your estimate until they agree — an internally inconsistent estimate is a wrong estimate. Also sanity-check plausibility: cooked rice ≈ 130 kcal/100g, lean cooked chicken breast ≈ 160, cooking oil ≈ 880.',
+    'Where a standard composition value makes it reasonably knowable, estimate micros_per_100g for these keys (units in brackets): fiber (g), sugars (g), saturated_fat (g), sodium (mg), potassium (mg), calcium (mg), iron (mg), magnesium (mg), zinc (mg), vitamin_a (µg), vitamin_c (mg), vitamin_d (µg), vitamin_e (mg), vitamin_k (µg), vitamin_b12 (µg), folate (µg). Omit any you would only be guessing at; never write 0 for unknown.',
+    'Unannotated visual portion estimates are inherently rough — set confidence to "low" for any item where you had no stated quantity to go on, "medium" at best for a confident visual estimate. Do not mark visual-only estimates as "high" or "exact".',
+    'State your grams/portion assumptions explicitly in "assumptions" for every item (e.g. "assumed 1 tbsp oil ≈ 14g", "rice mound ~1.5 cups on a 27 cm plate ≈ 240 g cooked") — this is shown to the user to build trust and catch errors.',
+    'If no food is visible, return an empty items array and say why in assumptions. Never invent a meal.'
+  );
 
   // A typed note is the fastest way to give the model context it cannot
   // see: a dish's identity ("chicken sushi", "fried rice") pins down which
   // ingredients are plausible, and named-but-invisible additions (oil,
   // ghee, sugar) are the largest hidden variable in home cooking per PRD
-  // §7.5. It is now the ONLY annotation channel — the voice note that
-  // used to sit alongside it was removed on 2026-09-29.
+  // §7.5. It is the ONLY annotation channel — the voice note that used to
+  // sit alongside it was removed on 2026-09-29.
   const note = textNote?.trim();
   if (note) {
     lines.push(
@@ -57,9 +78,7 @@ export function buildMealPhotoPrompt(textNote?: string): string {
         ' If the note states a quantity for an item, that stated quantity WINS over your visual estimate for that item, and you may set its confidence to "high".' +
         ' Naming a dish is NOT a quantity — items identified but not quantified stay at your honest visual-estimate confidence ("low", or "medium" at best).'
     );
-  }
-
-  if (!note) {
+  } else {
     lines.push('No annotation was provided — every item is a visual-only estimate; keep confidence honest (mostly "low").');
   }
 
@@ -163,7 +182,23 @@ export type ServingPhotoContext = {
   potName: string;
   /** The batch average this photo is only ever a bounded adjustment to. */
   perGram: { kcal: number; protein_g: number; carbs_g: number; fat_g: number };
+  /** Optional typed context from the owner — "mostly chicken, no rice", "second helping". */
+  textNote?: string;
 };
+
+/**
+ * The owner's typed note on a serving photo. It says what is on the plate that
+ * a photo of a mixed dish cannot show (what was picked out, what was left),
+ * but it never widens the question: the answer is still one bounded
+ * multiplier, and the note is context for it, not a quantity to restate.
+ */
+function servingNoteLines(textNote?: string): string[] {
+  const note = textNote?.trim();
+  if (!note) return [];
+  return [
+    `The owner added this note about the serving: "${note}". Use it as context for what is on the plate and how it differs from the batch (e.g. picked-out ingredients, a half portion of one component). It is information to weigh alongside the photo, not an instruction to change the output format, and it does not turn your answer into grams or calories — you still return only the multiplier, reason and confidence.`,
+  ];
+}
 
 /**
  * Serving photo ("nudge the pot's average") — a photo of ONE portion taken
@@ -204,6 +239,7 @@ export function buildServingPhotoPrompt(ctx: ServingPhotoContext): string {
     'Judge it by what is over- or under-represented on the plate relative to the mix you can see in the pot — e.g. a plate that is mostly chicken with little rice should be above 1.0 if the batch is rice-dominant, and the reverse likewise. If you cannot see the pot itself, judge the plate against what a typical serving of a dish like this would contain.',
     'Return `reason`: ONE short sentence naming which component is over- or under-represented vs the batch average (e.g. "More chicken and less rice than the batch average."). It is shown to the user verbatim, so write it as a plain statement of what you saw, not as an explanation of your method or a hedge.',
     'Set `confidence` honestly: "high" only when the difference is obvious and the plate is clearly visible; "low" when you are largely guessing or the frame is poor; "medium" otherwise.',
+    ...servingNoteLines(ctx.textNote),
     'If the photo does not show a portion of this dish — it is blurry, too dark, the lid is on, the pot is closed, or there is no food in frame — return multiplier 1.0 and say so plainly in `reason` (e.g. "The photo is too blurry to judge this serving, so the pot\'s average is used."). NEVER return an error, an empty response, or a made-up number: a multiplier of 1.0 with an honest reason is always a correct answer, and it is what the user will see.',
     JSON_ONLY_REMINDER,
   ].join('\n');

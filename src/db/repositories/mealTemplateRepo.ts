@@ -15,6 +15,7 @@
 
 import type { Database } from '../database';
 import type { MealTemplateRow, TemplateItemRow } from '../types';
+import { inTransaction } from '../../lib/transaction';
 
 export type NewTemplateItem = {
   id: string;
@@ -98,4 +99,51 @@ export async function recordUse(db: Database, id: string, usedAtMs: number = Dat
 /** ON DELETE CASCADE removes every template_item row for this template in the same statement. */
 export async function deleteTemplate(db: Database, id: string): Promise<void> {
   await db.runAsync('DELETE FROM meal_template WHERE id = ?', [id]);
+}
+
+/**
+ * Renames a template and swaps its whole item list in one transaction —
+ * "edit this saved meal" is one coherent save, not N independent patches, so
+ * a failure halfway cannot leave a renamed template with half its old items.
+ *
+ * Items are replaced rather than diffed: a template's items are a small
+ * ordered snapshot list that nothing else references (`food_entry` carries no
+ * `template_item` id), so delete-and-reinsert is both the simplest and the
+ * only form that keeps `order_index` dense. `use_count`/`last_used`/
+ * `created_at` are untouched — an edit is not a use.
+ */
+export async function replaceTemplate(
+  db: Database,
+  id: string,
+  args: { name: string; items: NewTemplateItem[] }
+): Promise<MealTemplateRow> {
+  await inTransaction(db, async () => {
+    await db.runAsync('UPDATE meal_template SET name = ? WHERE id = ?', [args.name, id]);
+    await db.runAsync('DELETE FROM template_item WHERE meal_template_id = ?', [id]);
+    for (let i = 0; i < args.items.length; i++) {
+      const item = args.items[i];
+      await db.runAsync(
+        `INSERT INTO template_item
+           (id, meal_template_id, order_index, name, grams, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g, confidence, source)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          item.id,
+          id,
+          i,
+          item.name,
+          item.grams,
+          item.kcal_per_100g,
+          item.protein_per_100g,
+          item.carbs_per_100g,
+          item.fat_per_100g,
+          item.confidence ?? null,
+          item.source ?? null,
+        ]
+      );
+    }
+  });
+
+  const row = await getTemplate(db, id);
+  if (!row) throw new Error(`replaceTemplate: no meal_template ${id}`);
+  return row;
 }

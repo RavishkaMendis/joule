@@ -36,6 +36,7 @@ import type {
   MealTemplateRow,
   TemplateItemRow,
 } from './types';
+import type { FoodNutrientRow } from './repositories/nutrientRepo';
 
 export type FullExport = {
   exported_at: string; // ISO timestamp
@@ -77,6 +78,10 @@ export type FullExport = {
   // templates, matching every prior post-launch table addition above.
   meal_template: MealTemplateRow[];
   template_item: TemplateItemRow[];
+  // Schema v10 (micronutrients) — see schema.ts's v10 header. Per-100g
+  // amounts keyed to a food_entry or saved_food; never read by src/engine.
+  // Included so a restore doesn't silently drop every nutrient value.
+  food_nutrient: FoodNutrientRow[];
 };
 
 const TABLE_COLUMNS = {
@@ -189,6 +194,7 @@ const TABLE_COLUMNS = {
     'confidence',
     'source',
   ],
+  food_nutrient: ['food_entry_id', 'saved_food_id', 'nutrient_id', 'amount_per_100g', 'source'],
 } as const satisfies Record<keyof Omit<FullExport, 'exported_at' | 'schema_version'>, readonly string[]>;
 
 type TableName = keyof typeof TABLE_COLUMNS;
@@ -220,6 +226,7 @@ export async function exportFullJson(db: Database, schemaVersion: number): Promi
     user_profile,
     meal_template,
     template_item,
+    food_nutrient,
   ] = await Promise.all([
     fetchAll<DayIntakeRow>(db, 'day_intake'),
     fetchAll<WeightLogRow>(db, 'weight_log'),
@@ -241,6 +248,7 @@ export async function exportFullJson(db: Database, schemaVersion: number): Promi
     fetchAll<UserProfileRow>(db, 'user_profile'),
     fetchAll<MealTemplateRow>(db, 'meal_template'),
     fetchAll<TemplateItemRow>(db, 'template_item'),
+    fetchAll<FoodNutrientRow>(db, 'food_nutrient'),
   ]);
 
   return {
@@ -266,6 +274,7 @@ export async function exportFullJson(db: Database, schemaVersion: number): Promi
     user_profile,
     meal_template,
     template_item,
+    food_nutrient,
   };
 }
 

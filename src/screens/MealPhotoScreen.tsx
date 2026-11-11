@@ -87,7 +87,11 @@ import { dismissJob, submitJob, useCaptureJob, useWatchCaptureJob, type CaptureJ
 import * as potRepo from '../db/repositories/potRepo';
 import { dismissPotNudge, hasPotNudgeBeenDismissed } from '../lib/potActions';
 import {
+  addExtraPhotos,
   cancelProcessing,
+  draftPhotos,
+  remainingPhotoSlots,
+  removePhotoAt,
   resetAfterConfirm,
   retryFromError,
   toCamera,
@@ -97,8 +101,10 @@ import {
   toReview,
   updateTextNote,
   INITIAL_CAPTURE_PHASE,
+  type CapturedPhoto,
   type CapturePhase,
   type ReviewDraft,
+  MAX_MEAL_PHOTOS,
 } from '../components/capture/capturePhases';
 import { CaptureControlBar } from '../components/capture/CaptureControlBar';
 import { CaptureHint } from '../components/capture/CaptureHint';
@@ -238,19 +244,20 @@ export function MealPhotoScreen() {
   // (see the Analyse button below), so it takes the draft directly rather
   // than re-reading it back out of state.
   //
-  // Only the file `uri` and its in-memory base64 are submitted, not a
-  // re-read — the runner (src/lib/captureJobs/runner.ts) reads the file
-  // lazily when base64 is absent, which is what lets a retry after this
-  // process restarted work at all.
+  // Only the file URIs are submitted (all of them, primary first). The
+  // runner (src/lib/captureJobs/runner.ts) decodes, downsizes and encodes
+  // each file itself — which keeps up to four photos under the proxy's
+  // body limit and is what lets a retry after this process restarted work.
   const submitAnalysis = useCallback(
     async (draft: ReviewDraft) => {
       setPhase((prev) => toProcessing(prev));
       const db = await getDatabase();
 
+      const photos = draftPhotos(draft);
       const input: CaptureJobInput = {
         kind: 'meal_photo',
-        photoUri: draft.photo.uri,
-        photoBase64: draft.photo.base64,
+        photoUri: photos[0].uri,
+        photoUris: photos.map((p) => p.uri),
         textNote: draft.textNote.trim() || undefined,
       };
       const job = submitJob(db, date, input);
@@ -262,9 +269,10 @@ export function MealPhotoScreen() {
   const capturePhotoAndReview = useCallback(async () => {
     if (!cameraRef) return;
     try {
-      const photo: CameraCapturedPicture = await cameraRef.takePictureAsync({ base64: true, quality: 0.7 });
-      if (!photo.base64) return;
-      setPhase(toReview({ uri: photo.uri, base64: photo.base64 }));
+      // No base64: the job runner downsizes from the file, so encoding a
+      // full-size frame here would only slow the shutter.
+      const photo: CameraCapturedPicture = await cameraRef.takePictureAsync({ quality: 0.7 });
+      setPhase(toReview({ uri: photo.uri }));
     } catch {
       // Camera capture failed silently — stay on the camera phase so the
       // user can just try the shutter again rather than being bounced to
@@ -273,15 +281,47 @@ export function MealPhotoScreen() {
   }, [cameraRef]);
 
   const pickFromGalleryAndReview = useCallback(async () => {
+    // Multi-select is allowed from the start: picking three angles of a plate
+    // in one go is the gallery equivalent of tapping "add angle" twice.
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
-      base64: true,
       quality: 0.7,
+      allowsMultipleSelection: true,
+      selectionLimit: MAX_MEAL_PHOTOS,
     });
     if (result.canceled || result.assets.length === 0) return;
-    const asset = result.assets[0];
-    if (!asset.base64) return;
-    setPhase(toReview({ uri: asset.uri, base64: asset.base64 }));
+    const [first, ...rest] = result.assets.map((a): CapturedPhoto => ({ uri: a.uri }));
+    setPhase(addExtraPhotos(toReview(first), rest));
+  }, []);
+
+  // Extra angles, added from the review phase. The OS camera (a tap-and-return,
+  // same as PotLogServingScreen's serving photo) rather than re-entering the
+  // in-app viewfinder, which would mean threading "adding" state through the
+  // phase machine just to land back on the same review screen.
+  const addAngleFromCamera = useCallback(async () => {
+    try {
+      const permission = await ImagePicker.requestCameraPermissionsAsync();
+      if (!permission.granted) return;
+      const shot = await ImagePicker.launchCameraAsync({ quality: 0.7 });
+      if (shot.canceled || shot.assets.length === 0) return;
+      const added = shot.assets.map((a): CapturedPhoto => ({ uri: a.uri }));
+      setPhase((prev) => addExtraPhotos(prev, added));
+    } catch {
+      // The OS camera failed to open; the draft is untouched, so just stay on review.
+    }
+  }, []);
+
+  const addAngleFromGallery = useCallback(async (slots: number) => {
+    if (slots <= 0) return;
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      quality: 0.7,
+      allowsMultipleSelection: true,
+      selectionLimit: slots,
+    });
+    if (result.canceled || result.assets.length === 0) return;
+    const added = result.assets.map((a): CapturedPhoto => ({ uri: a.uri }));
+    setPhase((prev) => addExtraPhotos(prev, added));
   }, []);
 
   if (!isAiConfigured()) {
@@ -333,7 +373,19 @@ export function MealPhotoScreen() {
   }
 
   if (phase.phase === 'processing') {
-    return <ProcessingOverlay photo={phase.draft.photo} onCancel={cancelAnalysis} onLeaveInBackground={leaveAnalysisInBackground} />;
+    const photoCount = draftPhotos(phase.draft).length;
+    return (
+      <ProcessingOverlay
+        photo={phase.draft.photo}
+        stages={
+          photoCount > 1
+            ? [`Uploading ${photoCount} photos…`, 'Putting the angles together…', 'Working out portions…']
+            : undefined
+        }
+        onCancel={cancelAnalysis}
+        onLeaveInBackground={leaveAnalysisInBackground}
+      />
+    );
   }
 
   if (phase.phase === 'review') {
@@ -341,7 +393,10 @@ export function MealPhotoScreen() {
       <View style={[styles.screen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
         <CaptureDateBanner date={date} />
         <ReviewPanel
-          photo={phase.draft.photo}
+          photos={draftPhotos(phase.draft)}
+          onRemovePhoto={(i) => setPhase((prev) => removePhotoAt(prev, i))}
+          onAddAngleFromCamera={() => void addAngleFromCamera()}
+          onAddAngleFromGallery={() => void addAngleFromGallery(remainingPhotoSlots(phase.draft))}
           textNote={phase.draft.textNote}
           onChangeTextNote={(v) => setPhase((prev) => updateTextNote(prev, v))}
           onRetake={retakePhoto}

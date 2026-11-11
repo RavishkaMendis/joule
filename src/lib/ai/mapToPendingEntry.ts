@@ -33,7 +33,8 @@
 
 import type { EntryConfidence, EntrySource, PendingEntry } from '../pendingEntry';
 import { isPlausibleKcalPer100g, kjToKcal } from '../pendingEntry';
-import type { FoodEstimateItem, StructuredFoodResponse } from './schema';
+import type { FoodEstimateItem, FoodEstimateMicros, StructuredFoodResponse } from './schema';
+import { NUTRIENTS, type MicrosPer100g, type MicrosSource } from '../nutrients';
 
 export type MapItemResult =
   | { ok: true; entry: PendingEntry }
@@ -47,6 +48,36 @@ export type MapItemResult =
  */
 export function normalizeKcalPer100g(item: Pick<FoodEstimateItem, 'kcal_per_100g' | 'energy_unit_detected'>): number {
   return item.energy_unit_detected === 'kJ' ? kjToKcal(item.kcal_per_100g) : item.kcal_per_100g;
+}
+
+/**
+ * Narrows the model's untrusted `micros_per_100g` to a registry-keyed
+ * `MicrosPer100g`: unknown keys, nulls, negatives and non-finite numbers are
+ * dropped (missing is UNKNOWN, never 0), and so is anything physically
+ * impossible — more than 100 g of a nutrient in 100 g of food, which is
+ * what a µg/mg mix-up produces. Returns `undefined` when nothing survives,
+ * so an entry never carries an empty-but-present micros object.
+ */
+export function sanitizeMicros(raw: FoodEstimateMicros | null | undefined): MicrosPer100g | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const out: MicrosPer100g = {};
+  for (const def of NUTRIENTS) {
+    const v = raw[def.id];
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) continue;
+    const grams = def.unit === 'g' ? v : def.unit === 'mg' ? v / 1e3 : v / 1e6;
+    if (grams > 100) continue;
+    out[def.id] = v;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * Provenance of a response's micros: a printed label is `'label'`; every
+ * photo-based path is an `'estimate'` (a curry's vitamin K from a photo is
+ * not the same evidence as a panel).
+ */
+export function microsSourceFor(source: EntrySource): MicrosSource {
+  return source === 'label_ocr' ? 'label' : 'estimate';
 }
 
 /**
@@ -92,6 +123,12 @@ export function mapItemToPendingEntry(
     assumptions: item.assumptions || undefined,
     rawInput,
   };
+
+  const micros = sanitizeMicros(item.micros_per_100g);
+  if (micros) {
+    entry.microsPer100g = micros;
+    entry.microsSource = microsSourceFor(source);
+  }
 
   return { ok: true, entry };
 }

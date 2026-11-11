@@ -197,6 +197,7 @@ describe('workoutExerciseRepo — editing custom exercises', () => {
     expect(await workoutExerciseRepo.countExerciseUsage(db, 'my-ex')).toEqual({
       sets: 1,
       programSlots: 1,
+      sessionSlots: 0,
     });
   });
 });

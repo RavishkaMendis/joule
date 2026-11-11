@@ -1,52 +1,25 @@
 // ═══════════════════════════════════════════════════════════════════════
-// WorkoutSessionScreen — the active/edit logging screen. One screen
-// serves both "logging live at the gym right now" and "editing a session
-// from three weeks ago" (PRD §10: everything editable forever) — there is
-// no separate read-only history view for a past session, since every
-// field here (name, notes, sets) stays editable regardless of date.
+// WorkoutSessionScreen — the active/edit logging screen. One screen serves
+// "logging live at the gym" and "fixing a session from three weeks ago"
+// (everything editable forever); there is no separate read-only view.
 //
-// Exercises appear here from two sources, merged in
-// `activeExerciseIds` below: (1) any exercise that already has at least
-// one set logged in this session (derived from the sets themselves via
-// groupSetsByExercise — no separate join table needed), and (2) an
-// exercise just added via WorkoutExercisePickerScreen but with no set
-// logged yet, tracked in local `pendingExerciseIds` state until its first
-// set makes it "real" via (1). The picker hands its selection back
-// through route.params.addExerciseId (react-navigation's
-// navigate-to-an-existing-screen-in-the-stack pattern), consumed once via
-// a ref guard so re-focusing this screen doesn't re-add it.
+// One card per exercise, each a table:  SET · PREVIOUS · kg · REPS · ✓
 //
-// PROGRAM-FOLLOWING SESSIONS (schema v7, task brief "training program /
-// template system"): when `session.program_day_id` is set, a THIRD,
-// higher-priority source of exercises is added — every program_exercise
-// prescribed for that day, always rendered regardless of whether a set
-// (or even a pending pick) exists yet, so the session is pre-populated
-// "with that day's exercises in order, each carrying its targets" the
-// moment it's created. These render with a `target` (fed to
-// ProgramTargetHeader, shown above the ordinary ExerciseCard) and are
-// de-duplicated out of the ad-hoc groupedIds/pendingExerciseIds merge
-// below so nothing ever renders twice. An in-session substitution swap
-// (task brief) is purely local state (`pendingSwaps`, programExerciseId
-// -> exerciseId) resolved via src/lib/training/programSession.ts's pure
-// `resolveSlotExerciseId` — nothing is written anywhere until the user
-// actually logs a set, at which point the logged workout_set.exercise_id
-// IS the record of what was substituted (see that module's header). An
-// ad-hoc (no-program) session is completely unaffected by any of this —
-// same code path it always had, zero added taps.
+// WHERE THE ROWS COME FROM
+//   - Ticked rows are real `workout_set` rows (drop segments are
+//     `workout_set_segment` rows). Only ticking writes anything.
+//   - Unticked rows are DRAFTS, held in this screen's state with greyed
+//     placeholders from last time. A repeated workout therefore arrives as
+//     placeholders, never as completed sets, and a number nobody confirmed
+//     can never reach the log, a volume total or a PR.
+//   - Exercises are `workout_session_exercise` slots (schema v12), so an
+//     exercise exists in the session before its first set, can be reordered,
+//     and carries a note.
 //
-// ── NO REST TIMER (removed 2026-09-26) ─────────────────────────────────
-//
-// There was a `RestTimer` here — a countdown remounted on every logged set
-// by a `restSignal` counter. The owner's report: "I dont need a timer. you
-// can remove it fully." Removed whole, not defaulted-off: the component,
-// the counter, and the `setRestSignal` call in `handleLogSet` are all gone,
-// so there is no dormant timer waiting to be switched back on by accident.
-//
-// ⚠️ Worth recording, because it is a deliberate divergence from the
-// category rather than an oversight: Hevy and Strong both ship a rest
-// timer, and both ship it OFF by default. This app has two users and one
-// of them asked for it gone, so a settings toggle would be the way back if
-// that ever changes — not a resurrected component.
+// There is no rest timer (removed at the owner's request — do not
+// resurrect it as a default). Sessions that were started from a program
+// before programs were removed render exactly like any other: they are just
+// sets.
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -56,208 +29,72 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
 import { SCREEN_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
-import { colors, radii, spacing, type } from '../lib/theme';
-import { StatCard } from '../components/StatCard';
+import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
+import * as haptics from '../lib/haptics';
 import { getDatabase } from '../lib/db';
-import * as workoutRepo from '../db/repositories/workoutRepo';
-import * as workoutExerciseRepo from '../db/repositories/workoutExerciseRepo';
-import * as programRepo from '../db/repositories/programRepo';
-import * as workoutActions from '../lib/training/workoutActions';
-import type { ExerciseRow, WorkoutSessionRow, WorkoutSetRow, WorkoutSetSegmentRow } from '../db/types';
 import { generateId } from '../lib/ids';
-import { groupSetsByExercise } from '../lib/training/sessionView';
-import { computeExerciseProgression, type ExerciseProgression, type TrainingSet } from '../lib/training/progression';
-import { computeSessionSummary, type SessionSummary } from '../lib/training/volume';
-import { planSessionFromProgramDay, resolveSlotExerciseId, type ProgramExerciseTarget } from '../lib/training/programSession';
-import { suggestProgression, type ProgressionSuggestion } from '../lib/training/progressionSuggestion';
-import { ExerciseCard, type SetDraft, type WeightRepsPrefill } from '../components/training/ExerciseCard';
-import { ProgramTargetHeader, type SubstituteChip } from '../components/training/ProgramTargetHeader';
+import { todayLocalISO } from '../lib/localDate';
+import * as workoutRepo from '../db/repositories/workoutRepo';
+import * as workoutSessionRepo from '../db/repositories/workoutSessionRepo';
+import * as workoutActions from '../lib/training/workoutActions';
+import type { SessionView } from '../lib/training/workoutActions';
+import { computeSessionSummary } from '../lib/training/volume';
+import { buildRows, type DraftRow, type RowItem } from '../lib/training/sessionRows';
+import { dropPlaceholder, parseNum, resolveDraftNumbers } from '../lib/training/draftRows';
+import { fieldsForKind, nextKind } from '../lib/training/setKind';
+import { seedDraftsFromPrevious } from '../lib/training/previousSets';
+import { detectSessionPRs } from '../lib/training/records';
+import { durationMinutes, finishDecision, formatDuration, formatKg, prLabel } from '../lib/training/finishSummary';
+import { defaultSessionTitle, formatSessionDate } from '../lib/training/sessionTitle';
+import { ExerciseBlock } from '../components/workout/ExerciseBlock';
+import type { ExerciseCategory } from '../db/types';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'WorkoutSession'>;
 type Route = RouteProp<RootStackParamList, 'WorkoutSession'>;
 
-type ExerciseState = {
-  exercise: ExerciseRow;
-  sets: WorkoutSetRow[];
-  prefill: WeightRepsPrefill | null;
-  lastTime: WorkoutSetRow | null;
-  progression: ExerciseProgression;
-  /** Set only for a program-prescribed slot (see file header). Null for every ad-hoc exercise. */
-  target: ProgramExerciseTarget | null;
-  programExerciseId: string | null;
-  substitutes: SubstituteChip[];
-  suggestion: ProgressionSuggestion | null;
-};
-
-function toTrainingSets(rows: (WorkoutSetRow & { date: string })[]): TrainingSet[] {
-  return rows.map((r) => ({
-    session_id: r.session_id,
-    date: r.date,
-    weight_kg: r.weight_kg,
-    reps: r.reps,
-    is_warmup: r.is_warmup,
-    logged_at: r.logged_at,
-  }));
-}
+const TWELVE_HOURS = 12 * 60 * 60 * 1000;
 
 export function WorkoutSessionScreen() {
   const navigation = useNavigation<Nav>();
   const route = useRoute<Route>();
   const { sessionId } = route.params;
 
-  const [session, setSession] = useState<WorkoutSessionRow | null>(null);
-  const [exerciseStates, setExerciseStates] = useState<ExerciseState[]>([]);
-  const [summary, setSummary] = useState<SessionSummary | null>(null);
-  /** Drop/myo-rep/partials segments (schema v7), keyed by parent workout_set.id — fetched once per load in one query (workoutRepo.getSegmentsForSession) rather than per-set. */
-  const [segmentsBySetId, setSegmentsBySetId] = useState<Record<string, WorkoutSetSegmentRow[]>>({});
+  const [view, setView] = useState<SessionView | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, DraftRow[]>>({});
   const [nameDraft, setNameDraft] = useState('');
-  const [notesDraft, setNotesDraft] = useState('');
-  const [pendingExerciseIds, setPendingExerciseIds] = useState<string[]>([]);
-  /** In-session-only substitution choices, not yet backed by a logged set. programExerciseId -> chosen exerciseId. See file header. */
-  const [pendingSwaps, setPendingSwaps] = useState<Record<string, string>>({});
-  const lastAddedRef = useRef<string | undefined>(undefined);
+  const [banner, setBanner] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  /** Exercises whose placeholder rows have already been created in this screen's lifetime. */
+  const seeded = useRef<Set<string>>(new Set());
 
   const load = useCallback(async () => {
     const db = await getDatabase();
-    const sessionRow = await workoutRepo.getSession(db, sessionId);
-    if (!sessionRow) return;
-    setSession(sessionRow);
-    setNameDraft(sessionRow.name ?? '');
-    setNotesDraft(sessionRow.notes ?? '');
+    const next = await workoutActions.loadSessionView(db, sessionId);
+    if (!next) return;
+    setView(next);
+    setNameDraft((prev) => (prev === '' ? next.session.name ?? '' : prev));
 
-    const sets = await workoutRepo.getSetsForSession(db, sessionId);
-
-    // Drop/myo-rep/partials segments for every set in this session, in
-    // one query — grouped by parent set id so computeSessionSummary (and
-    // ExerciseCard's rendering below) can include every segment's
-    // contribution, not just each set's own top weight/reps (schema v7 —
-    // see volume.ts's header for why this matters for this training
-    // style specifically).
-    const sessionSegments = await workoutRepo.getSegmentsForSession(db, sessionId);
-    const segmentsByParent: Record<string, WorkoutSetSegmentRow[]> = {};
-    for (const segment of sessionSegments) {
-      (segmentsByParent[segment.workout_set_id] ??= []).push(segment);
-    }
-    setSegmentsBySetId(segmentsByParent);
-
-    setSummary(
-      computeSessionSummary(
-        sets.map((s) => ({
-          exercise_id: s.exercise_id,
-          weight_kg: s.weight_kg,
-          reps: s.reps,
-          is_warmup: s.is_warmup,
-          segments: (segmentsByParent[s.id] ?? []).map((seg) => ({ weight_kg: seg.weight_kg, reps: seg.reps })),
-        }))
-      )
-    );
-
-    const groups = groupSetsByExercise(sets);
-    const groupedIds = groups.map((g) => g.exerciseId);
-
-    // ─── Program-prescribed slots (task brief: pre-populated, in order,
-    // each carrying its targets) — see file header for the full design.
-    let programSlotStates: ExerciseState[] = [];
-    let slotResolvedIds: string[] = [];
-    if (sessionRow.program_day_id) {
-      const programExercises = await programRepo.listExercisesForDay(db, sessionRow.program_day_id);
-      const plan = planSessionFromProgramDay(programExercises);
-      const substitutionsBySlot = await Promise.all(
-        programExercises.map((pe) => programRepo.listSubstitutionsForExercise(db, pe.id))
-      );
-
-      const slotResolutions = plan.map((target, i) => {
-        const subs = substitutionsBySlot[i] ?? [];
-        const subIds = subs.map((s) => s.exercise_id);
-        const resolvedId = resolveSlotExerciseId(
-          { exerciseId: target.exerciseId },
-          subIds,
-          groupedIds,
-          pendingSwaps[target.programExerciseId] ?? null
-        );
-        return { target, subs, resolvedId };
-      });
-      slotResolvedIds = slotResolutions.map((r) => r.resolvedId);
-
-      const resolved = await Promise.all(
-        slotResolutions.map(async ({ target, subs, resolvedId }): Promise<ExerciseState | null> => {
-          const exercise = await workoutExerciseRepo.getExercise(db, resolvedId);
-          if (!exercise) return null;
-          const setsForThisExercise = groups.find((g) => g.exerciseId === resolvedId)?.sets ?? [];
-          const [prefill, lastTime, history, substituteNames] = await Promise.all([
-            workoutActions.getPrefillForExercise(db, resolvedId),
-            workoutActions.getLastTimeForExercise(db, resolvedId, sessionId),
-            workoutRepo.getSetsForExercise(db, resolvedId),
-            Promise.all(
-              subs.map(async (s): Promise<SubstituteChip> => {
-                const subExercise = await workoutExerciseRepo.getExercise(db, s.exercise_id);
-                return { exerciseId: s.exercise_id, name: subExercise?.name ?? 'Unknown exercise', note: s.note };
-              })
-            ),
-          ]);
-          const progression = computeExerciseProgression(toTrainingSets(history));
-          const suggestion = suggestProgression(
-            setsForThisExercise.map((s) => ({ weight_kg: s.weight_kg, reps: s.reps, rpe: s.rpe, is_warmup: s.is_warmup, logged_at: s.logged_at })),
-            { prescriptionType: target.prescriptionType, repHigh: target.repHigh, targetRir: target.targetRir },
-            // Only meaningful for the 'amrap' rule (task brief: "reps
-            // achieved at the same load versus last session") — `lastTime`
-            // is already "the most recent set from a DIFFERENT session"
-            // (workoutActions.getLastTimeForExercise), exactly the
-            // cross-session comparison point that rule needs.
-            lastTime ? { weight_kg: lastTime.weight_kg, reps: lastTime.reps } : null
-          );
-          return {
-            exercise,
-            sets: setsForThisExercise,
-            prefill,
-            lastTime,
-            progression,
-            target,
-            programExerciseId: target.programExerciseId,
-            substitutes: substituteNames,
-            suggestion,
-          };
-        })
-      );
-      programSlotStates = resolved.filter((s): s is ExerciseState => s !== null);
-    }
-
-    // ─── Ad-hoc exercises (unchanged logic, minus anything already shown
-    // as a program slot above, so nothing renders twice).
-    const adHocGroupedIds = groupedIds.filter((id) => !slotResolvedIds.includes(id));
-    const extraPending = pendingExerciseIds.filter((id) => !groupedIds.includes(id) && !slotResolvedIds.includes(id));
-    const orderedIds = [...adHocGroupedIds, ...extraPending];
-
-    const adHocStates = await Promise.all(
-      orderedIds.map(async (exerciseId): Promise<ExerciseState | null> => {
-        const exercise = await workoutExerciseRepo.getExercise(db, exerciseId);
-        if (!exercise) return null;
-        const setsForThisExercise = groups.find((g) => g.exerciseId === exerciseId)?.sets ?? [];
-        const [prefill, lastTime, history] = await Promise.all([
-          workoutActions.getPrefillForExercise(db, exerciseId),
-          workoutActions.getLastTimeForExercise(db, exerciseId, sessionId),
-          workoutRepo.getSetsForExercise(db, exerciseId),
-        ]);
-        const progression = computeExerciseProgression(toTrainingSets(history));
-        return {
-          exercise,
-          sets: setsForThisExercise,
-          prefill,
-          lastTime,
-          progression,
-          target: null,
-          programExerciseId: null,
-          substitutes: [],
-          suggestion: null,
-        };
-      })
-    );
-
-    setExerciseStates([...programSlotStates, ...adHocStates.filter((s): s is ExerciseState => s !== null)]);
-    // pendingExerciseIds/pendingSwaps intentionally excluded from deps:
-    // they're read here, not written, and including them would re-run
-    // this effect every time handleAddExercise/handleSwap updates them,
-    // which is already handled explicitly at each call site.
+    setDrafts((current) => {
+      const copy = { ...current };
+      for (const slot of next.slots) {
+        const id = slot.exercise.id;
+        if (seeded.current.has(id)) continue;
+        seeded.current.add(id);
+        // An exercise that already has sets (reopened or edited session)
+        // gets no placeholders; an empty one starts from last time.
+        if (slot.sets.length > 0) continue;
+        copy[id] = seedDraftsFromPrevious(slot.previous).map((s) => ({
+          key: generateId('draft'),
+          kind: s.kind,
+          kgText: '',
+          repsText: '',
+          placeholderKg: s.placeholderKg,
+          placeholderReps: s.placeholderReps,
+        }));
+      }
+      return copy;
+    });
   }, [sessionId]);
 
   useFocusEffect(
@@ -267,84 +104,179 @@ export function WorkoutSessionScreen() {
   );
 
   useEffect(() => {
-    const addId = route.params.addExerciseId;
-    if (addId && addId !== lastAddedRef.current) {
-      lastAddedRef.current = addId;
-      setPendingExerciseIds((prev) => (prev.includes(addId) ? prev : [...prev, addId]));
-      void load();
+    const t = setInterval(() => setNow(Date.now()), 30000);
+    return () => clearInterval(t);
+  }, []);
+
+  if (!view) return <View style={styles.screen} />;
+  const { session, slots } = view;
+
+  // ─── helpers ───
+  const patchDraft = (exerciseId: string, key: string, patch: Partial<DraftRow>) =>
+    setDrafts((d) => ({ ...d, [exerciseId]: (d[exerciseId] ?? []).map((r) => (r.key === key ? { ...r, ...patch } : r)) }));
+  const removeDraft = (exerciseId: string, key: string) =>
+    setDrafts((d) => ({ ...d, [exerciseId]: (d[exerciseId] ?? []).filter((r) => r.key !== key) }));
+  const addDraft = (exerciseId: string, draft: DraftRow) =>
+    setDrafts((d) => ({ ...d, [exerciseId]: [...(d[exerciseId] ?? []), draft] }));
+
+  const rowsFor = (exerciseId: string): RowItem[] => {
+    const slot = slots.find((s) => s.exercise.id === exerciseId)!;
+    return buildRows(slot.sets, slot.previous, drafts[exerciseId] ?? []);
+  };
+
+  const handleToggle = async (exerciseId: string, row: RowItem) => {
+    if (row.type === 'addDrop' || row.completed) return;
+    const nums = resolveDraftNumbers({
+      kgText: row.kg,
+      repsText: row.reps,
+      placeholderKg: row.placeholderKg,
+      placeholderReps: row.placeholderReps,
+    });
+    if (!nums) {
+      setNotice('Enter the reps to complete this set.');
+      return;
     }
-  }, [route.params.addExerciseId]);
-
-  const handleLogSet = async (exerciseId: string, draft: SetDraft) => {
+    setNotice(null);
     const db = await getDatabase();
-    await workoutActions.logSet(db, {
-      sessionId,
-      exerciseId,
-      weightKg: draft.weightKg,
-      reps: draft.reps,
-      rpe: draft.rpe,
-      isWarmup: draft.isWarmup,
-      setType: draft.setType,
+    const before = detectSessionPRs(await workoutSessionRepo.getExercisePerformances(db, exerciseId), sessionId);
+    let warmup = false;
+    if (row.type === 'segment') {
+      await workoutActions.logSegment(db, row.parentSetId, nums.weightKg, nums.reps);
+    } else {
+      const f = fieldsForKind(row.kind);
+      warmup = f.is_warmup === 1;
+      await workoutActions.logSet(db, {
+        sessionId,
+        exerciseId,
+        weightKg: nums.weightKg,
+        reps: nums.reps,
+        isWarmup: warmup,
+        setType: f.set_type,
+      });
+    }
+    removeDraft(exerciseId, row.draftKey!);
+    haptics.tap();
+    if (!warmup) {
+      const after = detectSessionPRs(await workoutSessionRepo.getExercisePerformances(db, exerciseId), sessionId);
+      const fresh = after.filter((p) => !before.some((b) => b.kind === p.kind && b.value === p.value));
+      if (fresh.length > 0) {
+        haptics.success();
+        const name = slots.find((s) => s.exercise.id === exerciseId)?.exercise.name ?? '';
+        setBanner(`New PR on ${name} · ${prLabel(fresh[0])}`);
+      }
+    }
+    await load();
+  };
+
+  const handleKind = async (exerciseId: string, row: Extract<RowItem, { type: 'set' }>) => {
+    const next = nextKind(row.kind);
+    haptics.selection();
+    if (row.completed && row.setId) {
+      const db = await getDatabase();
+      await workoutActions.changeSetKind(db, row.setId, next);
+      await load();
+    } else if (row.draftKey) {
+      patchDraft(exerciseId, row.draftKey, { kind: next });
+    }
+  };
+
+  const handlePrevious = async (exerciseId: string, row: RowItem) => {
+    if (row.type !== 'set' || !row.previous) return;
+    const kg = formatKg(row.previous.weightKg);
+    const reps = String(row.previous.reps);
+    if (row.draftKey) {
+      patchDraft(exerciseId, row.draftKey, { kgText: kg, repsText: reps });
+    } else if (row.setId) {
+      const db = await getDatabase();
+      await workoutRepo.updateSet(db, row.setId, { weight_kg: row.previous.weightKg, reps: row.previous.reps });
+      await load();
+    }
+  };
+
+  const handleChange = (exerciseId: string, row: RowItem, kg: string, reps: string) => {
+    if (row.type !== 'addDrop' && row.draftKey) patchDraft(exerciseId, row.draftKey, { kgText: kg, repsText: reps });
+  };
+
+  const handleCommit = async (row: RowItem, kg: string, reps: string) => {
+    if (row.type === 'addDrop' || !row.completed) return;
+    const w = parseNum(kg);
+    const r = parseNum(reps);
+    const db = await getDatabase();
+    if (w !== null && w >= 0 && r !== null && Number.isInteger(r) && r > 0) {
+      if (row.type === 'set' && row.setId) await workoutRepo.updateSet(db, row.setId, { weight_kg: w, reps: r });
+      if (row.type === 'segment' && row.segmentId) await workoutRepo.updateSetSegment(db, row.segmentId, { weight_kg: w, reps: r });
+    }
+    // Invalid text reverts to the stored numbers via the reload.
+    await load();
+  };
+
+  const handleDelete = async (exerciseId: string, row: RowItem) => {
+    if (row.type === 'addDrop') return;
+    if (row.draftKey) {
+      removeDraft(exerciseId, row.draftKey);
+      return;
+    }
+    const db = await getDatabase();
+    if (row.type === 'segment' && row.segmentId) await workoutRepo.deleteSetSegment(db, row.segmentId);
+    if (row.type === 'set' && row.setId) await workoutRepo.deleteSet(db, row.setId);
+    await load();
+  };
+
+  const handleAddSet = (exerciseId: string) => {
+    const rows = rowsFor(exerciseId).filter((r): r is Extract<RowItem, { type: 'set' }> => r.type === 'set');
+    const last = rows[rows.length - 1];
+    // Copy the row above: its typed value, else (draft) its placeholder.
+    const kg = last ? (last.completed ? last.kg : last.kg || (last.placeholderKg === null ? '' : formatKg(last.placeholderKg))) : '';
+    const reps = last ? (last.completed ? last.reps : last.reps || (last.placeholderReps === null ? '' : String(last.placeholderReps))) : '';
+    addDraft(exerciseId, {
+      key: generateId('draft'),
+      kind: 'normal',
+      kgText: kg,
+      repsText: reps,
+      placeholderKg: null,
+      placeholderReps: null,
     });
-    await load();
   };
 
-  const handleUpdateSet = async (setId: string, draft: SetDraft) => {
-    const db = await getDatabase();
-    await workoutRepo.updateSet(db, setId, {
-      weight_kg: draft.weightKg,
-      reps: draft.reps,
-      rpe: draft.rpe,
-      is_warmup: draft.isWarmup ? 1 : 0,
-      set_type: draft.setType,
+  const handleAddDrop = (exerciseId: string, item: Extract<RowItem, { type: 'addDrop' }>) => {
+    const ph = dropPlaceholder(item.weightAboveKg, item.previousSegment);
+    addDraft(exerciseId, {
+      key: generateId('draft'),
+      kind: 'drop',
+      kgText: '',
+      repsText: '',
+      placeholderKg: ph.kg,
+      placeholderReps: ph.reps,
+      parentSetId: item.setId,
     });
+  };
+
+  const handleMove = async (exerciseId: string, direction: -1 | 1) => {
+    const db = await getDatabase();
+    await workoutSessionRepo.moveSlot(db, sessionId, exerciseId, direction);
     await load();
   };
 
-  const handleDeleteSet = async (setId: string) => {
-    const db = await getDatabase();
-    await workoutRepo.deleteSet(db, setId);
-    await load();
-  };
-
-  /**
-   * One tap adds a new drop/myo-rep/partials segment to `setId`, carrying
-   * forward the previous segment's (or, for the first segment, the
-   * parent set's own) weight AND reps as the starting default (task
-   * brief: "Adding a segment should be one tap that carries the previous
-   * segment's reps forward as a default" — carrying weight forward too
-   * is a strictly faster starting point, since the Stepper-style +/- on
-   * SetRow's segment row can dial it down from there instead of from
-   * zero).
-   */
-  const handleAddSegment = async (setId: string) => {
-    const db = await getDatabase();
-    const parentSet = await workoutRepo.getSet(db, setId);
-    if (!parentSet) return;
-    const existingSegments = segmentsBySetId[setId] ?? [];
-    const previous = existingSegments[existingSegments.length - 1];
-    const defaults = previous ? { weight_kg: previous.weight_kg, reps: previous.reps } : { weight_kg: parentSet.weight_kg, reps: parentSet.reps };
-
-    await workoutRepo.addSetSegment(db, {
-      id: generateId('segment'),
-      workout_set_id: setId,
-      segment_index: existingSegments.length + 1,
-      weight_kg: defaults.weight_kg,
-      reps: defaults.reps,
-    });
-    await load();
-  };
-
-  const handleUpdateSegment = async (segmentId: string, patch: { weightKg?: number; reps?: number }) => {
-    const db = await getDatabase();
-    await workoutRepo.updateSetSegment(db, segmentId, { weight_kg: patch.weightKg, reps: patch.reps });
-    await load();
-  };
-
-  const handleDeleteSegment = async (segmentId: string) => {
-    const db = await getDatabase();
-    await workoutRepo.deleteSetSegment(db, segmentId);
-    await load();
+  const handleRemove = (exerciseId: string, name: string, setCount: number) => {
+    const doRemove = async () => {
+      const db = await getDatabase();
+      await workoutSessionRepo.removeSlot(db, sessionId, exerciseId);
+      seeded.current.delete(exerciseId);
+      setDrafts((d) => {
+        const copy = { ...d };
+        delete copy[exerciseId];
+        return copy;
+      });
+      await load();
+    };
+    if (setCount === 0) {
+      void doRemove();
+      return;
+    }
+    Alert.alert(`Remove ${name}?`, `This removes its ${setCount} logged ${setCount === 1 ? 'set' : 'sets'} from this workout.`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Remove', style: 'destructive', onPress: () => void doRemove() },
+    ]);
   };
 
   const commitName = async () => {
@@ -352,29 +284,62 @@ export function WorkoutSessionScreen() {
     await workoutRepo.updateSession(db, sessionId, { name: nameDraft.trim().length > 0 ? nameDraft.trim() : null });
   };
 
-  const commitNotes = async () => {
+  const completedSetCount = slots.reduce((n, s) => n + s.sets.length, 0);
+
+  const discard = async () => {
     const db = await getDatabase();
-    await workoutRepo.updateSession(db, sessionId, { notes: notesDraft.trim().length > 0 ? notesDraft.trim() : null });
+    await workoutRepo.deleteSession(db, sessionId);
+    navigation.goBack();
+  };
+
+  const handleFinish = () => {
+    if (finishDecision(completedSetCount) === 'discard') {
+      Alert.alert('Nothing logged yet', 'A workout with no completed sets is not saved. Keep logging, or discard it.', [
+        { text: 'Keep logging', style: 'cancel' },
+        { text: 'Discard workout', style: 'destructive', onPress: () => void discard() },
+      ]);
+      return;
+    }
+    const typedUnticked = Object.values(drafts)
+      .flat()
+      .some((d) => d.kgText.trim().length > 0 || d.repsText.trim().length > 0);
+    const go = () => navigation.navigate('WorkoutSummary', { sessionId, endedAt: Date.now() });
+    if (typedUnticked) {
+      Alert.alert('Some sets are not ticked', 'Rows you typed in but did not tick are not saved.', [
+        { text: 'Keep logging', style: 'cancel' },
+        { text: 'Finish anyway', onPress: go },
+      ]);
+    } else {
+      go();
+    }
   };
 
   const handleDeleteSession = () => {
-    Alert.alert('Delete session?', 'This removes the whole session and every set logged in it. This cannot be undone.', [
+    Alert.alert('Delete workout?', 'This removes the whole workout and every set logged in it. This cannot be undone.', [
       { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: () => {
-          void (async () => {
-            const db = await getDatabase();
-            await workoutRepo.deleteSession(db, sessionId);
-            navigation.goBack();
-          })();
-        },
-      },
+      { text: 'Delete', style: 'destructive', onPress: () => void discard() },
     ]);
   };
 
-  if (!session) return <View style={styles.screen} />;
+  // ─── header numbers ───
+  const allSets = slots.flatMap((s) =>
+    s.sets.map((x) => ({
+      exercise_id: s.exercise.id,
+      weight_kg: x.row.weight_kg,
+      reps: x.row.reps,
+      is_warmup: x.row.is_warmup,
+      segments: x.segments.map((g) => ({ weight_kg: g.weight_kg, reps: g.reps })),
+    }))
+  );
+  const summary = computeSessionSummary(allSets);
+  const live = session.date === todayLocalISO() && now - session.started_at < TWELVE_HOURS;
+  const setsByCategory: Partial<Record<ExerciseCategory, number>> = {};
+  for (const s of slots) {
+    const cat = s.exercise.category;
+    const n = s.sets.filter((x) => x.row.is_warmup !== 1).length;
+    if (cat && n > 0) setsByCategory[cat] = (setsByCategory[cat] ?? 0) + n;
+  }
+  const defaultTitle = defaultSessionTitle(setsByCategory, session.started_at);
 
   return (
     <KeyboardAvoidingView style={styles.screen} behavior={SCREEN_KEYBOARD_BEHAVIOR}>
@@ -383,158 +348,114 @@ export function WorkoutSessionScreen() {
           style={styles.nameInput}
           value={nameDraft}
           onChangeText={setNameDraft}
-          onBlur={() => void commitName()}
-          placeholder="Session name (optional)"
-          placeholderTextColor={colors.textTertiary}
+          onEndEditing={() => void commitName()}
+          placeholder={defaultTitle}
+          placeholderTextColor={colors.textSecondary}
+          accessibilityLabel="Workout title"
         />
-        <Text style={styles.dateLabel}>{session.date}</Text>
+        <Text style={styles.dateLabel}>{formatSessionDate(session.date)}</Text>
 
-        {exerciseStates.map((state) => (
-          <View key={state.programExerciseId ?? state.exercise.id}>
-            {state.target && (
-              <ProgramTargetHeader
-                target={state.target}
-                cues={state.target.cues}
-                demoUrl={state.target.demoUrl}
-                substitutes={state.substitutes}
-                swapLocked={state.sets.length > 0}
-                suggestion={state.suggestion}
-                onSwap={(newExerciseId) => {
-                  setPendingSwaps((prev) => ({ ...prev, [state.programExerciseId!]: newExerciseId }));
-                  void load();
-                }}
-              />
-            )}
-            <ExerciseCard
-              exercise={state.exercise}
-              sets={state.sets}
-              prefill={state.prefill}
-              lastTime={state.lastTime}
-              progression={state.progression}
-              onLogSet={(draft) => void handleLogSet(state.exercise.id, draft)}
-              onUpdateSet={(setId, draft) => void handleUpdateSet(setId, draft)}
-              onDeleteSet={(setId) => void handleDeleteSet(setId)}
-              onOpenHistory={() => navigation.navigate('WorkoutExerciseHistory', { exerciseId: state.exercise.id, exerciseName: state.exercise.name })}
-              segmentsBySetId={segmentsBySetId}
-              onAddSegment={(setId) => void handleAddSegment(setId)}
-              onUpdateSegment={(segmentId, patch) => void handleUpdateSegment(segmentId, patch)}
-              onDeleteSegment={(segmentId) => void handleDeleteSegment(segmentId)}
+        <View style={styles.statsRow}>
+          <Stat label={live ? 'Elapsed' : 'Duration'} value={formatDuration(live ? durationMinutes(session.started_at, now) : 0)} hide={!live} />
+          <Stat label="Sets" value={String(summary.workingSetCount)} />
+          <Stat label="Volume" value={`${Math.round(summary.totalVolume).toLocaleString()} kg`} />
+        </View>
+
+        {banner && (
+          <Pressable onPress={() => setBanner(null)} style={styles.banner} accessibilityRole="button">
+            <Text style={styles.bannerText}>{banner}</Text>
+          </Pressable>
+        )}
+        {notice && <Text style={styles.notice}>{notice}</Text>}
+
+        {slots.map((slot, i) => {
+          const id = slot.exercise.id;
+          return (
+            <ExerciseBlock
+              key={id}
+              name={slot.exercise.name}
+              meta={[slot.exercise.category, slot.exercise.equipment].filter(Boolean).join(' · ')}
+              note={slot.note}
+              rows={rowsFor(id)}
+              canMoveUp={i > 0}
+              canMoveDown={i < slots.length - 1}
+              onOpenHistory={() => navigation.navigate('WorkoutExerciseHistory', { exerciseId: id, exerciseName: slot.exercise.name })}
+              onKindPress={(row) => void handleKind(id, row)}
+              onPreviousPress={(row) => void handlePrevious(id, row)}
+              onChange={(row, kg, reps) => handleChange(id, row, kg, reps)}
+              onCommit={(row, kg, reps) => void handleCommit(row, kg, reps)}
+              onToggle={(row) => void handleToggle(id, row)}
+              onDelete={(row) => void handleDelete(id, row)}
+              onAddSet={() => handleAddSet(id)}
+              onAddDrop={(item) => handleAddDrop(id, item)}
+              onMove={(d) => void handleMove(id, d)}
+              onRemove={() => handleRemove(id, slot.exercise.name, slot.sets.length)}
+              onNoteCommit={(note) => {
+                void (async () => {
+                  const db = await getDatabase();
+                  await workoutSessionRepo.setSlotNote(db, sessionId, id, note);
+                })();
+              }}
             />
-          </View>
-        ))}
+          );
+        })}
 
-        <Pressable
-          onPress={() => navigation.navigate('WorkoutExercisePicker', { sessionId })}
-          style={styles.addExerciseButton}
-          accessibilityRole="button"
-        >
+        <Pressable onPress={() => navigation.navigate('WorkoutExercisePicker', { sessionId })} style={styles.addExercise} accessibilityRole="button">
           <Text style={styles.addExerciseText}>+ Add exercise</Text>
         </Pressable>
 
-        {summary && summary.workingSetCount > 0 && (
-          <View style={styles.summaryBlock}>
-            {/* The inverted card — one of only two in the app, and the only
-                place the inversion is not about the engine.
+        <Pressable onPress={handleFinish} style={styles.finish} accessibilityRole="button">
+          <Text style={styles.finishText}>Finish workout</Text>
+        </Pressable>
 
-                This is the app's one true MOMENT: a finished session. It
-                used to be a single prose line ("12,340 kg total volume ·
-                8 working sets · 1 warm-up · 5 exercises"), which read as a
-                status readout rather than as the result of an hour's work.
-                The volume is now the figure, and the counts that were
-                strung out along that sentence are supporting figures.
-
-                Inversion is emphasis by contrast, never by colour: the card
-                swaps `colors.text` and `colors.background` between the
-                surface and ink slots. No tint, so a light session and a
-                heavy one render identically — PRD §10's ban on the UI
-                implying a verdict applies to training exactly as much as
-                to intake. */}
-            <StatCard
-              inverted
-              label="Session summary"
-              labelPosition="above"
-              value={Math.round(summary.totalVolume).toLocaleString()}
-              unit="kg total volume"
-              scale="display"
-              supports={[
-                { value: summary.workingSetCount.toLocaleString(), label: 'Working sets' },
-                ...(summary.warmupSetCount > 0
-                  ? [{ value: summary.warmupSetCount.toLocaleString(), label: 'Warm-up' }]
-                  : []),
-                { value: summary.exerciseCount.toLocaleString(), label: 'Exercises' },
-              ]}
-            />
-          </View>
-        )}
-
-        <TextInput
-          style={styles.notesInput}
-          value={notesDraft}
-          onChangeText={setNotesDraft}
-          onBlur={() => void commitNotes()}
-          placeholder="Notes (optional)"
-          placeholderTextColor={colors.textTertiary}
-          multiline
-        />
-
-        <Pressable onPress={handleDeleteSession} style={styles.deleteSessionButton} accessibilityRole="button">
-          <Text style={styles.deleteSessionText}>Delete session</Text>
+        <Pressable onPress={handleDeleteSession} style={styles.deleteSession} accessibilityRole="button">
+          <Text style={styles.deleteSessionText}>Delete workout</Text>
         </Pressable>
       </ScrollView>
     </KeyboardAvoidingView>
   );
 }
 
+function Stat({ label, value, hide }: { label: string; value: string; hide?: boolean }) {
+  if (hide) return null;
+  return (
+    <View style={styles.stat}>
+      <Text style={styles.statLabel}>{label}</Text>
+      <Text style={styles.statValue}>{value}</Text>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
-    backgroundColor: colors.background,
-  },
-  scrollContent: {
-    padding: spacing.lg,
-    gap: spacing.md,
-    paddingBottom: spacing.xxl,
-  },
-  nameInput: {
-    ...type.h1,
-    color: colors.text,
-    paddingVertical: spacing.xs,
-  },
-  dateLabel: {
-    ...type.caption,
-    color: colors.textTertiary,
-    marginBottom: spacing.sm,
-  },
-  addExerciseButton: {
-    borderWidth: 1,
-    borderColor: colors.border,
+  screen: { flex: 1, backgroundColor: colors.background },
+  scrollContent: { padding: spacing.md, gap: spacing.md, paddingBottom: spacing.xxl },
+  nameInput: { ...type.h1, color: colors.text, paddingVertical: spacing.xs },
+  dateLabel: { ...type.caption, color: colors.textSecondary },
+  statsRow: { flexDirection: 'row', gap: spacing.lg },
+  stat: { gap: 2 },
+  statLabel: { ...type.sectionLabel, color: colors.textSecondary },
+  statValue: { ...type.bodyStrong, ...numeric, color: colors.text },
+  banner: { backgroundColor: colors.surfaceAlt, borderRadius: radii.md, padding: spacing.md, borderWidth: 1, borderColor: colors.accent },
+  bannerText: { ...type.bodyStrong, color: colors.accent },
+  notice: { ...type.caption, color: colors.textSecondary },
+  addExercise: {
+    minHeight: minTouchTarget + 4,
     borderRadius: radii.md,
-    paddingVertical: spacing.md,
+    borderWidth: 1,
+    borderColor: colors.accent,
     alignItems: 'center',
+    justifyContent: 'center',
   },
-  addExerciseText: {
-    ...type.bodyStrong,
-    color: colors.accent,
-  },
-  // No borderTop any more: the inverted card is the brightest object on the
-  // screen and separates itself. A hairline above it was doing a job the
-  // card now does on its own.
-  summaryBlock: {
-    marginTop: spacing.lg,
-    marginBottom: spacing.md,
-  },
-  notesInput: {
-    ...type.body,
-    color: colors.text,
-    minHeight: 60,
-    textAlignVertical: 'top',
-  },
-  deleteSessionButton: {
+  addExerciseText: { ...type.bodyStrong, color: colors.accent },
+  finish: {
+    minHeight: minTouchTarget + 8,
+    borderRadius: radii.md,
+    backgroundColor: colors.accent,
     alignItems: 'center',
-    paddingVertical: spacing.md,
+    justifyContent: 'center',
+    marginTop: spacing.sm,
   },
-  deleteSessionText: {
-    ...type.caption,
-    color: colors.textTertiary,
-  },
+  finishText: { ...type.bodyStrong, color: colors.background },
+  deleteSession: { alignItems: 'center', paddingVertical: spacing.md },
+  deleteSessionText: { ...type.caption, color: colors.textSecondary },
 });

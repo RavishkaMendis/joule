@@ -24,7 +24,7 @@
 // target next to a large dead one.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { Pressable, Text, StyleSheet } from 'react-native';
+import { Pressable, Text, StyleSheet, View } from 'react-native';
 import { colors, minTouchTarget, radii, spacing, type } from '../lib/theme';
 import { MEAL_TYPE_LABEL } from '../lib/mealType';
 import type { MealType } from '../db/types';
@@ -32,10 +32,16 @@ import type { MealType } from '../db/types';
 type Props = {
   mealType: MealType;
   onTap: (mealType: MealType) => void;
+  /**
+   * "Not today" — hides the card for the rest of the local day. Optional so
+   * the card still renders as ONE target when no dismiss is wired. The label
+   * says "hide", not "skip": it is about the suggestion, never the meal.
+   */
+  onDismiss?: () => void;
   disabled?: boolean;
 };
 
-export function MealPrompt({ mealType, onTap, disabled }: Props) {
+export function MealPrompt({ mealType, onTap, onDismiss, disabled }: Props) {
   const label = MEAL_TYPE_LABEL[mealType];
   // Lowercase for mid-sentence use: "It's lunchtime", not "It's Lunchtime".
   const lower = label.toLowerCase();
@@ -48,17 +54,30 @@ export function MealPrompt({ mealType, onTap, disabled }: Props) {
   const whyText = `It's ${lower}time.`;
 
   return (
-    <Pressable
-      onPress={() => onTap(mealType)}
-      disabled={disabled}
-      style={({ pressed }) => [styles.card, pressed && !disabled && styles.cardPressed, disabled && styles.cardDisabled]}
-      accessibilityRole="button"
-      accessibilityLabel={`Repeat yesterday's ${label}`}
-      accessibilityState={{ disabled: !!disabled }}
-    >
-      <Text style={styles.action}>{actionText}</Text>
-      <Text style={styles.why}>{whyText}</Text>
-    </Pressable>
+    <View style={styles.card}>
+      <Pressable
+        onPress={() => onTap(mealType)}
+        disabled={disabled}
+        style={({ pressed }) => [styles.main, pressed && !disabled && styles.cardPressed, disabled && styles.cardDisabled]}
+        accessibilityRole="button"
+        accessibilityLabel={`Repeat yesterday's ${label}`}
+        accessibilityState={{ disabled: !!disabled }}
+      >
+        <Text style={styles.action}>{actionText}</Text>
+        <Text style={styles.why}>{whyText}</Text>
+      </Pressable>
+      {onDismiss && (
+        <Pressable
+          onPress={onDismiss}
+          style={styles.dismiss}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="Hide this suggestion for today"
+        >
+          <Text style={styles.dismissText}>×</Text>
+        </Pressable>
+      )}
+    </View>
   );
 }
 
@@ -67,8 +86,9 @@ const styles = StyleSheet.create({
     marginHorizontal: spacing.lg,
     backgroundColor: colors.surface,
     borderRadius: radii.md,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.md,
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    overflow: 'hidden',
     // Explicit floor rather than relying on padding to clear it — the
     // whole card is the target, and `minHeight` is the one guarantee that
     // survives a font-scale change on the device.
@@ -76,6 +96,22 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
+  },
+  main: {
+    flex: 1,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.md,
+    minHeight: minTouchTarget,
+    justifyContent: 'center',
+  },
+  dismiss: {
+    minWidth: minTouchTarget,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dismissText: {
+    ...type.h2,
+    color: colors.textSecondary,
   },
   cardPressed: {
     backgroundColor: colors.surfaceAlt,

@@ -17,7 +17,7 @@
 // under the card rather than the parenthesised aside it used to be.
 //
 // Hard requirements from the task brief:
-//  - THIS is the only screen that writes targets (via
+//  - THIS is (with Settings → Your details) a screen that writes targets (via
 //    src/lib/targetsStore.ts's saveAcceptedTargets). "Accept" is the only
 //    button that calls it with the newly computed targets; "Keep current"
 //    re-saves the EXISTING targets' numbers as a fresh snapshot (so the
@@ -72,7 +72,8 @@ import { computeTDEE } from '../engine/tdee';
 import type { TDEEResult, UserProfile } from '../engine/types';
 import { computeTargets, type TargetResult } from '../engine/targets';
 import { getAcceptedTargets, saveAcceptedTargets, type StoredTargets } from '../lib/targetsStore';
-import { clearTargetOverride, getTargetOverride, type TargetOverride } from '../lib/targetOverrideStore';
+import { getTargetOverride, type TargetOverride } from '../lib/targetOverrideStore';
+import { acceptCheckIn, overrideChoiceLabels, type OverrideChoice } from '../lib/checkInActions';
 import { getLastCheckIn, recordCheckIn, type CheckInHistoryEntry } from '../lib/checkInHistory';
 import { explainTargetChange, adherenceLabel, weekLabelFromDaysOfData } from '../lib/checkInLogic';
 import { parseRequiredNumber } from '../lib/numericInput';
@@ -165,20 +166,32 @@ export function WeeklyCheckInScreen() {
     void load();
   }, [load]);
 
-  const handleAccept = useCallback(async () => {
-    if (!state) return;
-    setSaving(true);
-    try {
-      const db = await getDatabase();
-      await saveAcceptedTargets(db, state.newTargets, {
-        weekLabel: weekLabelFromDaysOfData(state.tdee.daysOfData),
-      });
-      await recordCheckIn(db, state.tdee, state.profile.rate_kg_per_week);
-      navigation.goBack();
-    } finally {
-      setSaving(false);
-    }
-  }, [state, navigation]);
+  // Accept (no override live) and both override choices share one path:
+  // `acceptCheckIn` (src/lib/checkInActions.ts), which refuses to run with an
+  // override live unless the caller names a choice. That is the point — the
+  // owner's report was a plain Accept that silently left their manual number
+  // in front of the one they just accepted. With an override live this
+  // screen never offers a bare Accept; it offers the two outcomes by name.
+  const handleAccept = useCallback(
+    async (overrideChoice?: OverrideChoice) => {
+      if (!state) return;
+      setSaving(true);
+      try {
+        const db = await getDatabase();
+        await acceptCheckIn(db, {
+          newTargets: state.newTargets,
+          tdee: state.tdee,
+          goalRateKgPerWeek: state.profile.rate_kg_per_week,
+          weekLabel: weekLabelFromDaysOfData(state.tdee.daysOfData),
+          overrideChoice,
+        });
+        navigation.goBack();
+      } finally {
+        setSaving(false);
+      }
+    },
+    [state, navigation]
+  );
 
   const handleKeepCurrent = useCallback(async () => {
     if (!state) return;
@@ -246,28 +259,6 @@ export function WeeklyCheckInScreen() {
       setSaving(false);
     }
   }, [state, rateText, navigation]);
-
-  // "Hand control back to the measured number": drops the override AND
-  // accepts this check-in in one action, which is the only sequence that
-  // leaves the number on screen actually in effect. Deliberately never
-  // automatic — Accept/Keep current below leave a manual override exactly
-  // where the user put it, because silently discarding a number someone
-  // chose on purpose is the failure this whole layer exists to avoid.
-  const handleUseMeasured = useCallback(async () => {
-    if (!state) return;
-    setSaving(true);
-    try {
-      const db = await getDatabase();
-      await clearTargetOverride(db);
-      await saveAcceptedTargets(db, state.newTargets, {
-        weekLabel: weekLabelFromDaysOfData(state.tdee.daysOfData),
-      });
-      await recordCheckIn(db, state.tdee, state.profile.rate_kg_per_week);
-      navigation.goBack();
-    } finally {
-      setSaving(false);
-    }
-  }, [state, navigation]);
 
   if (loading || !state) {
     return (
@@ -369,23 +360,33 @@ export function WeeklyCheckInScreen() {
           {override && (
             <View style={styles.overrideBlock}>
               <Text style={styles.overrideNote}>
-                You&apos;ve set your targets by hand ({Math.round(override.targetKcal).toLocaleString()} kcal,{' '}
-                {Math.round(override.proteinG)}P / {Math.round(override.carbsG)}C / {Math.round(override.fatG)}F), so those
-                are the numbers Joule is using — whichever option you choose below, the target measured here stays on
-                record without taking over.
+                You&apos;re using targets you set by hand ({Math.round(override.targetKcal).toLocaleString()} kcal,{' '}
+                {Math.round(override.proteinG)}P / {Math.round(override.carbsG)}C / {Math.round(override.fatG)}F). The
+                measured target above only takes effect if you choose it here.
               </Text>
-              <Pressable
-                onPress={() => void handleUseMeasured()}
-                disabled={saving}
-                style={styles.overrideButton}
-                accessibilityRole="button"
-              >
-                <Text style={styles.overrideButtonText}>Use the measured target instead</Text>
-              </Pressable>
             </View>
           )}
 
-          {!adjusting ? (
+          {override ? (
+            <View style={styles.actions}>
+              <Pressable
+                onPress={() => void handleAccept('use_measured')}
+                disabled={saving}
+                style={[styles.primaryButton, saving && styles.buttonDisabled]}
+                accessibilityRole="button"
+              >
+                <Text style={styles.primaryButtonText}>{overrideChoiceLabels(override, newTargets).useMeasured}</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => void handleAccept('keep_manual')}
+                disabled={saving}
+                style={[styles.secondaryButton, saving && styles.buttonDisabled]}
+                accessibilityRole="button"
+              >
+                <Text style={styles.secondaryButtonText}>{overrideChoiceLabels(override, newTargets).keepManual}</Text>
+              </Pressable>
+            </View>
+          ) : !adjusting ? (
             <View style={styles.actions}>
               <Pressable
                 onPress={() => void handleAccept()}
@@ -447,7 +448,8 @@ export function WeeklyCheckInScreen() {
           <Text style={styles.footnote}>
             This check-in doesn&apos;t auto-accept if you skip it — Joule&apos;s measured target changes here, and
             only when you choose one of the options above. Your own hand-set targets, if you have any, are changed only
-            from Settings → Daily targets.
+            from Settings → Daily targets, or by choosing the measured target here. To change your goal rate while using
+            manual targets, use Settings → Your details.
           </Text>
         </View>
       </ScrollView>
@@ -542,14 +544,6 @@ const styles = StyleSheet.create({
   overrideNote: {
     ...type.caption,
     color: colors.textSecondary,
-  },
-  overrideButton: {
-    marginTop: spacing.sm,
-    paddingVertical: spacing.sm,
-  },
-  overrideButtonText: {
-    ...type.body,
-    color: colors.accent,
   },
   actions: {
     marginTop: spacing.xl,

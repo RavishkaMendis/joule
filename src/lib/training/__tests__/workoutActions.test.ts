@@ -19,45 +19,6 @@ describe('startNewSession', () => {
   });
 });
 
-describe('getPrefillForExercise', () => {
-  it('returns null when the exercise has never been logged', async () => {
-    const db = await freshDb();
-    expect(await workoutActions.getPrefillForExercise(db, 'seed_deadlift')).toBeNull();
-  });
-
-  it('pre-fills from the most recent set, including one logged earlier in the same session', async () => {
-    const db = await freshDb();
-    const session = await workoutActions.startNewSession(db, '2026-09-05');
-    await workoutActions.logSet(db, { sessionId: session.id, exerciseId: 'seed_bench_press', weightKg: 60, reps: 8 });
-    await workoutActions.logSet(db, { sessionId: session.id, exerciseId: 'seed_bench_press', weightKg: 62.5, reps: 6 });
-
-    const prefill = await workoutActions.getPrefillForExercise(db, 'seed_bench_press');
-    expect(prefill).toEqual({ weightKg: 62.5, reps: 6 });
-  });
-});
-
-describe('getLastTimeForExercise', () => {
-  it('reaches back to the most recent OTHER session even if today already has sets', async () => {
-    const db = await freshDb();
-    const lastWeek = await workoutActions.startNewSession(db, '2026-08-29', 1000);
-    await workoutActions.logSet(db, { sessionId: lastWeek.id, exerciseId: 'seed_bench_press', weightKg: 60, reps: 8, loggedAt: 1000 });
-
-    const today = await workoutActions.startNewSession(db, '2026-09-05', 2000);
-    await workoutActions.logSet(db, { sessionId: today.id, exerciseId: 'seed_bench_press', weightKg: 65, reps: 5, loggedAt: 2000 });
-
-    const lastTime = await workoutActions.getLastTimeForExercise(db, 'seed_bench_press', today.id);
-    expect(lastTime?.weight_kg).toBe(60);
-    expect(lastTime?.reps).toBe(8);
-  });
-
-  it('returns null when there is no prior session for this exercise', async () => {
-    const db = await freshDb();
-    const today = await workoutActions.startNewSession(db, '2026-09-05');
-    const lastTime = await workoutActions.getLastTimeForExercise(db, 'seed_bench_press', today.id);
-    expect(lastTime).toBeNull();
-  });
-});
-
 describe('logSet', () => {
   it('auto-increments set_index per exercise within a session', async () => {
     const db = await freshDb();

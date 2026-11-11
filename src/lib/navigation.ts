@@ -79,6 +79,8 @@ export type TabParamList = {
   Today: undefined;
   Trends: undefined;
   Train: undefined;
+  /** AI coach chat. No params: it loads its own thread, memory and photos on focus. */
+  Coach: undefined;
 };
 
 /**
@@ -121,7 +123,11 @@ export type RootStackParamList = {
    * Resolved through `dateNav.resolveCaptureDate` on read, like every
    * other threaded date.
    */
-  Foods: { date?: string } | undefined;
+  Foods: { date?: string; tab?: 'foods' | 'meals' | 'pots' } | undefined;
+  /** Edit one saved food (name, default grams, per-100g macros) or delete it. Reached from a Foods-tab row's Edit. Never rewrites logged entries. */
+  SavedFoodEdit: { savedFoodId: string };
+  /** Edit one saved meal (name, items, grams, macros) or delete it. Reached from a Meals-tab row's Edit. Never rewrites logged entries. */
+  MealTemplateEdit: { templateId: string };
   WeightEntry: { date?: string } | undefined;
   /**
    * The weight history list — every reading, newest first, each row
@@ -306,6 +312,8 @@ export type RootStackParamList = {
   ZeppImport: undefined;
   /** Scans logged food_entry rows for arithmetic/unit-conversion damage (e.g. the OFF kJ/4.184 bug) and lets the user apply macro-derived fixes, per-entry or in bulk — never automatically. Entry point lives on SettingsScreen. */
   DataHealth: undefined;
+  /** One day's micronutrients against NHMRC references, with per-nutrient coverage ("5 of 8 entries") — a total is never presented as the whole day when some entries had no value. `date` defaults to today. Entry point is wired by whichever screen owns it. */
+  Nutrients: { date?: string } | undefined;
   /** Static "why does my number differ from a formula / from my watch" reference (R4) — reachable from SettingsScreen and the Trends TDEE chart. No params: pure copy, loads nothing. */
   TdeeExplainer: undefined;
   // ─── Capture routes (PRD §7) ───
@@ -347,47 +355,26 @@ export type RootStackParamList = {
   LabelScan: { date?: string } | undefined;
   MealPhoto: { date?: string } | undefined;
   // ─── Strength training routes (Train tab) ───
-  // WorkoutSession is used for BOTH starting a new session and editing an
-  // existing one — startSession (src/db/repositories/workoutRepo.ts)
-  // always creates the workout_session row first, so by the time this
-  // screen is on-screen there is always an existing sessionId to load
-  // ("everything editable forever" applies identically to a session from
-  // five minutes ago and one from three weeks ago).
-  // `addExerciseId` is how WorkoutExercisePickerScreen hands its selection
-  // back: it calls navigate('WorkoutSession', { sessionId, addExerciseId })
-  // rather than a callback prop, which — since WorkoutSession is already
-  // on the stack below the picker — pops back to the existing instance
-  // and merges params rather than pushing a new screen. Optional because
-  // every other entry point (starting/opening a session) omits it.
-  WorkoutSession: { sessionId: string; addExerciseId?: string };
-  // Adds an exercise to the given session and returns; does not itself
-  // navigate anywhere else.
+  // WorkoutSession is used for BOTH logging live and editing a session from
+  // any date ("everything editable forever"). The row always exists before
+  // the screen opens. The exercise picker adds its pick to the session
+  // itself (workoutSessionRepo.addSlot) and pops back, so no params travel
+  // back to this screen.
+  WorkoutSession: { sessionId: string };
+  /** Pick an exercise for a session, or create one. Adds the pick to the session and goes back. */
   WorkoutExercisePicker: { sessionId: string };
-  // `exerciseName` is passed through purely so the header can render
-  // immediately without waiting on a DB round trip; the screen still
-  // fetches the exercise/history itself.
+  /** Create (no exerciseId) or edit (exerciseId set) a custom exercise. With a sessionId, a newly created exercise is added to that session. */
+  WorkoutExerciseForm: { exerciseId?: string; sessionId?: string } | undefined;
+  /** Per-exercise detail: records, e1RM trend, history by session. `exerciseName` lets the header render before the DB read. */
   WorkoutExerciseHistory: { exerciseId: string; exerciseName: string };
-  /** Strength-training analytics ("Progress" from the Train tab) — headline stats, volume-over-time, per-exercise progression, muscle-group balance. No params: it loads its own data on focus. */
+  /** Finish screen: editable title and note, duration, volume, sets and PRs. `endedAt` is when Finish was tapped; omitted when reopened later. */
+  WorkoutSummary: { sessionId: string; endedAt?: number };
+  /** Strength-training analytics ("Progress" from the Train tab). No params: it loads its own data on focus. */
   WorkoutDashboard: undefined;
-  // ─── Training programs/templates (schema v7) ───
-  // Editing programs is a settings-shaped task ("clarity beats speed" —
-  // task brief), separate from the fast ad-hoc logging path above.
-  // Logging AGAINST a program still happens on the existing
-  // WorkoutSession screen (it reads session.program_day_id itself) —
-  // there is no separate "program session" screen, so following a
-  // program adds zero taps versus today's ad-hoc flow.
-  /** Program list — the Train tab's entry point into this feature. No params: loads every program on focus. */
-  Programs: undefined;
-  /** One program's days, in order, plus start/edit/duplicate/delete actions. */
-  ProgramDetail: { programId: string };
-  /** Create (no id) or edit (id set) a program's name/description. */
-  ProgramForm: { id?: string } | undefined;
-  /** Create (no dayId) or edit (dayId set) one day's label within a program. */
-  ProgramDayForm: { programId: string; dayId?: string };
-  /** A day's prescribed exercises, in order — add/reorder/edit/delete. */
-  ProgramDay: { programId: string; dayId: string };
-  /** Add (no id) or edit (id set) one program_exercise: which exercise, targets, cues, and its substitution catalog. */
-  ProgramExerciseForm: { programDayId: string; programExerciseId?: string };
+  /** "What the coach remembers": read and delete each remembered fact. */
+  CoachMemory: undefined;
+  /** Progress-photo gallery (stored on this phone only; sent to the coach only when attached to a message). */
+  ProgressPhotos: undefined;
 };
 
 declare global {

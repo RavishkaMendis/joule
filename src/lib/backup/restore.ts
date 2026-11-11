@@ -212,6 +212,8 @@ CREATE TABLE IF NOT EXISTS app_target_override (
  */
 export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot): Promise<RestoreResult> {
   const rowCounts: Record<string, number> = {};
+  /** ids of food_entry rows actually inserted — food_nutrient rows may only reference these (a row skipped by the numeric guard has no parent). */
+  const restoredEntryIds = new Set<string>();
   /** food_entry rows dropped by the numeric guard below rather than imported with an invented zero-calorie figure. */
   let foodEntrySkipped = 0;
 
@@ -227,6 +229,10 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
     await deleteAll(db, 'day_intake');
     await deleteAll(db, 'weight_log');
     await deleteAll(db, 'external_estimate');
+    // food_nutrient (schema v10) hangs off food_entry/saved_food with ON
+    // DELETE CASCADE; deleted explicitly first anyway, child before parent,
+    // like every other table in this function.
+    await deleteAll(db, 'food_nutrient');
     await deleteAll(db, 'food_entry');
     await deleteAll(db, 'saved_food');
     await deleteAll(db, 'pot');
@@ -374,6 +380,7 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
       const carbsG = finiteOrNull(row.carbs_g) ?? 0;
       const fatG = finiteOrNull(row.fat_g) ?? 0;
 
+      restoredEntryIds.add(row.id);
       await db.runAsync(
         `INSERT INTO food_entry
            (id, date, logged_at, name, grams, kcal, protein_g, carbs_g, fat_g, source, confidence, pot_id, raw_input, meal_type, meal_group_id, meal_name, tare_g, photo_scale)
@@ -437,6 +444,33 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
       );
     }
     rowCounts.saved_food = snapshot.saved_food.length;
+
+    // ─── Micronutrients (schema v10). A pre-v10 snapshot has no
+    // `food_nutrient` key at all -> default to [] (same pattern as
+    // meal_template below) so an OLD backup still restores; every restored
+    // food then simply has unknown micros, which is the truth. Parents
+    // (food_entry, saved_food) are already inserted above. A row whose
+    // owner was not restored (a food_entry dropped by the numeric guard, or
+    // a hand-edited file) is skipped rather than tripping the foreign key
+    // and aborting the whole restore.
+    const restoredSavedIds = new Set<string>(snapshot.saved_food.map((r) => r.id));
+    let nutrientRows = 0;
+    for (const row of snapshot.food_nutrient ?? []) {
+      const entryOwner = row.food_entry_id ?? null;
+      const savedOwner = row.saved_food_id ?? null;
+      if ((entryOwner === null) === (savedOwner === null)) continue; // exactly one owner, or it is not a valid row
+      if (entryOwner !== null && !restoredEntryIds.has(entryOwner)) continue;
+      if (savedOwner !== null && !restoredSavedIds.has(savedOwner)) continue;
+      const amount = finiteOrNull(row.amount_per_100g);
+      if (amount === null || amount < 0) continue; // unknown stays unknown; never repaired to 0
+      if (row.source !== 'label' && row.source !== 'database' && row.source !== 'estimate') continue;
+      await db.runAsync(
+        `INSERT INTO food_nutrient (food_entry_id, saved_food_id, nutrient_id, amount_per_100g, source) VALUES (?, ?, ?, ?, ?)`,
+        [entryOwner, savedOwner, row.nutrient_id, amount, row.source]
+      );
+      nutrientRows += 1;
+    }
+    rowCounts.food_nutrient = nutrientRows;
 
     for (const row of snapshot.pot) {
       await db.runAsync(
@@ -812,6 +846,7 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
       'external_estimate',
       'food_entry',
       'saved_food',
+      'food_nutrient',
       'pot',
       'pot_container',
       'exercise',

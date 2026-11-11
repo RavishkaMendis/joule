@@ -17,9 +17,23 @@ type Props = {
   suggestedName: string;
   onSave: (name: string) => void;
   onClose: () => void;
+  /** Copy overrides — the sheet is also the "rename this meal" sheet, which is the same one-field naming step. Defaults are the save-as-meal wording. */
+  title?: string;
+  subtitle?: string;
+  placeholder?: string;
+  saveLabel?: string;
 };
 
-export function SaveTemplateSheet({ visible, suggestedName, onSave, onClose }: Props) {
+export function SaveTemplateSheet({
+  visible,
+  suggestedName,
+  onSave,
+  onClose,
+  title = 'Save as meal',
+  subtitle = 'Log this whole meal again in one tap, any time.',
+  placeholder = 'Meal name',
+  saveLabel = 'Save',
+}: Props) {
   const [name, setName] = useState(suggestedName);
 
   // Re-seed whenever a new group is targeted (each open is a fresh subject, not a continued edit).
@@ -34,12 +48,12 @@ export function SaveTemplateSheet({ visible, suggestedName, onSave, onClose }: P
       <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Close">
         <Pressable style={styles.sheet} onPress={() => {}}>
           <View style={styles.grabber} />
-          <Text style={styles.title}>Save as template</Text>
-          <Text style={styles.subtitle}>Log this whole meal again in one tap, any time.</Text>
+          <Text style={styles.title}>{title}</Text>
+          <Text style={styles.subtitle}>{subtitle}</Text>
           <TextInput
             value={name}
             onChangeText={setName}
-            placeholder="Template name"
+            placeholder={placeholder}
             placeholderTextColor={colors.textTertiary}
             style={styles.input}
             autoFocus
@@ -49,9 +63,9 @@ export function SaveTemplateSheet({ visible, suggestedName, onSave, onClose }: P
             disabled={trimmed.length === 0}
             style={({ pressed }) => [styles.saveButton, pressed && styles.saveButtonPressed, trimmed.length === 0 && styles.saveButtonDisabled]}
             accessibilityRole="button"
-            accessibilityLabel="Save template"
+            accessibilityLabel={saveLabel}
           >
-            <Text style={styles.saveButtonText}>Save</Text>
+            <Text style={styles.saveButtonText}>{saveLabel}</Text>
           </Pressable>
         </Pressable>
       </Pressable>

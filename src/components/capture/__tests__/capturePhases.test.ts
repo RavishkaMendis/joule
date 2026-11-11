@@ -12,7 +12,12 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import {
+  addExtraPhotos,
   cancelProcessing,
+  draftPhotos,
+  MAX_MEAL_PHOTOS,
+  remainingPhotoSlots,
+  removePhotoAt,
   handleHardwareBack,
   INITIAL_CAPTURE_PHASE,
   resetAfterConfirm,
@@ -209,5 +214,79 @@ describe('handleHardwareBack', () => {
       if (phase === 'error') state = toError(toProcessing(toReview(PHOTO)), 'x');
       expect(handleHardwareBack(state)).not.toBeNull();
     }
+  });
+});
+
+
+describe('multi-angle meal photos', () => {
+  const photo = (n: number): CapturedPhoto => ({ uri: `file:///tmp/p${n}.jpg` });
+
+  it('a single-photo draft has no extraPhotos key at all (shape unchanged for one photo)', () => {
+    const state = toReview(photo(1));
+    expect(state.phase === 'review' && 'extraPhotos' in state.draft).toBe(false);
+    expect(state.phase === 'review' && draftPhotos(state.draft)).toEqual([photo(1)]);
+  });
+
+  it('adds angles in order, keeping the typed note', () => {
+    const typed = updateTextNote(toReview(photo(1)), 'katsu curry');
+    const added = addExtraPhotos(typed, [photo(2), photo(3)]);
+    if (added.phase !== 'review') throw new Error('expected review');
+    expect(draftPhotos(added.draft)).toEqual([photo(1), photo(2), photo(3)]);
+    expect(added.draft.textNote).toBe('katsu curry');
+    expect(remainingPhotoSlots(added.draft)).toBe(MAX_MEAL_PHOTOS - 3);
+  });
+
+  it('caps at MAX_MEAL_PHOTOS, dropping the overflow of a multi-select', () => {
+    const added = addExtraPhotos(toReview(photo(1)), [photo(2), photo(3), photo(4), photo(5), photo(6)]);
+    if (added.phase !== 'review') throw new Error('expected review');
+    expect(draftPhotos(added.draft)).toHaveLength(MAX_MEAL_PHOTOS);
+    expect(draftPhotos(added.draft).map((p) => p.uri)).toEqual([1, 2, 3, 4].map((n) => photo(n).uri));
+    // and a further add is a no-op returning the same state
+    expect(addExtraPhotos(added, [photo(9)])).toBe(added);
+  });
+
+  it('only adds or removes while in review', () => {
+    const processing = toProcessing(toReview(photo(1)));
+    expect(addExtraPhotos(processing, [photo(2)])).toBe(processing);
+    expect(removePhotoAt(processing, 0)).toBe(processing);
+    expect(addExtraPhotos(toCamera(), [photo(2)])).toEqual({ phase: 'camera' });
+  });
+
+  it('removes an extra angle', () => {
+    const state = addExtraPhotos(toReview(photo(1)), [photo(2), photo(3)]);
+    const removed = removePhotoAt(state, 1);
+    if (removed.phase !== 'review') throw new Error('expected review');
+    expect(draftPhotos(removed.draft)).toEqual([photo(1), photo(3)]);
+  });
+
+  it('removing the primary promotes the next angle', () => {
+    const state = addExtraPhotos(toReview(photo(1)), [photo(2), photo(3)]);
+    const removed = removePhotoAt(state, 0);
+    if (removed.phase !== 'review') throw new Error('expected review');
+    expect(removed.draft.photo).toEqual(photo(2));
+    expect(draftPhotos(removed.draft)).toEqual([photo(2), photo(3)]);
+  });
+
+  it('removing down to one photo restores the single-photo shape', () => {
+    const state = addExtraPhotos(toReview(photo(1)), [photo(2)]);
+    const removed = removePhotoAt(state, 1);
+    expect(removed).toEqual({ phase: 'review', draft: { photo: photo(1), textNote: '' } });
+  });
+
+  it('removing the only photo is a retake (back to the camera)', () => {
+    expect(removePhotoAt(toReview(photo(1)), 0)).toEqual({ phase: 'camera' });
+  });
+
+  it('ignores an out-of-range index', () => {
+    const state = toReview(photo(1));
+    expect(removePhotoAt(state, 5)).toBe(state);
+    expect(removePhotoAt(state, -1)).toBe(state);
+  });
+
+  it('cancelling processing keeps every angle', () => {
+    const state = addExtraPhotos(toReview(photo(1)), [photo(2)]);
+    const back = cancelProcessing(toProcessing(state));
+    if (back.phase !== 'review') throw new Error('expected review');
+    expect(draftPhotos(back.draft)).toEqual([photo(1), photo(2)]);
   });
 });

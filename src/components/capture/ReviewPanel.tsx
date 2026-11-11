@@ -52,7 +52,7 @@ import { useRef } from 'react';
 import { Image, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors, minTouchTarget, radii, spacing, type } from '../../lib/theme';
 import { MODAL_KEYBOARD_BEHAVIOR } from '../../lib/keyboardBehavior';
-import type { CapturedPhoto } from './capturePhases';
+import { MAX_MEAL_PHOTOS, type CapturedPhoto } from './capturePhases';
 
 // ⚠️ 2026-09-29: the hold-to-record voice-note button (and the
 // `micPermissionDenied` warning that went with it) was removed with the
@@ -60,14 +60,31 @@ import type { CapturedPhoto } from './capturePhases';
 // note field is the whole annotation UI now, so `noteRow` is a plain
 // wrapper rather than a text-input-plus-mic row.
 type Props = {
-  photo: CapturedPhoto;
+  /** Every photo of the meal, primary first. The big preview shows `photos[0]`. */
+  photos: CapturedPhoto[];
+  /** Remove photo `index` (0 = primary — the screen decides what that means). */
+  onRemovePhoto: (index: number) => void;
+  /** Add another angle from the OS camera / the gallery. Hidden once `photos.length` hits `MAX_MEAL_PHOTOS`. */
+  onAddAngleFromCamera: () => void;
+  onAddAngleFromGallery: () => void;
   textNote: string;
   onChangeTextNote: (value: string) => void;
   onRetake: () => void;
   onAnalyse: () => void;
 };
 
-export function ReviewPanel({ photo, textNote, onChangeTextNote, onRetake, onAnalyse }: Props) {
+export function ReviewPanel({
+  photos,
+  onRemovePhoto,
+  onAddAngleFromCamera,
+  onAddAngleFromGallery,
+  textNote,
+  onChangeTextNote,
+  onRetake,
+  onAnalyse,
+}: Props) {
+  const photo = photos[0];
+  const canAddMore = photos.length < MAX_MEAL_PHOTOS;
   // Pre-focused per the task brief ("a text field pre-focused for
   // context") — the review phase's whole point is that context now has
   // somewhere useful to land the instant it appears.
@@ -97,6 +114,43 @@ export function ReviewPanel({ photo, textNote, onChangeTextNote, onRetake, onAna
           <Pressable onPress={onRetake} style={styles.retakeButton} accessibilityRole="button" accessibilityLabel="Retake or choose a different photo">
             <Text style={styles.retakeText}>‹ Retake</Text>
           </Pressable>
+        </View>
+
+        {/* Extra angles are opt-in: with one photo this is a single quiet row,
+            no extra tap between the shutter and "Analyse". Thumbnails only
+            appear once there is more than one photo to manage. */}
+        <View style={styles.anglesBlock}>
+          {photos.length > 1 && (
+            <View style={styles.thumbRow}>
+              {photos.map((p, i) => (
+                <View key={`${p.uri}-${i}`} style={styles.thumbWrap}>
+                  <Image source={{ uri: p.uri }} style={styles.thumb} resizeMode="cover" />
+                  <Pressable
+                    onPress={() => onRemovePhoto(i)}
+                    hitSlop={8}
+                    style={styles.thumbRemove}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove photo ${i + 1}`}
+                  >
+                    <Text style={styles.thumbRemoveText}>{'✕'}</Text>
+                  </Pressable>
+                </View>
+              ))}
+            </View>
+          )}
+          {canAddMore && (
+            <View style={styles.angleActions}>
+              <Text style={styles.angleLabel}>
+                {photos.length > 1 ? `${photos.length} of ${MAX_MEAL_PHOTOS} photos` : 'Another angle helps with portion size'}
+              </Text>
+              <Pressable onPress={onAddAngleFromCamera} style={styles.anglePill} accessibilityRole="button" accessibilityLabel="Add another angle with the camera">
+                <Text style={styles.anglePillText}>Camera</Text>
+              </Pressable>
+              <Pressable onPress={onAddAngleFromGallery} style={styles.anglePill} accessibilityRole="button" accessibilityLabel="Add another angle from the gallery">
+                <Text style={styles.anglePillText}>Gallery</Text>
+              </Pressable>
+            </View>
+          )}
         </View>
 
         <View style={styles.form}>
@@ -159,6 +213,62 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.xs,
     borderRadius: radii.sm,
     overflow: 'hidden',
+  },
+  anglesBlock: {
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.sm,
+    gap: spacing.sm,
+  },
+  thumbRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  thumbWrap: {
+    width: 64,
+    height: 64,
+  },
+  thumb: {
+    width: 64,
+    height: 64,
+    borderRadius: radii.sm,
+    backgroundColor: colors.surface,
+  },
+  thumbRemove: {
+    position: 'absolute',
+    top: -6,
+    right: -6,
+    width: 22,
+    height: 22,
+    borderRadius: radii.pill,
+    backgroundColor: colors.cameraScrim,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  thumbRemoveText: {
+    ...type.caption,
+    color: colors.text,
+  },
+  angleActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  angleLabel: {
+    ...type.caption,
+    color: colors.textSecondary,
+    flex: 1,
+  },
+  anglePill: {
+    minHeight: minTouchTarget,
+    justifyContent: 'center',
+    paddingHorizontal: spacing.md,
+    borderRadius: radii.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+  },
+  anglePillText: {
+    ...type.caption,
+    color: colors.accent,
   },
   form: {
     padding: spacing.lg,

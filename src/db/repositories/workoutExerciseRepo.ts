@@ -34,12 +34,23 @@ export async function getExercise(db: Database, id: string): Promise<ExerciseRow
 
 /** Case-insensitive substring search over exercise name, for the exercise picker's search box. */
 export async function searchExercises(db: Database, query: string): Promise<ExerciseRow[]> {
+  // Hidden (archived) exercises are left out of the picker; `listExercises`
+  // still returns everything so history screens can name a hidden exercise.
   const trimmed = query.trim();
-  if (trimmed.length === 0) return listExercises(db);
+  if (trimmed.length === 0) {
+    return db.getAllAsync<ExerciseRow>(
+      'SELECT * FROM exercise WHERE is_archived = 0 ORDER BY category IS NULL, category ASC, name ASC'
+    );
+  }
   return db.getAllAsync<ExerciseRow>(
-    'SELECT * FROM exercise WHERE name LIKE ? ORDER BY is_custom ASC, name ASC',
+    'SELECT * FROM exercise WHERE name LIKE ? AND is_archived = 0 ORDER BY is_custom ASC, name ASC',
     [`%${trimmed}%`]
   );
+}
+
+/** Hidden exercises, so the picker can offer to bring one back. */
+export async function listArchivedExercises(db: Database): Promise<ExerciseRow[]> {
+  return db.getAllAsync<ExerciseRow>('SELECT * FROM exercise WHERE is_archived = 1 ORDER BY name ASC');
 }
 
 /**
@@ -81,6 +92,8 @@ export type ExerciseUsage = {
   sets: number;
   /** Program slots pointing at it. Non-zero means deleting it would break a saved program. */
   programSlots: number;
+  /** Workout sessions that hold it as an exercise slot (schema v12), even with no sets logged yet. */
+  sessionSlots: number;
 };
 
 /** How many rows point at this exercise, so a delete can be refused with a reason instead of throwing an FK error. */
@@ -93,7 +106,11 @@ export async function countExerciseUsage(db: Database, exerciseId: string): Prom
     'SELECT COUNT(*) AS n FROM program_exercise WHERE exercise_id = ?',
     [exerciseId]
   );
-  return { sets: sets?.n ?? 0, programSlots: slots?.n ?? 0 };
+  const sessionSlots = await db.getFirstAsync<{ n: number }>(
+    'SELECT COUNT(*) AS n FROM workout_session_exercise WHERE exercise_id = ?',
+    [exerciseId]
+  );
+  return { sets: sets?.n ?? 0, programSlots: slots?.n ?? 0, sessionSlots: sessionSlots?.n ?? 0 };
 }
 
 /**
@@ -144,10 +161,11 @@ export async function deleteCustomExercise(db: Database, id: string): Promise<vo
   }
 
   const usage = await countExerciseUsage(db, id);
-  if (usage.sets > 0 || usage.programSlots > 0) {
+  if (usage.sets > 0 || usage.programSlots > 0 || usage.sessionSlots > 0) {
     throw new Error(
-      `deleteCustomExercise: ${id} is still referenced by ${usage.sets} logged set(s) and ` +
-        `${usage.programSlots} program slot(s). Rename it instead — deleting it would take that history with it.`
+      `deleteCustomExercise: ${id} is still referenced by ${usage.sets} logged set(s), ` +
+        `${usage.programSlots} program slot(s) and ${usage.sessionSlots} workout slot(s). ` +
+        `Hide it instead (setExerciseArchived) — deleting it would take that history with it.`
     );
   }
 
@@ -158,4 +176,50 @@ export async function deleteCustomExercise(db: Database, id: string): Promise<vo
   if (result.changes !== 1) {
     throw new Error(`deleteCustomExercise: no custom exercise ${id} to delete.`);
   }
+}
+
+/**
+ * Edit a custom exercise's name, muscle group and equipment together.
+ * Same `AND is_custom = 1` guard and throw-on-miss contract as
+ * `renameCustomExercise`: a seeded row simply does not match.
+ */
+export async function updateCustomExercise(
+  db: Database,
+  id: string,
+  patch: { name: string; category: ExerciseCategory | null; equipment: ExerciseEquipment | null }
+): Promise<ExerciseRow> {
+  const result = await db.runAsync(
+    'UPDATE exercise SET name = ?, category = ?, equipment = ? WHERE id = ? AND is_custom = 1',
+    [patch.name, patch.category, patch.equipment, id]
+  );
+  if (result.changes !== 1) {
+    throw new Error(`updateCustomExercise: no custom exercise ${id} to update — it is seeded (reference data) or does not exist.`);
+  }
+  const row = await getExercise(db, id);
+  if (!row) throw new Error(`updateCustomExercise: failed to read back exercise ${id}`);
+  return row;
+}
+
+/**
+ * Hide (1) or restore (0) a custom exercise. History is untouched: every set
+ * still points at the row, which still resolves by id. Custom only, guarded
+ * in the statement for the same reason as the edit/delete above.
+ */
+export async function setExerciseArchived(db: Database, id: string, archived: boolean): Promise<void> {
+  const result = await db.runAsync('UPDATE exercise SET is_archived = ? WHERE id = ? AND is_custom = 1', [
+    archived ? 1 : 0,
+    id,
+  ]);
+  if (result.changes !== 1) {
+    throw new Error(`setExerciseArchived: no custom exercise ${id} — it is seeded (never hidden) or does not exist.`);
+  }
+}
+
+/** Names of every non-hidden exercise except `exceptId`, for the duplicate-name check. */
+export async function listVisibleExerciseNames(db: Database, exceptId?: string): Promise<string[]> {
+  const rows = await db.getAllAsync<{ name: string }>(
+    'SELECT name FROM exercise WHERE is_archived = 0 AND id != ?',
+    [exceptId ?? '']
+  );
+  return rows.map((r) => r.name);
 }

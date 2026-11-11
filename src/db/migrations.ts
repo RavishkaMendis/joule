@@ -26,6 +26,9 @@ import {
   SCHEMA_V7_SQL,
   SCHEMA_V8_SQL,
   SCHEMA_V9_SQL,
+  SCHEMA_V10_SQL,
+  SCHEMA_V11_SQL,
+  SCHEMA_V12_SQL,
 } from './schema';
 
 export type Migration = {
@@ -84,6 +87,21 @@ export const MIGRATIONS: Migration[] = [
     version: 9,
     name: 'serving photo nudge: food_entry.photo_scale (bookkeeping only — grams already scaled before INSERT; never read by src/engine/**)',
     sql: SCHEMA_V9_SQL,
+  },
+  {
+    version: 10,
+    name: 'micronutrients: food_nutrient (per-100g amounts keyed to a food_entry or saved_food, cascade-deleted; unknown = no row, never zero; never read by src/engine/**)',
+    sql: SCHEMA_V10_SQL,
+  },
+  {
+    version: 11,
+    name: 'AI coach: coach_message / coach_memory / progress_photo / coach_setting (additive; never read by src/engine/** and never written to day_intake, weight_log or targets)',
+    sql: SCHEMA_V11_SQL,
+  },
+  {
+    version: 12,
+    name: 'workout logger: exercise.is_archived + workout_session_exercise (slots, order, notes) — additive; training tables only, never read by src/engine/**',
+    sql: SCHEMA_V12_SQL,
   },
 ];
 

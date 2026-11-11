@@ -17,6 +17,8 @@
 // rather than forking it.
 // ═══════════════════════════════════════════════════════════════════════
 
+import type { MicrosPer100g, MicrosSource } from './nutrients';
+
 /**
  * A per-100g macro basis — the rate macros scale from when a quantity
  * changes. Named (rather than inlined into `PendingEntry.per100g`) so the
@@ -25,6 +27,14 @@
  * declare the same type instead of each restating the four fields.
  */
 export type Per100g = { kcal: number; protein_g: number; carbs_g: number; fat_g: number };
+
+/** See `PendingEntry.energyBasis`. */
+export type EnergyBasis = {
+  alcohol_g?: number;
+  polyols_g?: number;
+  fiber_g?: number;
+  unknownMacros?: ('protein_g' | 'carbs_g' | 'fat_g')[];
+};
 
 /** Mirrors food_entry.source in PRD §3's schema. */
 export type EntrySource =
@@ -67,6 +77,27 @@ export type PendingEntry = {
   rawInput?: string;
   /** Barcode paths only — lets "save to my foods" round-trip. */
   barcode?: string;
+  /**
+   * Micronutrients per 100 g, sparse (absent = unknown, never zero) — see
+   * src/lib/nutrients.ts. Per-100g rather than absolute so a grams edit or
+   * quantity multiplier rescales them with no extra bookkeeping, exactly
+   * like `per100g` above.
+   */
+  microsPer100g?: MicrosPer100g;
+  /** Where `microsPer100g` came from — shown so an estimate never looks like a label. */
+  microsSource?: MicrosSource;
+  /**
+   * Energy-bearing figures the Atwater cross-check needs beyond P/C/F,
+   * per 100 g (see src/lib/atwaterCheck.ts): alcohol, sugar alcohols and
+   * fibre are real energy that no macro column holds. Sparse — absent
+   * means the source did not say. `unknownMacros` names macros the source
+   * never supplied; the entry stores 0 for them (a column cannot be
+   * null), so the cross-check must treat them as UNKNOWN, not as a
+   * measured zero, or a product with only an energy figure reads as a
+   * 0P/0C/0F mismatch. Added by the Open Food Facts mapping; other paths
+   * leave it unset and behave exactly as before.
+   */
+  energyBasis?: EnergyBasis;
   /**
    * The un-multiplied basis this entry scales from: the grams/macros
    * exactly as the source (model or lookup) reported them, before any

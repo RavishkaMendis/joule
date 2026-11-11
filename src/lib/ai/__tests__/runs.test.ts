@@ -101,6 +101,45 @@ describe('run* orchestration', () => {
     expect(result.entries[0].source).toBe('label_ocr');
   });
 
+  it('runMealPhoto sends every photo in one request, and tells the prompt how many', async () => {
+    mockFetchOnce(JSON.stringify({ items: [{ name: 'Curry', grams: 300, kcal_per_100g: 150, energy_unit_detected: 'kcal', protein_per_100g: 8, carbs_per_100g: 10, fat_per_100g: 8, confidence: 'low', assumptions: '' }] }));
+
+    const result = await runMealPhoto(['PHOTO_A', 'PHOTO_B', 'PHOTO_C']);
+
+    expect(result.ok).toBe(true);
+    expect((global.fetch as jest.Mock).mock.calls).toHaveLength(1);
+    const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body as string).payload;
+    const content = body.messages[0].content as Array<{ type: string; text?: string; image_url?: { url: string } }>;
+    const images = content.filter((c) => c.type === 'image_url');
+    expect(images.map((i) => i.image_url?.url)).toEqual([
+      'data:image/jpeg;base64,PHOTO_A',
+      'data:image/jpeg;base64,PHOTO_B',
+      'data:image/jpeg;base64,PHOTO_C',
+    ]);
+    expect(content[0].text).toContain('3 photos of the SAME single meal');
+  });
+
+  it('runMealPhoto with one photo is a one-image request with the single-photo prompt', async () => {
+    mockFetchOnce(JSON.stringify({ items: [{ name: 'Toast', grams: 40, kcal_per_100g: 260, energy_unit_detected: 'kcal', protein_per_100g: 9, carbs_per_100g: 48, fat_per_100g: 3, confidence: 'low', assumptions: '' }] }));
+    await runMealPhoto('ONLY');
+    const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body as string).payload;
+    const content = body.messages[0].content as Array<{ type: string; text?: string }>;
+    expect(content.filter((c) => c.type === 'image_url')).toHaveLength(1);
+    expect(content[0].text).not.toContain('SAME single meal');
+  });
+
+  it('runMealPhoto fills micros as an estimate, runLabelOcr as label', async () => {
+    const item = { name: 'Oats', grams: 100, kcal_per_100g: 370, energy_unit_detected: 'kcal', protein_per_100g: 13, carbs_per_100g: 60, fat_per_100g: 7, confidence: 'exact', assumptions: '', micros_per_100g: { fiber: 10, iron: null, sodium: -3 } };
+    mockFetchOnce(JSON.stringify({ items: [item] }));
+    const meal = await runMealPhoto('x');
+    mockFetchOnce(JSON.stringify({ items: [item] }));
+    const label = await runLabelOcr('x');
+    if (!meal.ok || !label.ok) throw new Error('expected ok');
+    expect(meal.entries[0].microsPer100g).toEqual({ fiber: 10 });
+    expect(meal.entries[0].microsSource).toBe('estimate');
+    expect(label.entries[0].microsSource).toBe('label');
+  });
+
   it('runMealPhoto applies user quantity overrides on top of the model estimate', async () => {
     mockFetchOnce(
       JSON.stringify({

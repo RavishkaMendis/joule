@@ -21,7 +21,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Image, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { CameraView, useCameraPermissions, type CameraCapturedPicture } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
@@ -32,6 +32,7 @@ import { colors, minTouchTarget, radii, spacing, type } from '../lib/theme';
 import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
 import { AI_UNAVAILABLE_MESSAGE, isAiConfigured } from '../lib/ai/transport';
 import { runPotIngredientsPhoto } from '../lib/ai/runs';
+import { downsizedBase64 } from '../lib/ai/imagePrep';
 import { describeAiFailure } from '../lib/captureJobs/jobReducer';
 import { generateId } from '../lib/ids';
 import { pendingEntryToDraftParam } from '../lib/potActions';
@@ -39,7 +40,16 @@ import { pendingEntryToDraftParam } from '../lib/potActions';
 type Nav = NativeStackNavigationProp<RootStackParamList, 'PotIngredientsPhoto'>;
 type Route = RouteProp<RootStackParamList, 'PotIngredientsPhoto'>;
 
-type Phase = { phase: 'camera' } | { phase: 'analysing' } | { phase: 'error'; message: string };
+// `review` is where the context note lives: shoot (or pick) first, THEN say what
+// it is. The note used to sit on the camera overlay before the shutter, where
+// a photo of a pot of dal is already analysing the instant it is taken — and a
+// gallery pick has no "before" at all — so in practice nobody could add context
+// to the photo they had actually just taken. Same fix MealPhotoScreen got.
+type Phase =
+  | { phase: 'camera' }
+  | { phase: 'review'; uri: string; base64?: string }
+  | { phase: 'analysing' }
+  | { phase: 'error'; message: string; uri: string; base64?: string };
 
 export function PotIngredientsPhotoScreen() {
   const navigation = useNavigation<Nav>();
@@ -56,16 +66,27 @@ export function PotIngredientsPhotoScreen() {
   // Optional typed context for the model — "chicken thighs, bone-in", "skin
   // off", "this is paneer not tofu". The whole reason this field exists: a
   // photo of a cut of meat cannot tell the model whether the bone is still
-  // in it, and that is a several-hundred-kcal difference on a pot. The
-  // plumbing (`buildPotIngredientsPrompt(textNote?)`) already accepted it;
-  // until now nothing on this screen ever passed it.
+  // in it, and that is a several-hundred-kcal difference on a pot. Entered on
+  // the `review` phase, after the photo exists.
   const [note, setNote] = useState('');
 
   const backToPotCreate = useCallback(() => navigation.goBack(), [navigation]);
 
   const analyse = useCallback(
-    async (base64: string) => {
+    async (uri: string, fallbackBase64?: string) => {
       setPhase({ phase: 'analysing' });
+      let base64: string;
+      try {
+        base64 = await downsizedBase64(uri, fallbackBase64);
+      } catch {
+        setPhase({
+          phase: 'error',
+          message: "That photo couldn't be read. Try again, or add the ingredients manually.",
+          uri,
+          base64: fallbackBase64,
+        });
+        return;
+      }
       const result = await runPotIngredientsPhoto(base64, { textNote: note.trim() || undefined, basis });
 
       if (!result.ok) {
@@ -81,7 +102,7 @@ export function PotIngredientsPhotoScreen() {
           result.reason === 'no_items'
             ? "Couldn't make out any ingredients in that photo — try again with better light, or add them manually."
             : describeAiFailure('meal_photo', result);
-        setPhase({ phase: 'error', message });
+        setPhase({ phase: 'error', message, uri, base64: fallbackBase64 });
         return;
       }
 
@@ -111,21 +132,19 @@ export function PotIngredientsPhotoScreen() {
   const capturePhoto = useCallback(async () => {
     if (!cameraRef) return;
     try {
-      const photo: CameraCapturedPicture = await cameraRef.takePictureAsync({ base64: true, quality: 0.7 });
-      if (!photo.base64) return;
-      await analyse(photo.base64);
+      // No base64: `analyse` downsizes from the file (ai/imagePrep.ts).
+      const photo: CameraCapturedPicture = await cameraRef.takePictureAsync({ quality: 0.7 });
+      setPhase({ phase: 'review', uri: photo.uri });
     } catch {
       // Capture failed transiently — stay on camera so the user can retry the shutter.
     }
-  }, [cameraRef, analyse]);
+  }, [cameraRef]);
 
   const pickFromGallery = useCallback(async () => {
-    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], base64: true, quality: 0.7 });
+    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.7 });
     if (result.canceled || result.assets.length === 0) return;
-    const asset = result.assets[0];
-    if (!asset.base64) return;
-    await analyse(asset.base64);
-  }, [analyse]);
+    setPhase({ phase: 'review', uri: result.assets[0].uri });
+  }, []);
 
   if (!isAiConfigured()) {
     return (
@@ -160,13 +179,61 @@ export function PotIngredientsPhotoScreen() {
       <View style={[styles.statusScreen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
         <Text style={styles.statusTitle}>Couldn&apos;t read that photo</Text>
         <Text style={styles.statusMessage}>{phase.message}</Text>
-        <Pressable onPress={() => setPhase({ phase: 'camera' })} style={styles.statusButton} accessibilityRole="button">
+        <Pressable
+          onPress={() => setPhase({ phase: 'review', uri: phase.uri, base64: phase.base64 })}
+          style={styles.statusButton}
+          accessibilityRole="button"
+        >
           <Text style={styles.statusButtonText}>Try again</Text>
         </Pressable>
         <Pressable onPress={backToPotCreate} style={styles.statusButtonSecondary} accessibilityRole="button">
           <Text style={styles.statusButtonSecondaryText}>Add ingredients manually instead</Text>
         </Pressable>
       </View>
+    );
+  }
+
+  if (phase.phase === 'review') {
+    const reviewPhase = phase;
+    return (
+      // ⚠️ `presentation: 'modal'` route — see the camera overlay's note below.
+      <KeyboardAvoidingView
+        style={[styles.reviewScreen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}
+        behavior={MODAL_KEYBOARD_BEHAVIOR}
+      >
+        <ScrollView contentContainerStyle={styles.reviewContent} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+          <Image source={{ uri: reviewPhase.uri }} style={styles.reviewPhoto} resizeMode="cover" />
+          <Text style={styles.reviewHint}>
+            {basis === 'cooked'
+              ? 'Add context for the finished pot — what is in it, what is not visible'
+              : 'Add context for these raw ingredients — cut, bone, skin, brand'}
+          </Text>
+          <TextInput
+            style={styles.reviewNoteInput}
+            value={note}
+            onChangeText={setNote}
+            placeholder={
+              basis === 'cooked'
+                ? 'e.g. chicken curry with coconut milk, 3 tbsp oil'
+                : 'e.g. chicken thighs, bone-in, skin on'
+            }
+            placeholderTextColor={colors.textTertiary}
+            multiline
+            maxLength={300}
+            accessibilityLabel="Note about this photo"
+          />
+          <Pressable
+            onPress={() => void analyse(reviewPhase.uri, reviewPhase.base64)}
+            style={styles.statusButton}
+            accessibilityRole="button"
+          >
+            <Text style={styles.statusButtonText}>Analyse</Text>
+          </Pressable>
+          <Pressable onPress={() => setPhase({ phase: 'camera' })} style={styles.statusButtonSecondary} accessibilityRole="button">
+            <Text style={styles.statusButtonSecondaryText}>Retake</Text>
+          </Pressable>
+        </ScrollView>
+      </KeyboardAvoidingView>
     );
   }
 
@@ -201,14 +268,7 @@ export function PotIngredientsPhotoScreen() {
   return (
     <View style={styles.screen}>
       <CameraView style={StyleSheet.absoluteFill} facing="back" ref={setCameraRef} />
-      {/* ⚠️ This route is `presentation: 'modal'` in App.tsx — a separate native
-          window Android does not resize for the keyboard — so the note field
-          below would otherwise be typed at blind, hidden behind the keypad. See
-          src/lib/keyboardBehavior.ts. */}
-      <KeyboardAvoidingView
-        style={[styles.overlay, { paddingTop: insets.top + spacing.lg, paddingBottom: insets.bottom + spacing.lg }]}
-        behavior={MODAL_KEYBOARD_BEHAVIOR}
-      >
+      <View style={[styles.overlay, { paddingTop: insets.top + spacing.lg, paddingBottom: insets.bottom + spacing.lg }]}>
         <View style={styles.hintPill}>
           <Text style={styles.hintText}>
             {basis === 'cooked'
@@ -216,18 +276,6 @@ export function PotIngredientsPhotoScreen() {
               : 'Lay out the RAW ingredients — before cooking, before oil goes in'}
           </Text>
         </View>
-
-        <TextInput
-          style={styles.noteInput}
-          value={note}
-          onChangeText={setNote}
-          placeholder="Add a note — e.g. chicken thighs, bone-in"
-          placeholderTextColor={colors.textSecondary}
-          returnKeyType="done"
-          blurOnSubmit
-          maxLength={120}
-          accessibilityLabel="Note about these ingredients"
-        />
 
         <View style={styles.spacer} />
 
@@ -240,7 +288,7 @@ export function PotIngredientsPhotoScreen() {
             <Text style={styles.smallButtonText}>Cancel</Text>
           </Pressable>
         </View>
-      </KeyboardAvoidingView>
+      </View>
     </View>
   );
 }
@@ -265,21 +313,38 @@ const styles = StyleSheet.create({
     ...type.caption,
     color: colors.text,
   },
-  // Sits on the live camera feed, so it needs its own scrim — the same
-  // `colors.overlay` the hint pill above uses. The placeholder takes
-  // `colors.textSecondary` rather than the app's usual `textTertiary`: every
-  // other placeholder in this codebase sits on an opaque `colors.surface`,
-  // whereas this one sits over a photograph, where the tertiary grey is
-  // unreadable.
-  noteInput: {
+  reviewScreen: {
+    flex: 1,
+    backgroundColor: colors.background,
+  },
+  reviewContent: {
+    flexGrow: 1,
+    padding: spacing.lg,
+    gap: spacing.md,
+    alignItems: 'stretch',
+  },
+  reviewPhoto: {
     width: '100%',
-    marginTop: spacing.sm,
-    minHeight: minTouchTarget,
-    backgroundColor: colors.overlay,
-    borderRadius: radii.pill,
-    paddingHorizontal: spacing.md,
+    aspectRatio: 4 / 3,
+    borderRadius: radii.md,
+    backgroundColor: colors.surface,
+  },
+  reviewHint: {
+    ...type.caption,
+    color: colors.textSecondary,
+  },
+  reviewNoteInput: {
     ...type.body,
     color: colors.text,
+    backgroundColor: colors.surface,
+    borderRadius: radii.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    minHeight: minTouchTarget * 2,
+    maxHeight: 140,
+    textAlignVertical: 'top',
   },
   noteEcho: {
     ...type.caption,
@@ -338,6 +403,7 @@ const styles = StyleSheet.create({
     borderRadius: radii.sm,
     paddingHorizontal: spacing.lg,
     justifyContent: 'center',
+    alignItems: 'center',
   },
   statusButtonText: {
     ...type.bodyStrong,

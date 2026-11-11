@@ -143,8 +143,38 @@ function saturation(hex: string): number {
   return max === 0 ? 0 : (max - Math.min(r, g, b)) / max;
 }
 
+/**
+ * Chroma, 0..1: (max - min) / 255 in sRGB. The right measure for "how far
+ * off grey is this?" on DARK neutrals, where HSV saturation misleads — a
+ * barely-tinted near-black like #0a0b0e is 29% HSV-saturated (4 levels of
+ * cast divided by a value of 14) while being, to the eye, a neutral. Chroma
+ * is what the eye sees; saturation is kept for the confidence-ladder check
+ * below, where it is the right tool (all four steps share one hue).
+ */
+function chroma(hex: string): number {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex);
+  if (!m) throw new Error(`not a 6-digit hex colour: ${hex}`);
+  const value = parseInt(m[1], 16);
+  const ch = [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+  return (Math.max(...ch) - Math.min(...ch)) / 255;
+}
+
 /** The accent is the one sanctioned hue; it is a link/action colour, never a verdict. */
 const ACCENT_HUE = 210;
+
+/**
+ * The accent FAMILY: the accent plus its pressed state and its wash over a
+ * surface. One hue, three tones — still "one accent". Named exactly, so a
+ * new saturated colour has to be added here on purpose.
+ */
+const ACCENT_FAMILY = ['accent', 'accentPressed', 'accentSubtle'];
+
+/**
+ * A colour counts as "saturated" (a hue you could name) above this chroma.
+ * The neutral ceiling is 0.06, the lightest family member (accentSubtle)
+ * measures ~0.10, so 0.08 separates the two with margin on both sides.
+ */
+const SATURATED_CHROMA = 0.08;
 
 /**
  * The palette's translucent entries. They are rgba(), so the hex sweeps
@@ -174,12 +204,13 @@ const everyColour: [string, string][] = [
 ];
 
 /**
- * How far off pure grey a "neutral" tone may sit. The palette is not
- * achromatic: the mid greys carry a deliberate slight cool cast
- * (#a0a0a3, #6b6b6e are R≈G, B a few points higher — the standard dark-UI
- * grey ramp, which reads as calmer against OLED black than a dead grey).
- * Measured worst case in the current palette is 4.3% saturation, so 6%
- * leaves room for taste but not for a cast you can actually name.
+ * How far off pure grey a "neutral" tone may sit, as CHROMA (see `chroma`).
+ * The palette is not achromatic: the neutrals carry a deliberate slight
+ * cool cast — the standard tinted-dark-UI ramp (hue ~225°, 4–18 levels of
+ * blue over red), which reads as calmer and more premium than a dead grey
+ * or pure black. Measured worst case in the current palette is 0.059
+ * (surfaceRaised), so 6% leaves room for taste but not for a cast you can
+ * actually name. The hue test below is what keeps the cast cool.
  */
 const NEUTRAL_SATURATION_CEILING = 0.06;
 
@@ -198,15 +229,17 @@ describe('no red: the palette contains no alarm hue', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('the only saturated colour is the accent, and it is a blue', () => {
-    const saturated = everyColour.filter(([, hex]) => saturation(hex) > 0.2).map(([name]) => name);
-    expect(saturated).toEqual(['accent']);
+  it('the only saturated colours are the accent family, and all of it is one blue', () => {
+    const saturated = everyColour.filter(([, hex]) => chroma(hex) > SATURATED_CHROMA).map(([name]) => name);
+    expect(saturated).toEqual(ACCENT_FAMILY);
 
     const [lo, hi] = COOL_GREY_HUE_RANGE;
-    const accentHue = hue(colors.accent);
-    expect(accentHue).not.toBeNull();
-    expect(accentHue as number).toBeGreaterThanOrEqual(lo);
-    expect(accentHue as number).toBeLessThanOrEqual(ACCENT_HUE + 30);
+    for (const name of ACCENT_FAMILY) {
+      const familyHue = hue(colors[name as keyof typeof colors] as string);
+      expect(familyHue).not.toBeNull();
+      expect(familyHue as number).toBeGreaterThanOrEqual(lo);
+      expect(familyHue as number).toBeLessThanOrEqual(ACCENT_HUE + 30);
+    }
     // `hi` is used in the assertion above; nothing here asserts it against
     // a literal, which would be a tautology.
     expect(hi).toBeGreaterThanOrEqual(ACCENT_HUE + 30);
@@ -220,13 +253,13 @@ describe('no red: the palette contains no alarm hue', () => {
     // saturation 0.147) — passed the hue-band test above AND was absent
     // from the list, so it was never hue-checked at all. Deriving the set
     // from the palette closes that.
-    const nonAccent = everyColour.filter(([name]) => name !== 'accent');
+    const nonAccent = everyColour.filter(([name]) => !ACCENT_FAMILY.includes(name));
     // Vacuity guard: if the palette flattening ever stops producing
     // entries, the loop below would pass while asserting nothing.
     expect(nonAccent.length).toBeGreaterThanOrEqual(10);
 
     for (const [name, hex] of nonAccent) {
-      expect([name, saturation(hex) <= NEUTRAL_SATURATION_CEILING]).toEqual([name, true]);
+      expect([name, chroma(hex) <= NEUTRAL_SATURATION_CEILING]).toEqual([name, true]);
 
       // The load-bearing half: a warm cast (hue < 180 or > 280) is what a
       // red/amber tint looks like once it is subtle enough to pass a
@@ -521,10 +554,16 @@ describe('a figure is never out-scaled by the thing qualifying it', () => {
     expect(contrastRatio(colors.textSecondary, colors.surfaceAlt)).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio(colors.textSecondary, colors.background)).toBeGreaterThanOrEqual(4.5);
 
-    // ...and the contrast is the reason the token exists, so prove the
-    // REJECTED option really is rejected. If someone "tidies" the unit
-    // down to textTertiary for tonal consistency, this fires.
-    expect(contrastRatio(colors.textTertiary, colors.surface)).toBeLessThan(4.5);
+    // ...on the top elevation step too, and the quietest text token now
+    // clears the floor as well. (This block used to assert the OPPOSITE —
+    // that textTertiary was < 4.5:1 on surface, to prove the rejected
+    // option was rejected. That was a measurement of the defect, not a
+    // design rule: the 2026-11 token pass fixed textTertiary at the token
+    // level (contrast.test.ts asserts every text x surface pair), so the
+    // rejected option is no longer illegible. The unit stays on
+    // textSecondary for HIERARCHY, pinned by the style assertion below.)
+    expect(contrastRatio(colors.textSecondary, colors.surfaceRaised)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.textTertiary, colors.surface)).toBeGreaterThanOrEqual(4.5);
 
     // ⚠️ The assertions above are against the PALETTE. This one is against
     // the STYLE, and it is the one that actually reaches the screen — the

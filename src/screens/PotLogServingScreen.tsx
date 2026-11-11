@@ -121,6 +121,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { encodePotCode } from '../lib/potShare';
 import { AI_UNAVAILABLE_MESSAGE, isAiConfigured } from '../lib/ai/transport';
 import { runServingPhotoAdjust } from '../lib/ai/runs';
+import { downsizedBase64 } from '../lib/ai/imagePrep';
 import type { ServingPhotoAdjustment } from '../lib/ai/schema';
 import { describeAiFailure } from '../lib/captureJobs/jobReducer';
 import { confidenceLabel, formatPhotoScale } from '../lib/confidenceLabels';
@@ -236,6 +237,11 @@ export function PotLogServingScreen() {
   const [photoScale, setPhotoScale] = useState<number | null>(null);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
+  // Optional typed context for the serving photo ("mostly chicken, picked the
+  // peas out"). Typed BEFORE the shot — the OS camera app takes the picture and
+  // hands straight back, so there is no review step to hang it on, and adding
+  // one would put a tap into a flow that must stay quick. Untouched = ignored.
+  const [photoNote, setPhotoNote] = useState('');
 
   const refreshContainers = useCallback(async () => {
     const db = await getDatabase();
@@ -969,9 +975,9 @@ export function PotLogServingScreen() {
         return;
       }
       // quality 0.5 — this photo is judged for composition, not read for
-      // text, so it is the one AI path that can afford to be cheap. Base64
-      // is what `runServingPhotoAdjust` sends inline.
-      const shot = await ImagePicker.launchCameraAsync({ base64: true, quality: 0.5 });
+      // text, so it is the one AI path that can afford to be cheap. No base64
+      // here: the file is downsized and encoded below (ai/imagePrep.ts).
+      const shot = await ImagePicker.launchCameraAsync({ quality: 0.5 });
       if (shot.canceled) return;
       assets = shot.assets;
     } catch (e) {
@@ -979,7 +985,13 @@ export function PotLogServingScreen() {
       return;
     }
 
-    const base64 = assets[0]?.base64;
+    const shotUri = assets[0]?.uri;
+    let base64: string | null;
+    try {
+      base64 = shotUri ? await downsizedBase64(shotUri, assets[0]?.base64 ?? undefined) : null;
+    } catch {
+      base64 = null;
+    }
     if (!base64) {
       setPhotoError("That photo couldn't be read. The weighed amount above still logs as normal.");
       return;
@@ -995,6 +1007,7 @@ export function PotLogServingScreen() {
           carbs_g: pot.carbs_per_g,
           fat_g: pot.fat_per_g,
         },
+        textNote: photoNote.trim() || undefined,
       });
 
       if (!result.ok) {
@@ -1226,15 +1239,27 @@ export function PotLogServingScreen() {
               /* Idle — either not tried yet, or tried and then kept. When a
                  scale is in effect this row is the way back to the
                  average, so it stays reachable rather than disappearing. */
-              <Pressable
-                onPress={() => void handlePhotoThisPortion()}
-                style={styles.photoButton}
-                accessibilityRole="button"
-              >
-                <Text style={styles.photoButtonText}>
-                  {photoScale !== null ? 'Photograph again' : '📷 Photo this portion'}
-                </Text>
-              </Pressable>
+              <>
+                <TextInput
+                  style={styles.photoNoteInput}
+                  value={photoNote}
+                  onChangeText={setPhotoNote}
+                  placeholder="Optional note for the photo — e.g. mostly chicken, no rice"
+                  placeholderTextColor={colors.textTertiary}
+                  maxLength={160}
+                  returnKeyType="done"
+                  accessibilityLabel="Optional note about this serving, sent with the photo"
+                />
+                <Pressable
+                  onPress={() => void handlePhotoThisPortion()}
+                  style={styles.photoButton}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.photoButtonText}>
+                    {photoScale !== null ? 'Photograph again' : '📷 Photo this portion'}
+                  </Text>
+                </Pressable>
+              </>
             ) : (
               /* A proposal is on screen. Nothing below is logged until one
                  of these two is tapped — and if neither is, `photoScale`
@@ -1619,6 +1644,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
+  },
+  photoNoteInput: {
+    ...type.body,
+    color: colors.text,
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radii.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    minHeight: minTouchTarget,
+    marginBottom: spacing.sm,
   },
   photoButton: {
     alignSelf: 'flex-start',

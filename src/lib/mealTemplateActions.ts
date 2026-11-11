@@ -17,6 +17,7 @@ import * as mealTemplateRepo from '../db/repositories/mealTemplateRepo';
 import type { NewTemplateItem } from '../db/repositories/mealTemplateRepo';
 import { generateId } from './ids';
 import { scaleFromPer100g, type PendingEntry } from './pendingEntry';
+import { validateFoodBasis } from './savedFoodActions';
 
 /**
  * Saves a set of already-logged entries (typically one meal-photo/manual
@@ -109,4 +110,117 @@ export async function recordTemplateUse(db: Database, mealTemplateId: string, us
 
 export async function deleteTemplate(db: Database, mealTemplateId: string): Promise<void> {
   await mealTemplateRepo.deleteTemplate(db, mealTemplateId);
+}
+
+// ─── Editing a saved meal ─────────────────────────────────────────────────
+
+/** One item as the editor holds it. `id` is the stored item's id, or `null` for an item added in this edit. Macros are per 100 g, as stored. */
+export type TemplateItemDraft = {
+  id: string | null;
+  name: string;
+  grams: number;
+  kcal_per_100g: number;
+  protein_per_100g: number;
+  carbs_per_100g: number;
+  fat_per_100g: number;
+  confidence: TemplateItemRow['confidence'];
+  source: TemplateItemRow['source'];
+};
+
+export function draftFromTemplateItem(item: TemplateItemRow): TemplateItemDraft {
+  return {
+    id: item.id,
+    name: item.name,
+    grams: item.grams,
+    kcal_per_100g: item.kcal_per_100g,
+    protein_per_100g: item.protein_per_100g,
+    carbs_per_100g: item.carbs_per_100g,
+    fat_per_100g: item.fat_per_100g,
+    confidence: item.confidence,
+    source: item.source,
+  };
+}
+
+/** Totals for the grams the template logs by default — what the editor shows under the list. */
+export function templateTotals(items: Pick<TemplateItemDraft, 'grams' | 'kcal_per_100g' | 'protein_per_100g' | 'carbs_per_100g' | 'fat_per_100g'>[]) {
+  return items.reduce(
+    (acc, i) => {
+      const f = i.grams / 100;
+      return {
+        kcal: acc.kcal + i.kcal_per_100g * f,
+        protein_g: acc.protein_g + i.protein_per_100g * f,
+        carbs_g: acc.carbs_g + i.carbs_per_100g * f,
+        fat_g: acc.fat_g + i.fat_per_100g * f,
+      };
+    },
+    { kcal: 0, protein_g: 0, carbs_g: 0, fat_g: 0 }
+  );
+}
+
+/** First problem with a template edit as a plain sentence, or null. A saved meal with no items is not a meal — delete it instead. */
+export function validateTemplateDraft(name: string, items: TemplateItemDraft[]): string | null {
+  if (name.trim().length === 0) return 'Give the meal a name.';
+  if (items.length === 0) return 'A meal needs at least one item — delete the meal instead.';
+  for (const item of items) {
+    const problem = validateFoodBasis({ ...item });
+    if (problem) return `${item.name.trim() || 'An item'}: ${problem}`;
+  }
+  return null;
+}
+
+/**
+ * Saves an edited meal: new name, new item list.
+ *
+ * ⚠️ Writes `meal_template`/`template_item` only. Entries already logged from
+ * this template are independent snapshots (they carry no template id), so
+ * editing a meal changes what the NEXT log of it will be and leaves every past
+ * day exactly as it was eaten — the TDEE engine reads those days. Pinned in
+ * mealTemplateActions.test.ts.
+ */
+export async function updateTemplate(
+  db: Database,
+  mealTemplateId: string,
+  name: string,
+  items: TemplateItemDraft[]
+): Promise<MealTemplateRow> {
+  const problem = validateTemplateDraft(name, items);
+  if (problem) throw new Error(problem);
+
+  return mealTemplateRepo.replaceTemplate(db, mealTemplateId, {
+    name: name.trim(),
+    items: items.map((i) => ({
+      id: i.id ?? generateId('titem'),
+      name: i.name.trim(),
+      grams: i.grams,
+      kcal_per_100g: i.kcal_per_100g,
+      protein_per_100g: i.protein_per_100g,
+      carbs_per_100g: i.carbs_per_100g,
+      fat_per_100g: i.fat_per_100g,
+      confidence: i.confidence,
+      source: i.source,
+    })),
+  });
+}
+
+/** A template and its items together — the editor's one read. `null` when it has been deleted since the list was drawn. */
+export async function getTemplateForEdit(
+  db: Database,
+  mealTemplateId: string
+): Promise<{ template: MealTemplateRow; items: TemplateItemRow[] } | null> {
+  const template = await mealTemplateRepo.getTemplate(db, mealTemplateId);
+  if (!template) return null;
+  return { template, items: await mealTemplateRepo.getTemplateItems(db, mealTemplateId) };
+}
+
+export type TemplateSummary = { template: MealTemplateRow; itemCount: number; totals: ReturnType<typeof templateTotals> };
+
+/** Every saved meal with its item count and default-grams totals — the Meals tab's one read. Ranked like `listTemplates`. */
+export async function listTemplateSummaries(db: Database, limit = 200): Promise<TemplateSummary[]> {
+  const templates = await mealTemplateRepo.listTemplates(db, limit);
+  const out: TemplateSummary[] = [];
+  for (const template of templates) {
+    const items = await mealTemplateRepo.getTemplateItems(db, template.id);
+    out.push({ template, itemCount: items.length, totals: templateTotals(items) });
+  }
+  return out;
 }

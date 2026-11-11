@@ -5,7 +5,7 @@
 //   1. Date header (task addition: previous/next + calendar picker)
 //   2. At most ONE next action (capture result / check-in / first run)
 //   3. Status block (headline kcal, remaining, PCF, TDEE+trend)
-//   4. Meal templates, then at most one meal prompt
+//   4. At most one meal prompt (dismissible for the day)
 //   5. Entry list (selected day's items, tap to edit, swipe to delete)
 //   6. FAB (tap for the input-method menu — PRD §9.1 originally also
 //      specified "hold for voice"; voice logging has since been removed)
@@ -37,7 +37,8 @@
 // entry, a Foods-tab tap, and a barcode scan were already three separate
 // routes to the same food, and the tab is one tap from here. Pots likewise
 // keep a dedicated entry point in the FAB's "Meal prep" (PotQuickAccess).
-// Templates and the meal prompt stay because they are not a library —
+// (Saved MEALS were later removed from Today too — see the Action group below.)
+// The meal prompt stays because it is not a library —
 // they are the specific things this user eats often and repeats, which is
 // exactly the "highest value-per-line-of-code" case PRD §9.1 describes,
 // and both already route through the one shared ConfirmSheet rather than
@@ -76,7 +77,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useEffect, useState } from 'react';
-import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -89,10 +90,9 @@ import { todayLocalISO } from '../lib/localDate';
 import { clampToToday, previousDay } from '../lib/dateNav';
 import * as foodRepo from '../db/repositories/foodRepo';
 import * as intakeRepo from '../db/repositories/intakeRepo';
-import type { FoodEntryRow, MealTemplateRow, MealType } from '../db/types';
+import type { FoodEntryRow, MealType } from '../db/types';
 import { StatusBlock } from '../components/StatusBlock';
 import { DayCompletenessNote } from '../components/DayCompletenessNote';
-import { TemplateChips } from '../components/TemplateChips';
 import { MealPrompt } from '../components/MealPrompt';
 import { SaveTemplateSheet } from '../components/SaveTemplateSheet';
 import { EntryList } from '../components/EntryList';
@@ -110,14 +110,11 @@ import { useCaptureJobsList } from '../lib/captureJobs';
 import { deleteFoodEntry, pendingEntriesForMealOnDate } from '../lib/foodEntryActions';
 import { MEAL_TYPES } from '../lib/mealType';
 import { suggestMealForNow } from '../lib/mealSuggestion';
-import {
-  listTemplates as listMealTemplates,
-  pendingEntriesFromTemplate,
-  recordTemplateUse,
-  saveEntriesAsTemplate,
-} from '../lib/mealTemplateActions';
-
-const TEMPLATE_LIMIT = 6;
+import { saveEntriesAsTemplate } from '../lib/mealTemplateActions';
+import { saveEntryToMyFoods } from '../lib/savedFoodActions';
+import { renameMealGroup, groupDisplayLabel } from '../lib/mealGroupActions';
+import { dismissMealPromptForDay, isMealPromptDismissed } from '../lib/mealPromptDismissal';
+import { getAcceptedTargets } from '../lib/targetsStore';
 // CHECK_IN_DUE_MS now lives in src/lib/checkInLogic.ts, beside
 // `daysUntilCheckIn` — the banner's gate and the countdown label must be
 // the same number, not two constants that happen to agree.
@@ -162,9 +159,15 @@ export function TodayScreen() {
   // refresh that has to follow it — the flag changes what computeTDEE
   // sees, so a stale TDEE would be shown otherwise.
   const [dayIsComplete, setDayIsComplete] = useState(true);
-  // R1 — meal templates, frequency-ranked exactly like the saved-food
-  // library the Foods tab ranks (see loadDayData below).
-  const [templates, setTemplates] = useState<MealTemplateRow[]>([]);
+  // ⚠️ No `templates` state: saved meals no longer render on Today at all
+  // (owner: the daily bubble is gone). They live under + → Saved → Meals.
+  // The last ACCEPTED (measured) target, read only to tell the owner what a
+  // live manual override is standing in front of. Never written from here.
+  const [measuredKcal, setMeasuredKcal] = useState<number | null>(null);
+  // "Not today" for the repeat-yesterday card, persisted for the local day.
+  const [mealPromptDismissed, setMealPromptDismissed] = useState(false);
+  // The group being renamed, or null when the sheet is closed.
+  const [renameTarget, setRenameTarget] = useState<MealGroup | null>(null);
   // R2 — meal types the previous day logged that today hasn't yet. Only
   // ever rendered while viewing today (see the row below) — browsing a
   // past day has no well-defined "yesterday" to nudge toward repeating.
@@ -172,14 +175,10 @@ export function TodayScreen() {
   // The group currently being named for "save as template" (R1) — null
   // when the sheet is closed.
   const [saveTemplateTarget, setSaveTemplateTarget] = useState<MealGroup | null>(null);
-  // Shared confirm-sheet state for both R1 (log a template) and R2 (repeat
-  // yesterday's meal) — same "build a PendingEntry[], open the existing
-  // ConfirmSheet" plumbing every other input path already uses. `null`
-  // when no sheet is open. `confirmTemplateId` is set only for the R1
-  // path, so its use_count/last_used bump on confirm fires exactly once
-  // and never for a plain repeat-yesterday replay.
+  // Confirm-sheet state for R2 (repeat yesterday's meal) — the same "build a
+  // PendingEntry[], open the existing ConfirmSheet" plumbing every other
+  // input path uses. `null` when no sheet is open.
   const [confirmEntries, setConfirmEntries] = useState<PendingEntry[] | null>(null);
-  const [confirmTemplateId, setConfirmTemplateId] = useState<string | null>(null);
   const today = todayLocalISO();
   // The date this screen is currently showing — defaults to today, and
   // "Today" is always one tap away via DateHeader regardless of how far
@@ -231,6 +230,11 @@ export function TodayScreen() {
           // freely from there, so backfilling a different past day is still
           // fully in-screen — see FoodsScreen's date-state doc.
           navigation.navigate('Foods', { date: selectedDate });
+          break;
+        case 'meals':
+          // Saved meals — the Foods route opened on its Meals tab, same
+          // browsed-day hand-off as 'saved' above.
+          navigation.navigate('Foods', { date: selectedDate, tab: 'meals' });
           break;
         case 'pot':
           // `date` (backfill fix, second report — the case above has the
@@ -299,14 +303,16 @@ export function TodayScreen() {
 
   const loadDayData = useCallback(async () => {
     const db = await getDatabase();
-    const [dayEntries, templateCandidates, prevDayEntries, dayIntake] = await Promise.all([
+    const [dayEntries, prevDayEntries, dayIntake, accepted, dismissed] = await Promise.all([
       foodRepo.getEntriesForDate(db, selectedDate),
-      listMealTemplates(db, TEMPLATE_LIMIT),
       foodRepo.getEntriesForDate(db, previousDay(selectedDate)),
       intakeRepo.getDay(db, selectedDate),
+      getAcceptedTargets(db),
+      isMealPromptDismissed(db, todayLocalISO()),
     ]);
     setEntries(dayEntries);
-    setTemplates(templateCandidates);
+    setMeasuredKcal(accepted?.targetKcal ?? null);
+    setMealPromptDismissed(dismissed);
     // No row = never touched = complete (matches intakeRepo's first-touch
     // default). Read from the DB rather than mirrored from the toggle so
     // the note can never disagree with what the engine was actually fed.
@@ -386,49 +392,33 @@ export function TodayScreen() {
     [loadDayData]
   );
 
-  // R1 — tapping a template chip opens the shared ConfirmSheet pre-filled
-  // with every item, exactly like every other input path. `confirmTemplateId`
-  // is remembered so the confirm handler below can bump use_count/last_used
-  // once the sheet's own foodRepo.addEntry write has actually happened.
-  const handleTapTemplate = useCallback(async (template: MealTemplateRow) => {
-    const db = await getDatabase();
-    const entries = await pendingEntriesFromTemplate(db, template.id);
-    setConfirmEntries(entries);
-    setConfirmTemplateId(template.id);
-  }, []);
-
-  // R2 — same plumbing, no use_count bookkeeping (a repeat-yesterday
-  // replay isn't a "template" being logged, just yesterday's entries
-  // rebuilt as PendingEntry[] for a fresh confirm).
+  // R2 — yesterday's entries rebuilt as PendingEntry[] for a fresh confirm.
   const handleTapRepeatMeal = useCallback(
     async (mealType: MealType) => {
       const db = await getDatabase();
       const entries = await pendingEntriesForMealOnDate(db, previousDay(selectedDate), mealType);
       setConfirmEntries(entries);
-      setConfirmTemplateId(null);
     },
     [selectedDate]
   );
 
   // Fired once the shared ConfirmSheet has written every row (its own
   // foodRepo.addEntry loop already triggered intakeRepo.recomputeDay per
-  // entry) — this only handles bookkeeping the sheet has no notion of
-  // (template use_count) plus the same reload/refresh every other confirm
-  // path here already does.
-  const handleConfirmTemplateOrRepeat = useCallback(async () => {
-    if (confirmTemplateId) {
-      const db = await getDatabase();
-      await recordTemplateUse(db, confirmTemplateId);
-    }
+  // entry) — only the reload/refresh every confirm path here does.
+  const handleConfirmRepeat = useCallback(async () => {
     setConfirmEntries(null);
-    setConfirmTemplateId(null);
     await loadDayData();
     await refreshEngine();
-  }, [confirmTemplateId, loadDayData, refreshEngine]);
+  }, [loadDayData, refreshEngine]);
 
   const handleCancelConfirm = useCallback(() => {
     setConfirmEntries(null);
-    setConfirmTemplateId(null);
+  }, []);
+
+  const handleDismissMealPrompt = useCallback(async () => {
+    setMealPromptDismissed(true);
+    const db = await getDatabase();
+    await dismissMealPromptForDay(db, todayLocalISO());
   }, []);
 
   // R1's write side — opens the naming sheet for a grouped row's own
@@ -463,10 +453,32 @@ export function TodayScreen() {
       const db = await getDatabase();
       await saveEntriesAsTemplate(db, name, saveTemplateTarget.members);
       setSaveTemplateTarget(null);
-      const refreshed = await listMealTemplates(db, TEMPLATE_LIMIT);
-      setTemplates(refreshed);
+      Alert.alert('Saved as a meal', `"${name}" is under + → Saved → Meals.`);
     },
     [saveTemplateTarget]
+  );
+
+  // "Save to my foods" from a logged entry. Saving twice is harmless —
+  // saveEntryToMyFoods returns the existing food rather than duplicating it.
+  const handleSaveEntryToFoods = useCallback(async (entry: FoodEntryRow) => {
+    try {
+      const db = await getDatabase();
+      const { food, created } = await saveEntryToMyFoods(db, entry);
+      Alert.alert(created ? 'Saved to my foods' : 'Already in my foods', `"${food.name}" is under + → Saved → Foods.`);
+    } catch (e) {
+      Alert.alert('Could not save', e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+
+  const handleRenameGroup = useCallback(
+    async (name: string) => {
+      if (!renameTarget) return;
+      const db = await getDatabase();
+      await renameMealGroup(db, renameTarget.members, name);
+      setRenameTarget(null);
+      await loadDayData();
+    },
+    [renameTarget, loadDayData]
   );
 
   const handleRefresh = useCallback(async () => {
@@ -611,6 +623,8 @@ export function TodayScreen() {
           totals={totals}
           targets={engine.targets}
           targetsAreManual={engine.targetsAreManual}
+          measuredKcal={measuredKcal}
+          onManualTargetsPress={() => navigation.navigate('Targets')}
           tdee={engine.tdee}
         />
 
@@ -623,25 +637,21 @@ export function TodayScreen() {
           <Text style={styles.checkInCountdown}>{checkInCountdown}</Text>
         )}
 
-        {/* Action group: templates and the one meal prompt are
-            one-tap-then-review, each with a mandatory ConfirmSheet beat
-            (either can be several items at once). Only rendered once
-            there's actually something to show — see each component's own
-            early-return.
+        {/* Action group: the one meal prompt, when there is one and it has
+            not been dismissed for the day. Tap = one-tap-then-review (a
+            mandatory ConfirmSheet beat); × hides it until tomorrow.
 
-            `MealPrompt` renders at most ONE card, for the meal the clock
-            is in — it replaced a row of pills covering every meal
-            yesterday had (task: "the 'Lunch Dinner Snack' blocks are
-            there for no reason"). It also sits BELOW the templates
-            deliberately: templates are the user's own named repeats and
-            are the stronger signal; "repeat yesterday" is the fallback
-            for a meal that has no template. */}
-        <View style={styles.sectionSpacer} />
-        <TemplateChips templates={templates} onTap={(t) => void handleTapTemplate(t)} />
-        {repeatableMealNow && (
+            Saved meals are deliberately NOT here any more — they were a row
+            of pills on every day, every time. They live under + → Saved →
+            Meals, one or two taps away. */}
+        {repeatableMealNow && !mealPromptDismissed && (
           <>
-            <View style={styles.tightSpacer} />
-            <MealPrompt mealType={repeatableMealNow} onTap={(mt) => void handleTapRepeatMeal(mt)} />
+            <View style={styles.sectionSpacer} />
+            <MealPrompt
+              mealType={repeatableMealNow}
+              onTap={(mt) => void handleTapRepeatMeal(mt)}
+              onDismiss={() => void handleDismissMealPrompt()}
+            />
           </>
         )}
 
@@ -656,6 +666,8 @@ export function TodayScreen() {
           onDeleteGroup={(mealGroupId) => void handleDeleteGroup(mealGroupId)}
           onChangeMealType={(entryIds, mealType) => void handleChangeMealType(entryIds, mealType)}
           onSaveGroupAsTemplate={handleRequestSaveAsTemplate}
+          onSaveEntryToFoods={(entry) => void handleSaveEntryToFoods(entry)}
+          onRenameGroup={setRenameTarget}
         />
 
         {/* Foot of the log, not its own section: "did I log everything"
@@ -680,12 +692,23 @@ export function TodayScreen() {
 
       <SaveTemplateSheet
         visible={saveTemplateTarget !== null}
-        suggestedName={saveTemplateTarget?.displayName ?? ''}
+        suggestedName={saveTemplateTarget ? groupDisplayLabel(saveTemplateTarget) : ''}
         onSave={(name) => void handleSaveTemplateName(name)}
         onClose={() => setSaveTemplateTarget(null)}
       />
 
-      {/* R1/R2's shared confirm beat — same Modal-based sheet every other
+      <SaveTemplateSheet
+        visible={renameTarget !== null}
+        suggestedName={renameTarget && renameTarget.members.length > 0 ? renameTarget.displayName : ''}
+        title="Rename meal"
+        subtitle="What this meal is called on Today."
+        placeholder="Meal name"
+        saveLabel="Rename"
+        onSave={(name) => void handleRenameGroup(name)}
+        onClose={() => setRenameTarget(null)}
+      />
+
+      {/* R2's confirm beat — same Modal-based sheet every other
           input path renders directly from a screen (see FoodsScreen's
           "Saved foods" tap for the identical pattern). No fallbackAction:
           there is no lookup here to fall back from. */}
@@ -693,7 +716,7 @@ export function TodayScreen() {
         <ConfirmSheet
           entries={confirmEntries}
           date={selectedDate}
-          onConfirm={handleConfirmTemplateOrRepeat}
+          onConfirm={handleConfirmRepeat}
           onCancel={handleCancelConfirm}
         />
       )}
@@ -766,8 +789,7 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     lineHeight: 19,
   },
-  // Groups related content (e.g. the meal prompt under the template chips
-  // it follows on from) — deliberately smaller than sectionSpacer so the
+  // Groups related content (e.g. the meal prompt and what it follows) — deliberately smaller than sectionSpacer so the
   // two read as one group, not two sections.
   tightSpacer: {
     height: spacing.sm,

@@ -30,7 +30,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { colors, minTouchTarget, radii, spacing, type } from '../lib/theme';
 import { isAiConfigured } from '../lib/ai/transport';
 
-export type InputMethod = 'saved' | 'pot' | 'barcode' | 'label' | 'photo' | 'manual';
+export type InputMethod = 'saved' | 'meals' | 'pot' | 'barcode' | 'label' | 'photo' | 'manual';
 
 type Props = {
   visible: boolean;
@@ -60,6 +60,16 @@ const OPTIONS: Option[] = [
     icon: 'bookmark-outline',
     label: 'Saved',
     hint: 'A food or pot you saved before',
+    needsAi: false,
+  },
+  {
+    // Saved meals used to be a row of pills on Today, every day. They live
+    // here now: one tap to the menu, one to this row, then the day's date
+    // and a confirm beat — same two-taps-away the owner asked for.
+    method: 'meals',
+    icon: 'albums-outline',
+    label: 'Saved meals',
+    hint: 'A whole meal you saved before',
     needsAi: false,
   },
   {

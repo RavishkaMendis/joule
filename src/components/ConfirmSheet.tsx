@@ -43,6 +43,13 @@
 //     absolute values, not a fixed per-100g basis — that's what makes it
 //     catch an error that only becomes a large absolute discrepancy once
 //     scaled to the quantity actually being logged.
+//   - Micronutrients (src/lib/nutrients.ts): a row's `microsPer100g` is
+//     written to `food_nutrient` against the new entry, and against the
+//     saved food when "Save for next time" is on. Absent -> nothing is
+//     written; unknown is never stored as zero.
+//   - The Atwater input also carries alcohol / sugar alcohols / fibre
+//     (`energyBasis`) and treats a macro the source never supplied as
+//     unknown rather than 0 — see `atwaterInputForRow`.
 //   - Per-row "Save for next time" toggle — writes `saved_food` on confirm
 //     so the personal library grows (PRD §7.3). Rendered with the NAME,
 //     not at the foot of the row — see the comment at its render site for
@@ -138,6 +145,7 @@ import {
 } from '../lib/pendingEntry';
 import { getDatabase } from '../lib/db';
 import * as foodRepo from '../db/repositories/foodRepo';
+import * as nutrientRepo from '../db/repositories/nutrientRepo';
 import { generateId } from '../lib/ids';
 import { checkAtwaterConsistency, formatAtwaterNote } from '../lib/atwaterCheck';
 import { suggestMealName } from '../lib/mealName';
@@ -202,6 +210,34 @@ function toPendingEntry(row: RowDraft): PendingEntry {
     quantityMultiplier: row.quantityMultiplier,
     servingBasis: row.servingBasis,
     displayUnit: row.displayUnit,
+    microsPer100g: row.microsPer100g,
+    microsSource: row.microsSource,
+    energyBasis: row.energyBasis,
+  };
+}
+
+/**
+ * The Atwater input for one row — the current absolute kcal/macros plus
+ * the energy that no macro column holds (alcohol, sugar alcohols, fibre),
+ * which the source reports per 100 g and so is scaled to the row's current
+ * grams. A macro the source never supplied (`energyBasis.unknownMacros`)
+ * is passed as null: the row stores 0 for it, but 0 is a column default,
+ * not a measurement, and checking it as one reads a bare "70 kcal" as a
+ * 0P/0C/0F contradiction. Exported for tests (no renderer in this repo).
+ */
+export function atwaterInputForRow(row: PendingEntry): Parameters<typeof checkAtwaterConsistency>[0] {
+  const basis = row.energyBasis;
+  const unknown = new Set(basis?.unknownMacros ?? []);
+  const scale = Number.isFinite(row.grams) && row.grams > 0 ? row.grams / 100 : 0;
+  const scaled = (per100: number | undefined) => (per100 === undefined ? undefined : per100 * scale);
+  return {
+    kcal: row.kcal,
+    protein_g: unknown.has('protein_g') ? null : row.protein_g,
+    carbs_g: unknown.has('carbs_g') ? null : row.carbs_g,
+    fat_g: unknown.has('fat_g') ? null : row.fat_g,
+    alcohol_g: scaled(basis?.alcohol_g),
+    polyols_g: scaled(basis?.polyols_g),
+    fiber_g: scaled(basis?.fiber_g),
   };
 }
 
@@ -391,7 +427,21 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, fallbackActio
     // unparseable text, never "0").
     const parsed = parseRequiredNumber(text);
     const value = parsed.valid ? parsed.value : NaN;
-    updateRow(index, { [field]: value } as Partial<RowDraft>);
+    setRows((prev) =>
+      prev.map((r, i) => {
+        if (i !== index) return r;
+        const next = { ...r, [field]: value } as RowDraft;
+        // Typing a macro the source never supplied makes it a real figure:
+        // from then on the cross-check may use it.
+        if (field !== 'kcal' && r.energyBasis?.unknownMacros?.includes(field)) {
+          next.energyBasis = {
+            ...r.energyBasis,
+            unknownMacros: r.energyBasis.unknownMacros.filter((m) => m !== field),
+          };
+        }
+        return next;
+      })
+    );
   };
 
   const removeRow = (index: number) => {
@@ -450,8 +500,9 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, fallbackActio
       // its header for why it exists as a module at all.
       await inTransaction(db, async () => {
         for (const row of rows) {
+          const entryId = generateId('entry');
           await foodRepo.addEntry(db, {
-            id: generateId('entry'),
+            id: entryId,
             date,
             logged_at: loggedAt,
             name: row.name.trim(),
@@ -467,6 +518,12 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, fallbackActio
             meal_group_id: mealGroupId,
             meal_name: mealGroupId ? trimmedMealName || null : null,
           });
+          // Micronutrients, when the source supplied any. Per-100g, so a
+          // grams edit above has already been accounted for by how they are
+          // read back. No micros -> nothing written (unknown, never zero).
+          if (row.microsPer100g) {
+            await nutrientRepo.setForEntry(db, entryId, row.microsPer100g, row.microsSource ?? 'label');
+          }
 
           if (row.saveToMyFoods && row.grams > 0) {
             // Per-100g is multiplier-invariant: a multiplier scales grams and
@@ -478,8 +535,9 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, fallbackActio
             // today's multiplied amount — otherwise logging ×2 once makes
             // every later one-tap quick-add of this food silently double.
             const defaultGrams = getBaseline(row).grams || row.grams;
+            const savedFoodId = generateId('food');
             await foodRepo.addSavedFood(db, {
-              id: generateId('food'),
+              id: savedFoodId,
               name: row.name.trim(),
               barcode: row.barcode ?? null,
               kcal_per_100g: per100.kcal,
@@ -494,6 +552,9 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, fallbackActio
               // foodEntryActions.ts for the full reasoning.
               confidence: row.confidence,
             });
+            if (row.microsPer100g) {
+              await nutrientRepo.setForSavedFood(db, savedFoodId, row.microsPer100g, row.microsSource ?? 'label');
+            }
           }
         }
       });
@@ -689,12 +750,7 @@ function EntryRow({
   // row's CURRENT absolute kcal/macros on every render, so it stays live
   // through grams edits, multiplier taps, and direct macro edits alike.
   // Cheap (a handful of arithmetic ops), so no memoization is needed.
-  const atwater = checkAtwaterConsistency({
-    kcal: row.kcal,
-    protein_g: row.protein_g,
-    carbs_g: row.carbs_g,
-    fat_g: row.fat_g,
-  });
+  const atwater = checkAtwaterConsistency(atwaterInputForRow(row));
   const baselineGrams = row.baseline?.grams;
   const isServingMode = row.displayUnit === 'serving' && !!row.servingBasis;
   // In serving mode the effective-grams readout (task brief: "Always show

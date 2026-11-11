@@ -8,6 +8,11 @@
 const mockReadFileAsBase64 = jest.fn();
 const mockRunLabelOcr = jest.fn();
 const mockRunMealPhoto = jest.fn();
+const mockPrepareImageForAi = jest.fn();
+
+jest.mock('../../ai/imagePrep', () => ({
+  prepareImageForAi: (...args: unknown[]) => mockPrepareImageForAi(...args),
+}));
 
 jest.mock('../../ai/media', () => ({
   readFileAsBase64: (...args: unknown[]) => mockReadFileAsBase64(...args),
@@ -25,6 +30,8 @@ const OK_RESULT = { ok: true, entries: [], rejectedCount: 0 };
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Default: the manipulator "works" and tags its output with the source uri.
+  mockPrepareImageForAi.mockImplementation(async (uri: string) => ({ base64: `PREPARED(${uri})` }));
 });
 
 describe('label_ocr', () => {
@@ -36,13 +43,34 @@ describe('label_ocr', () => {
     expect(mockRunLabelOcr).toHaveBeenCalledWith('BASE64', 'image/jpeg');
   });
 
-  it('re-reads the file when no in-memory base64 survived (e.g. a post-restart retry)', async () => {
+  it('downsizes from the file when no in-memory base64 survived (new jobs, and a post-restart retry)', async () => {
+    mockRunLabelOcr.mockResolvedValue(OK_RESULT);
+
+    await executeCaptureJob({ kind: 'label_ocr', photoUri: 'file:///label.jpg' });
+
+    expect(mockPrepareImageForAi).toHaveBeenCalledWith('file:///label.jpg', { guide: undefined });
+    expect(mockReadFileAsBase64).not.toHaveBeenCalled();
+    expect(mockRunLabelOcr).toHaveBeenCalledWith('PREPARED(file:///label.jpg)', undefined);
+  });
+
+  it('passes the recorded scan guide to the manipulator so the photo is cropped', async () => {
+    mockRunLabelOcr.mockResolvedValue(OK_RESULT);
+    const guide = { previewWidth: 411, previewHeight: 891, x: 65, y: 235, width: 280, height: 420 };
+
+    await executeCaptureJob({ kind: 'label_ocr', photoUri: 'file:///label.jpg', photoBase64: 'STALE', guide });
+
+    // A crop was requested, so the in-memory payload (an un-cropped frame) must NOT win.
+    expect(mockPrepareImageForAi).toHaveBeenCalledWith('file:///label.jpg', { guide });
+    expect(mockRunLabelOcr).toHaveBeenCalledWith('PREPARED(file:///label.jpg)', undefined);
+  });
+
+  it('falls back to the raw file bytes if the manipulator cannot handle the photo', async () => {
+    mockPrepareImageForAi.mockRejectedValue(new Error('unsupported'));
     mockReadFileAsBase64.mockResolvedValue('REREAD_BASE64');
     mockRunLabelOcr.mockResolvedValue(OK_RESULT);
 
     await executeCaptureJob({ kind: 'label_ocr', photoUri: 'file:///label.jpg' });
 
-    expect(mockReadFileAsBase64).toHaveBeenCalledWith('file:///label.jpg');
     expect(mockRunLabelOcr).toHaveBeenCalledWith('REREAD_BASE64', undefined);
   });
 });
@@ -60,7 +88,31 @@ describe('meal_photo', () => {
 
 
 
+  it('sends several photos as an array, in order, each downsized from its own file', async () => {
+    mockRunMealPhoto.mockResolvedValue(OK_RESULT);
+    await executeCaptureJob({
+      kind: 'meal_photo',
+      photoUri: 'file:///a.jpg',
+      photoUris: ['file:///a.jpg', 'file:///b.jpg', 'file:///c.jpg'],
+      textNote: 'katsu curry',
+    });
+
+    expect(mockPrepareImageForAi.mock.calls.map((c) => c[0])).toEqual(['file:///a.jpg', 'file:///b.jpg', 'file:///c.jpg']);
+    expect(mockRunMealPhoto).toHaveBeenCalledWith(
+      ['PREPARED(file:///a.jpg)', 'PREPARED(file:///b.jpg)', 'PREPARED(file:///c.jpg)'],
+      { photoMimeType: undefined, textNote: 'katsu curry' }
+    );
+  });
+
+  it('an OLD persisted job (single photoUri, no photoUris) still runs, as one photo down the original path', async () => {
+    mockRunMealPhoto.mockResolvedValue(OK_RESULT);
+    await executeCaptureJob({ kind: 'meal_photo', photoUri: 'file:///old.jpg', textNote: 'toast' });
+
+    expect(mockRunMealPhoto).toHaveBeenCalledWith('PREPARED(file:///old.jpg)', { photoMimeType: undefined, textNote: 'toast' });
+  });
+
   it('propagates a failure to read the PHOTO itself', async () => {
+    mockPrepareImageForAi.mockRejectedValue(new Error('decode failed'));
     mockReadFileAsBase64.mockRejectedValue(new Error('photo file gone'));
 
     await expect(executeCaptureJob({ kind: 'meal_photo', photoUri: 'file:///photo.jpg' })).rejects.toThrow('photo file gone');
@@ -104,6 +156,20 @@ describe('captureJobSourceExists', () => {
     expect(captureJobSourceExists({ kind: 'meal_photo', photoUri })).toBe(false);
   });
 
+
+  it('a multi-photo job is retryable only while EVERY photo is still on disk', () => {
+    const a = writeTempFile(`capture-job-test-${Date.now()}-m1.jpg`);
+    const b = writeTempFile(`capture-job-test-${Date.now()}-m2.jpg`);
+    const input = { kind: 'meal_photo' as const, photoUri: a, photoUris: [a, b] };
+    try {
+      expect(captureJobSourceExists(input)).toBe(true);
+      new File(b).delete();
+      expect(captureJobSourceExists(input)).toBe(false);
+    } finally {
+      new File(a).delete();
+      if (new File(b).exists) new File(b).delete();
+    }
+  });
 
   it('is true for a label_ocr job whose photo file is still on disk, false once it is gone', () => {
     const photoUri = writeTempFile(`capture-job-test-${Date.now()}-c.jpg`);

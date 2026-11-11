@@ -68,6 +68,8 @@ describe('export', () => {
     // the other phase-1-doesn't-populate tables above.
     expect(dump.meal_template).toEqual([]);
     expect(dump.template_item).toEqual([]);
+    // food_nutrient: schema v10, empty until a food is logged with micros.
+    expect(dump.food_nutrient).toEqual([]);
   });
 
   it('exportTableCsv round-trips through the CSV codec for weight_log', async () => {
@@ -90,6 +92,7 @@ describe('export', () => {
         'external_estimate',
         'exercise',
         'food_entry',
+        'food_nutrient',
         'meal_template',
         'pot',
         'pot_container',

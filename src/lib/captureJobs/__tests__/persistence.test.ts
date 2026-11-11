@@ -1,6 +1,6 @@
 import { createTestDatabase } from '../../../db/__tests__/testDb';
 import { deleteJob, listJobs, resetCaptureJobsPersistenceForTesting, upsertJob } from '../persistence';
-import type { CaptureJob } from '../types';
+import { mealPhotoUris, type CaptureJob } from '../types';
 import type { PendingEntry } from '../../pendingEntry';
 
 const ENTRIES: PendingEntry[] = [
@@ -171,5 +171,53 @@ describe('a fresh in-memory database with no jobs yet', () => {
   it('lists as empty rather than throwing', async () => {
     const db = createTestDatabase();
     expect(await listJobs(db)).toEqual([]);
+  });
+});
+
+
+describe('multi-photo meal jobs', () => {
+  it('round-trips every photo URI, and the primary stays photoUri', async () => {
+    const db = createTestDatabase();
+    const uris = ['file:///a.jpg', 'file:///b.jpg', 'file:///c.jpg'];
+    await upsertJob(db, job({ input: { kind: 'meal_photo', photoUri: uris[0], photoUris: uris, textNote: 'curry' } }));
+
+    const [row] = await listJobs(db);
+    expect(row.input.kind).toBe('meal_photo');
+    if (row.input.kind !== 'meal_photo') return;
+    expect(mealPhotoUris(row.input)).toEqual(uris);
+    expect(row.input.photoUri).toBe(uris[0]);
+  });
+
+  it('an old persisted row (single photoUri, no photoUris key) hydrates and reads as one photo', async () => {
+    const db = createTestDatabase();
+    await db.execAsync(`
+      CREATE TABLE app_capture_jobs (
+        id TEXT PRIMARY KEY, date TEXT NOT NULL, status TEXT NOT NULL, input_json TEXT NOT NULL,
+        entries_json TEXT, error_message TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 1
+      );
+    `);
+    await db.runAsync(
+      `INSERT INTO app_capture_jobs (id, date, status, input_json, created_at, updated_at)
+       VALUES ('legacy', '2026-09-03', 'processing', '{"kind":"meal_photo","photoUri":"file:///old.jpg","textNote":"toast"}', 1, 1)`
+    );
+
+    const [row] = await listJobs(db);
+    expect(row.id).toBe('legacy');
+    if (row.input.kind !== 'meal_photo') throw new Error('expected meal_photo');
+    expect(row.input.photoUris).toBeUndefined();
+    expect(mealPhotoUris(row.input)).toEqual(['file:///old.jpg']);
+  });
+
+  it('an empty photoUris array falls back to photoUri rather than meaning "no photos"', () => {
+    expect(mealPhotoUris({ kind: 'meal_photo', photoUri: 'file:///x.jpg', photoUris: [] })).toEqual(['file:///x.jpg']);
+  });
+
+  it('round-trips a label job with a recorded scan guide', async () => {
+    const db = createTestDatabase();
+    const guide = { previewWidth: 411, previewHeight: 891, x: 65, y: 235, width: 280, height: 420 };
+    await upsertJob(db, job({ id: 'label', input: { kind: 'label_ocr', photoUri: 'file:///l.jpg', guide } }));
+    const [row] = await listJobs(db);
+    expect(row.input).toEqual({ kind: 'label_ocr', photoUri: 'file:///l.jpg', guide });
   });
 });

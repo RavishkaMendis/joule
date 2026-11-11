@@ -1023,3 +1023,151 @@ CREATE INDEX IF NOT EXISTS idx_template_item_template ON template_item (meal_tem
 export const SCHEMA_V9_SQL = `
 ALTER TABLE food_entry ADD COLUMN photo_scale REAL;
 `;
+
+// ═══════════════════════════════════════════════════════════════════════
+// SCHEMA V10 — micronutrients: food_nutrient.
+//
+// One row per (owner, nutrient). The owner is EITHER a logged food_entry OR
+// a saved_food — never both, never neither (the CHECK). Two nullable FK
+// columns instead of one polymorphic `owner_id` because a polymorphic id
+// cannot carry a foreign key, and without one nothing stops a deleted entry
+// leaving orphan rows behind: with `PRAGMA foreign_keys = ON` (migrations.ts
+// sets it on every connection) ON DELETE CASCADE removes an entry's or a
+// saved food's rows in the same statement that deletes it, whichever
+// repository issued the DELETE — foodRepo.deleteEntry, deleteGroup and
+// deleteSavedFood needed no change.
+//
+//   amount_per_100g — in the nutrient's own unit (src/lib/nutrients.ts),
+//                     PER 100 g of the food, not absolute. Editing an
+//                     entry's grams later rescales every nutrient with no
+//                     rewrite, exactly like saved_food's per-100g macros.
+//   source          — 'label' | 'database' | 'estimate'. A photo estimate of
+//                     a curry's vitamin K is not the same evidence as a
+//                     printed panel, and the report keeps them apart.
+//
+// ⚠️ A MISSING ROW MEANS UNKNOWN, NEVER ZERO. A nutrient a food genuinely
+// does not contain is stored as an explicit 0; a nutrient nobody supplied
+// has no row. The nutrient report depends on that distinction for its
+// "based on N of M entries" coverage line.
+//
+// nutrient_id is deliberately not a CHECK against a fixed list: the registry
+// (src/lib/nutrients.ts) is expected to grow, and a CHECK would turn adding
+// a nutrient into a table rebuild. Unknown ids are ignored on read instead.
+//
+// Never read by src/engine/**: micronutrients play no part in TDEE.
+// ═══════════════════════════════════════════════════════════════════════
+export const SCHEMA_V10_SQL = `
+CREATE TABLE IF NOT EXISTS food_nutrient (
+  food_entry_id    TEXT REFERENCES food_entry(id) ON DELETE CASCADE,
+  saved_food_id    TEXT REFERENCES saved_food(id) ON DELETE CASCADE,
+  nutrient_id      TEXT NOT NULL,
+  amount_per_100g  REAL NOT NULL CHECK (amount_per_100g >= 0),
+  source           TEXT NOT NULL CHECK (source IN ('label', 'database', 'estimate')),
+  CHECK ((food_entry_id IS NOT NULL) + (saved_food_id IS NOT NULL) = 1)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_food_nutrient_entry
+  ON food_nutrient (food_entry_id, nutrient_id) WHERE food_entry_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_food_nutrient_saved
+  ON food_nutrient (saved_food_id, nutrient_id) WHERE saved_food_id IS NOT NULL;
+`;
+
+// ═══════════════════════════════════════════════════════════════════════
+// SCHEMA V12 — workout logger overhaul (additive only; nothing dropped,
+// nothing rewritten, every logged session and set is untouched).
+//
+//   exercise.is_archived        — "hide" for a custom exercise that already
+//                                  has history. A hard delete of such a row
+//                                  throws under PRAGMA foreign_keys = ON and
+//                                  a cascade would erase training history,
+//                                  so the picker hides it instead. Default 0
+//                                  leaves the whole seeded library visible.
+//
+//   workout_session_exercise    — one slot per exercise in a session:
+//                                  `position` (reorder) and `note`. Until
+//                                  now an exercise only existed in a session
+//                                  once it had a set, so "add exercise, log
+//                                  later", a repeated workout's empty plan,
+//                                  reordering and a per-exercise note had
+//                                  nowhere to live. Cascades with the
+//                                  session; `exercise_id` is a plain FK like
+//                                  workout_set's, so usage counting includes
+//                                  these rows. UNIQUE (session_id,
+//                                  exercise_id): an exercise is one slot.
+//
+// Both are training-side tables: never read by src/engine, never written to
+// day_intake/weight_log. The program_* tables stay in the schema untouched.
+// ═══════════════════════════════════════════════════════════════════════
+export const SCHEMA_V12_SQL = `
+ALTER TABLE exercise ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS workout_session_exercise (
+  id           TEXT PRIMARY KEY,
+  session_id   TEXT NOT NULL REFERENCES workout_session(id) ON DELETE CASCADE,
+  exercise_id  TEXT NOT NULL REFERENCES exercise(id),
+  position     INTEGER NOT NULL,
+  note         TEXT,
+  UNIQUE (session_id, exercise_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_workout_session_exercise_session
+  ON workout_session_exercise (session_id, position);
+CREATE INDEX IF NOT EXISTS idx_workout_session_exercise_exercise
+  ON workout_session_exercise (exercise_id);
+`;
+
+// ═══════════════════════════════════════════════════════════════════════
+// SCHEMA V11 — the AI coach: conversation, memory, progress photos.
+//
+// Four additive tables, none of them read by src/engine/** and none of them
+// writing to day_intake / weight_log / app_target_snapshot / workout_*. The
+// coach is read-only on everything except these.
+//
+//   coach_message   — the chat transcript. `photo_ids` is a JSON array of
+//                     progress_photo ids the user attached to THAT message
+//                     (never more than 3). It is deliberately NOT a foreign
+//                     key: deleting a photo must not rewrite or cascade
+//                     into the conversation — the message just shows that
+//                     the photo is gone.
+//   coach_memory    — durable facts the coach was told to remember across
+//                     conversations (a goal, an injury, a split). Readable
+//                     and deletable one by one from the app; clearing the
+//                     conversation does NOT clear memory, and vice versa.
+//   progress_photo  — one row per stored photo. `file_path` is RELATIVE to
+//                     the app's document directory (e.g.
+//                     'progress-photos/<id>.jpg'), never an absolute URI:
+//                     on iOS the container path changes between installs/
+//                     updates, so an absolute path would silently dangle.
+//                     The files themselves are NOT in JSON backups.
+//   coach_setting   — tiny key/value store (the one-time "your messages go
+//                     to an AI service" acknowledgement).
+// ═══════════════════════════════════════════════════════════════════════
+export const SCHEMA_V11_SQL = `
+CREATE TABLE IF NOT EXISTS coach_message (
+  id          TEXT PRIMARY KEY,
+  role        TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+  text        TEXT NOT NULL,
+  created_at  INTEGER NOT NULL,
+  photo_ids   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_coach_message_created ON coach_message (created_at);
+
+CREATE TABLE IF NOT EXISTS coach_memory (
+  id          TEXT PRIMARY KEY,
+  text        TEXT NOT NULL,
+  created_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS progress_photo (
+  id          TEXT PRIMARY KEY,
+  file_path   TEXT NOT NULL,
+  taken_at    INTEGER NOT NULL,
+  note        TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_progress_photo_taken ON progress_photo (taken_at);
+
+CREATE TABLE IF NOT EXISTS coach_setting (
+  key    TEXT PRIMARY KEY,
+  value  TEXT NOT NULL
+);
+`;

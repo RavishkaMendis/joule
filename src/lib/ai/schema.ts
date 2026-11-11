@@ -27,6 +27,18 @@
 // it.
 // ═══════════════════════════════════════════════════════════════════════
 
+import { NUTRIENT_IDS } from '../nutrients';
+
+/**
+ * Micronutrients per 100 g as the model reports them — keys are EXACTLY the
+ * registry ids in `../nutrients` (each in that nutrient's own unit). Every
+ * key is optional: absent/null means "not printed / not knowable", which
+ * downstream is UNKNOWN, never zero. Typed as a plain record because the
+ * model is untrusted — `mapToPendingEntry.sanitizeMicros` is what narrows
+ * it to registry ids with finite, non-negative, physically possible values.
+ */
+export type FoodEstimateMicros = Record<string, number | null | undefined>;
+
 /** One food item as the model reports it, before unit conversion/validation. */
 export type FoodEstimateItem = {
   name: string;
@@ -38,12 +50,26 @@ export type FoodEstimateItem = {
   fat_per_100g: number;
   confidence: 'exact' | 'high' | 'medium' | 'low';
   assumptions: string;
+  /** Optional — label OCR transcribes what is printed; photo paths estimate. See `FoodEstimateMicros`. */
+  micros_per_100g?: FoodEstimateMicros | null;
 };
 
 /** Top-level shape of every structured response used by this app. */
 export type StructuredFoodResponse = {
   items: FoodEstimateItem[];
 };
+
+/**
+ * The micros object as a schema node: one optional number per registry id.
+ * Built from `NUTRIENT_IDS` so the schema, the prompts and the UI can never
+ * disagree about a nutrient's key. No `required` list on purpose — and
+ * `schemaConverter` then turns each optional key into a nullable one and
+ * lists every key in `required`, which is what OpenAI strict mode demands.
+ */
+const MICROS_PER_100G_SCHEMA = {
+  type: 'object',
+  properties: Object.fromEntries(NUTRIENT_IDS.map((id) => [id, { type: 'number' }])),
+} as const;
 
 /** The food-estimate contract above, as a JSON Schema node (see the file header for the dialect). */
 export const FOOD_RESPONSE_SCHEMA = {
@@ -63,6 +89,7 @@ export const FOOD_RESPONSE_SCHEMA = {
           fat_per_100g: { type: 'number' },
           confidence: { type: 'string', enum: ['exact', 'high', 'medium', 'low'] },
           assumptions: { type: 'string' },
+          micros_per_100g: MICROS_PER_100G_SCHEMA,
         },
         required: [
           'name',
@@ -107,7 +134,10 @@ function isFoodEstimateItem(value: unknown): value is FoodEstimateItem {
     typeof v.carbs_per_100g === 'number' &&
     typeof v.fat_per_100g === 'number' &&
     (v.confidence === 'exact' || v.confidence === 'high' || v.confidence === 'medium' || v.confidence === 'low') &&
-    typeof v.assumptions === 'string'
+    typeof v.assumptions === 'string' &&
+    // Optional and deliberately lenient: a malformed micros blob must cost
+    // the item its micros (sanitizeMicros drops it), never the whole response.
+    (v.micros_per_100g === undefined || v.micros_per_100g === null || typeof v.micros_per_100g === 'object')
   );
 }
 

@@ -55,7 +55,7 @@ import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, radii, spacing } from '../lib/theme';
 import { resolveCaptureDate } from '../lib/dateNav';
-import { computeScanGuideRect } from '../lib/scanGuide';
+import { computeScanGuideRect, placeGuideInPreview, type GuidePlacement } from '../lib/scanGuide';
 import { getDatabase } from '../lib/db';
 import { ConfirmSheet } from '../components/ConfirmSheet';
 import type { PendingEntry } from '../lib/pendingEntry';
@@ -103,6 +103,11 @@ export function LabelScanScreen() {
   const insets = useSafeAreaInsets();
   const { width: viewportWidth, height: viewportHeight } = useWindowDimensions();
   const scanGuide = computeScanGuideRect(viewportWidth, viewportHeight, insets);
+  // The camera preview's real size, measured — not the window's. The guide is
+  // laid out centred inside this view, and the crop is computed from where it
+  // actually is. Null until the first layout (and a capture before that sends
+  // the full frame, which is the safe fallback).
+  const [previewSize, setPreviewSize] = useState<{ width: number; height: number } | null>(null);
   const [permission, requestPermission] = useCameraPermissions();
   const [phase, setPhase] = useState<CapturePhase>(INITIAL_CAPTURE_PHASE);
   const [cameraRef, setCameraRef] = useState<CameraView | null>(null);
@@ -171,10 +176,10 @@ export function LabelScanScreen() {
   }, [finishActiveJob]);
 
   const processPhoto = useCallback(
-    async (photo: CapturedPhoto) => {
+    async (photo: CapturedPhoto, guide?: GuidePlacement) => {
       setPhase(toProcessingDraft(photo));
       const db = await getDatabase();
-      const input: CaptureJobInput = { kind: 'label_ocr', photoUri: photo.uri, photoBase64: photo.base64 };
+      const input: CaptureJobInput = { kind: 'label_ocr', photoUri: photo.uri, ...(guide ? { guide } : {}) };
       const job = submitJob(db, date, input);
       setActiveJobId(job.id);
     },
@@ -184,25 +189,29 @@ export function LabelScanScreen() {
   const handleCapture = useCallback(async () => {
     if (!cameraRef) return;
     try {
-      const photo: CameraCapturedPicture = await cameraRef.takePictureAsync({ base64: true, quality: 0.7 });
-      if (!photo.base64) return;
-      await processPhoto({ uri: photo.uri, base64: photo.base64 });
+      // No base64 — the job runner crops and downsizes from the file.
+      const photo: CameraCapturedPicture = await cameraRef.takePictureAsync({ quality: 0.7 });
+      // Record where the guide sat so the runner can crop to it. The mapping to
+      // real photo pixels happens there, against the decoded image's actual size
+      // (ai/imagePrep.ts → scanGuide.mapGuideToPhotoCrop), and falls back to the
+      // full frame if it cannot be done reliably.
+      const guide = previewSize ? placeGuideInPreview(previewSize.width, previewSize.height, scanGuide) : undefined;
+      await processPhoto({ uri: photo.uri }, guide);
     } catch {
       // Capture failed transiently — stay put so the user can just try
       // the shutter again rather than bouncing to an error screen.
     }
-  }, [cameraRef, processPhoto]);
+  }, [cameraRef, processPhoto, previewSize, scanGuide]);
 
   const handlePickFromGallery = useCallback(async () => {
+    // A gallery pick was not framed against the guide, so it is never cropped
+    // — only downsized by the runner.
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
-      base64: true,
       quality: 0.7,
     });
     if (result.canceled || result.assets.length === 0) return;
-    const asset = result.assets[0];
-    if (!asset.base64) return;
-    await processPhoto({ uri: asset.uri, base64: asset.base64 });
+    await processPhoto({ uri: result.assets[0].uri });
   }, [processPhoto]);
 
   if (!isAiConfigured()) {
@@ -284,13 +293,19 @@ export function LabelScanScreen() {
   }
 
   // Dimmed scrim with a clear window around `scanGuide`, built from plain
-  // views (no new native dependency, no crop): a full-width band above
-  // and below the guide, plus a row that scrims the left/right of it.
-  // The guide is still just a framing aid — the whole camera frame is
-  // captured and sent to the model either way (see file header), so the
-  // hint below says "fill the frame", never anything implying a crop.
+  // views: a full-width band above and below the guide, plus a row that
+  // scrims the left/right of it. The two bands are equal flex, so the guide
+  // is exactly centred — which is what `placeGuideInPreview` assumes when
+  // the captured photo is cropped to it. The hint says so: the box is a
+  // real crop now, not just a framing aid.
   return (
-    <View style={styles.screen}>
+    <View
+      style={styles.screen}
+      onLayout={(e) => {
+        const { width, height } = e.nativeEvent.layout;
+        setPreviewSize((prev) => (prev && prev.width === width && prev.height === height ? prev : { width, height }));
+      }}
+    >
       <CameraView style={StyleSheet.absoluteFill} facing="back" ref={setCameraRef} />
       <View style={styles.overlay}>
         <View style={[styles.scrimBand, { paddingTop: insets.top + spacing.lg }]}>
@@ -304,7 +319,7 @@ export function LabelScanScreen() {
         </View>
 
         <View style={[styles.scrimBand, { paddingBottom: insets.bottom + spacing.lg }]}>
-          <CaptureHint>Fill the frame with the panel</CaptureHint>
+          <CaptureHint>Fit the panel inside the box — we crop to it</CaptureHint>
 
           <View style={styles.spacer} />
 

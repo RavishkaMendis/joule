@@ -95,13 +95,23 @@ export const ATWATER_TOLERANCE_FRACTION = 0.2;
 /** Absolute kcal floor beneath which a disagreement is never flagged, regardless of percentage. See module doc for why small entries need this. */
 export const ATWATER_TOLERANCE_FLOOR_KCAL = 50;
 
-/** The macro/energy figures needed to cross-check one entry — whatever unit basis the caller is checking at (per-100g, per-serving, or an absolute logged quantity), as long as all four are on the SAME basis. */
+/**
+ * The macro/energy figures needed to cross-check one entry — whatever unit basis the caller is checking at (per-100g, per-serving, or an absolute logged quantity), as long as every figure is on the SAME basis.
+ *
+ * `alcohol_g`, `polyols_g` and `fiber_g` are OPTIONAL refinements, not required inputs: absent (or null) means "this source did not say", which adds nothing to the expected energy — exactly what the check did before they existed — and never turns a checkable entry into an unknown one. They exist because three real kinds of honest label otherwise look like a unit error: a beer (alcohol is 7 kcal/g and appears in none of P/C/F), a "sugar free" bar (sugar alcohols are ~2.4 kcal/g, not 4), and a high-fibre cereal (fibre is ~2 kcal/g and is carried in or beside "carbohydrate" depending on the country's label convention).
+ */
 export type AtwaterInput = {
   kcal: number | null | undefined;
   protein_g: number | null | undefined;
   carbs_g: number | null | undefined;
   fat_g: number | null | undefined;
+  alcohol_g?: number | null;
+  polyols_g?: number | null;
+  fiber_g?: number | null;
 };
+
+/** Which optional energy terms actually contributed (were present and > 0). Drives the wording of the note. */
+export type AtwaterTerms = { alcohol: boolean; polyols: boolean; fiber: boolean };
 
 export type AtwaterCheckResult =
   | {
@@ -115,6 +125,7 @@ export type AtwaterCheckResult =
       expectedKcal: number;
       diffKcal: number;
       toleranceKcal: number;
+      terms?: AtwaterTerms;
     }
   | {
       /** Stated energy and macro-derived energy disagree by more than tolerance — a fact to surface, never to silently correct. */
@@ -123,6 +134,7 @@ export type AtwaterCheckResult =
       expectedKcal: number;
       diffKcal: number;
       toleranceKcal: number;
+      terms?: AtwaterTerms;
     };
 
 // ── THE FACTORS THEMSELVES LIVE IN THE ENGINE ──────────────────────────
@@ -155,20 +167,51 @@ export {
   expectedKcalFromMacros,
 } from '../engine/atwater';
 
+/** kcal per gram of ethanol (the Atwater general factor; FSANZ's 29 kJ/g is 6.9). */
+export const KCAL_PER_G_ALCOHOL = 7;
+
+/** kcal per gram of sugar alcohol (polyols) — FSANZ's 10 kJ/g. Not the 4 kcal/g of sugar. */
+export const KCAL_PER_G_POLYOL = 2.4;
+
+/** kcal per gram of dietary fibre — FSANZ's 8 kJ/g. */
+export const KCAL_PER_G_FIBER = 2;
+
 /** `max(20% of expectedKcal, 50 kcal)` — see module doc for the justification of both numbers. */
 export function atwaterToleranceKcal(expectedKcal: number): number {
   return Math.max(ATWATER_TOLERANCE_FRACTION * expectedKcal, ATWATER_TOLERANCE_FLOOR_KCAL);
 }
 
+function positiveOrZero(v: number | null | undefined): number {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0;
+}
+
 /**
  * Cross-checks one entry's stated energy against what its own macros
  * imply. Pure, synchronous, no knowledge of where the entry came from —
- * every input path (barcode/OFF, label OCR, meal photo, voice, AFCD,
- * saved foods, manual entry, pot ingredients) can call this identically.
+ * every input path (barcode/OFF, label OCR, meal photo, AFCD, saved foods,
+ * manual entry, pot ingredients) can call this identically.
  *
- * `status: 'unknown'` whenever any of the four figures is missing/
+ * `status: 'unknown'` whenever any of the four core figures is missing/
  * non-finite — see module doc: incomplete data is not the same as
  * disagreeing data, and must never be reported as either.
+ *
+ * ── The two label conventions (why there are two candidates) ───────────
+ * Australian panels print "carbohydrate" as AVAILABLE carbohydrate: fibre
+ * and sugar alcohols sit beside it, not inside it. US-style panels (a lot
+ * of Open Food Facts rows are imports) print TOTAL carbohydrate, with
+ * fibre and sugar alcohols inside it. The same four printed numbers mean
+ * different energy under each convention, and a record does not say which
+ * it follows. So the expected energy is taken under whichever convention
+ * lands closer to the stated figure:
+ *
+ *   additive:  4P + 4C + 9F + 7·alcohol + 2·fibre + 2.4·polyols
+ *   inclusive: 4P + 4·(C − fibre − polyols) + 9F + 7·alcohol + 2·fibre + 2.4·polyols
+ *
+ * This is NOT a wider tolerance: the tolerance is still max(20%, 50 kcal)
+ * of the expected figure, and the two candidates coincide whenever fibre
+ * and polyols are zero or absent. It only stops an honest panel being
+ * judged under the wrong country's convention. A 4x unit error is still
+ * hundreds of kcal from both.
  */
 export function checkAtwaterConsistency(input: AtwaterInput): AtwaterCheckResult {
   const { kcal, protein_g, carbs_g, fat_g } = input;
@@ -190,24 +233,45 @@ export function checkAtwaterConsistency(input: AtwaterInput): AtwaterCheckResult
     return { status: 'unknown' };
   }
 
-  const expectedKcal = expectedKcalFromMacros(protein_g, carbs_g, fat_g);
+  const alcohol = positiveOrZero(input.alcohol_g);
+  const polyols = positiveOrZero(input.polyols_g);
+  const fiber = positiveOrZero(input.fiber_g);
+  const terms: AtwaterTerms = { alcohol: alcohol > 0, polyols: polyols > 0, fiber: fiber > 0 };
+
+  const extrasKcal =
+    KCAL_PER_G_ALCOHOL * alcohol + KCAL_PER_G_POLYOL * polyols + KCAL_PER_G_FIBER * fiber;
+  const additive = expectedKcalFromMacros(protein_g, carbs_g, fat_g) + extrasKcal;
+  const inclusive =
+    expectedKcalFromMacros(protein_g, Math.max(0, carbs_g - fiber - polyols), fat_g) + extrasKcal;
+  const expectedKcal = Math.abs(kcal - additive) <= Math.abs(kcal - inclusive) ? additive : inclusive;
+
   const diffKcal = kcal - expectedKcal;
   const toleranceKcal = atwaterToleranceKcal(expectedKcal);
 
   if (Math.abs(diffKcal) <= toleranceKcal) {
-    return { status: 'ok', statedKcal: kcal, expectedKcal, diffKcal, toleranceKcal };
+    return { status: 'ok', statedKcal: kcal, expectedKcal, diffKcal, toleranceKcal, terms };
   }
-  return { status: 'mismatch', statedKcal: kcal, expectedKcal, diffKcal, toleranceKcal };
+  return { status: 'mismatch', statedKcal: kcal, expectedKcal, diffKcal, toleranceKcal, terms };
 }
 
 /**
- * The one neutral, factual sentence surfaced for a mismatch (PRD §10: no
- * red, no guilt — this is information, never an accusation). Never
- * states which figure is "right"; both the stated and macro-derived
- * numbers are shown so the human — not the app — decides which to keep.
+ * The one neutral, factual note surfaced for a mismatch (PRD §10: no red,
+ * no guilt — information, never an accusation). It says WHAT doesn't add
+ * up (both numbers, and the sum that produced the expected one) and WHAT
+ * to do about it, and never claims which figure is right: the human, not
+ * the app, decides. The formula names only the terms that were actually
+ * counted, so "4P+4C+9F" is never printed for a sum that included alcohol.
  */
 export function formatAtwaterNote(result: Extract<AtwaterCheckResult, { status: 'mismatch' }>): string {
   const stated = Math.round(result.statedKcal);
   const expected = Math.round(result.expectedKcal);
-  return `Stated energy is ${stated} kcal, but protein/carbs/fat add up to about ${expected} kcal.`;
+  const t = result.terms;
+  const formula =
+    '4P+4C+9F' + (t?.alcohol ? '+7×alcohol' : '') + (t?.fiber ? '+2×fibre' : '') + (t?.polyols ? '+2.4×sugar alcohol' : '');
+  const lead = `Calories don't match the macros: ${formula} ≈ ${expected} kcal, but this entry says ${stated} kcal.`;
+  const hint =
+    result.statedKcal < result.expectedKcal
+      ? "Check the label's kJ figure (kcal = kJ ÷ 4.184)."
+      : 'Alcohol, sugar alcohols and fibre carry energy too — if it has any, check the label.';
+  return `${lead} ${hint}`;
 }
