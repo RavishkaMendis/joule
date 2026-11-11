@@ -116,7 +116,6 @@
 
 import { useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -129,8 +128,9 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
-import { surfaceCard } from '../lib/cardStyle';
+import { colors, fonts, macroColors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
+import * as haptics from '../lib/haptics';
+import { Button, Card, Pill } from './ui';
 import type { ConfirmSheetProps, EntryConfidence, PendingEntry, QuickAddPreset } from '../lib/pendingEntry';
 import {
   applyGramsEdit,
@@ -560,6 +560,7 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, fallbackActio
       });
       committed = true;
       setCommittedEver(true);
+      haptics.success();
 
       // foodRepo.addEntry triggers intakeRepo.recomputeDay itself — do not
       // call it again here.
@@ -598,7 +599,9 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, fallbackActio
       <View style={[styles.screen, { paddingTop: insets.top }]}>
         <View style={styles.header}>
           <View style={styles.titleRow}>
-            <Text style={styles.title}>Confirm entries</Text>
+            <Text style={styles.title} accessibilityRole="header">
+              Confirm entries
+            </Text>
             <Text style={styles.itemCount}>{itemCountLabel}</Text>
           </View>
 
@@ -615,7 +618,7 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, fallbackActio
           <MealTypeSelector value={mealType} onChange={setMealType} />
 
           {isMultiItem && (
-            <View style={styles.mealNameCard}>
+            <Card style={styles.mealNameCard}>
               <Text style={styles.mealNameLabel}>Meal name</Text>
               <TextInput
                 style={styles.mealNameInput}
@@ -625,7 +628,7 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, fallbackActio
                 placeholderTextColor={colors.textTertiary}
                 accessibilityLabel="Meal name — shown as one row on Today, expandable to its components"
               />
-            </View>
+            </Card>
           )}
         </View>
 
@@ -669,37 +672,25 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, fallbackActio
             </View>
           )}
           <View style={styles.actionsRow}>
-            <Pressable
+            <Button
+              label={committedEver ? 'Close' : 'Cancel'}
+              variant="secondary"
               onPress={onCancel}
-              style={({ pressed }) => [styles.cancelButton, pressed && styles.cancelButtonPressed]}
-              accessibilityRole="button"
-            >
-              <Text style={styles.cancelText}>{committedEver ? 'Close' : 'Cancel'}</Text>
-            </Pressable>
+              style={styles.cancelButton}
+            />
             {/* ⚠️ `committedEver` disables the primary action for good —
                 see `canSubmitConfirm` for all three refusal reasons. Cancel
                 is relabelled "Close" under the same condition, because once
-                the rows are written it is the only correct exit. */}
-            <Pressable
+                the rows are written it is the only correct exit. While
+                saving the button shows its spinner rather than a dimmed
+                label; `loading` already makes it inert. */}
+            <Button
+              label={saving ? 'Saving…' : `Log ${rows.length || ''}`.trim()}
               onPress={() => void handleConfirm()}
-              disabled={!submitEnabled}
-              style={({ pressed }) => [
-                styles.confirmButton,
-                pressed && submitEnabled && styles.confirmButtonPressed,
-                !submitEnabled && styles.confirmButtonDisabled,
-              ]}
-              accessibilityRole="button"
-              accessibilityState={{ disabled: !submitEnabled, busy: saving }}
-            >
-              {saving ? (
-                <View style={styles.confirmLoadingRow}>
-                  <ActivityIndicator size="small" color={colors.background} />
-                  <Text style={styles.confirmText}>Saving…</Text>
-                </View>
-              ) : (
-                <Text style={styles.confirmText}>{`Log ${rows.length || ''}`.trim()}</Text>
-              )}
-            </Pressable>
+              disabled={!submitEnabled && !saving}
+              loading={saving}
+              style={styles.confirmButton}
+            />
           </View>
         </View>
       </View>
@@ -761,7 +752,7 @@ function EntryRow({
   const showEffectiveGrams = isServingMode ? Number.isFinite(baselineGrams) : activeMultiplier !== 1 && Number.isFinite(baselineGrams);
 
   return (
-    <View style={styles.card}>
+    <Card style={styles.card}>
       <View style={styles.cardHeader}>
         <TextInput
           style={styles.nameInput}
@@ -777,24 +768,21 @@ function EntryRow({
 
       {/*
         "Save for next time" sits with the NAME, not at the bottom of the
-        row (2026-09-26).
+        row (2026-09-26) — and it must stay above the numbers.
 
         ⚠️ This control already existed and already worked — it was simply
-        never seen. It used to render last, after Grams / kcal / Protein /
-        Carbs / Fat, i.e. below the fold behind the sheet's pinned
-        Cancel/Log footer. The sheet is a fast confirm whose numbers are
-        normally already right, so nothing ever gave the user a reason to
-        scroll — a control past the last number is a control that does not
-        exist in practice. That is why the owner's library held exactly one
-        food despite the acquisition path being fully built.
+        never seen. It used to render last, below the fold behind the
+        sheet's pinned footer. The sheet is a fast confirm whose numbers are
+        normally already right, so nothing gave the user a reason to scroll
+        — a control past the last number is a control that does not exist in
+        practice. That is why the owner's library held exactly one food
+        despite the acquisition path being fully built.
 
-        The name is the row's IDENTITY ("what is this thing"), and saving
-        for later is an identity-level decision — it does not depend on
-        today's grams. So it belongs beside the name, where the eye already
-        is, and not beside the numbers. The hint names the destination out
-        loud because the Foods screen is no longer a tab (see
-        navigation.ts) and would otherwise be nowhere the user has ever
-        been.
+        The name is the row's IDENTITY, and saving for later is an
+        identity-level decision — it does not depend on today's grams. The
+        hint names the destination out loud because the Foods screen is no
+        longer a tab (see navigation.ts). confirmSavePlacement.test.tsx pins
+        the order.
       */}
       <View style={styles.saveRow}>
         <View style={styles.saveText}>
@@ -803,8 +791,11 @@ function EntryRow({
         </View>
         <Switch
           value={row.saveToMyFoods}
-          onValueChange={onToggleSave}
-          trackColor={{ true: colors.accent, false: colors.border }}
+          onValueChange={(v) => {
+            haptics.selection();
+            onToggleSave(v);
+          }}
+          trackColor={{ true: colors.accent, false: colors.borderStrong }}
         />
       </View>
 
@@ -822,57 +813,48 @@ function EntryRow({
       {atwater.status === 'mismatch' && (
         <View style={styles.atwaterNote}>
           <Text style={styles.atwaterNoteText}>{formatAtwaterNote(atwater)}</Text>
-          <Pressable
+          <Button
+            label={`Use ${Math.round(atwater.expectedKcal)} kcal instead`}
+            variant="ghost"
+            size="sm"
             onPress={() => onChangeField('kcal', String(Math.round(atwater.expectedKcal)))}
-            accessibilityRole="button"
-            accessibilityLabel={`Use the macro-derived ${Math.round(atwater.expectedKcal)} kcal instead of the stated ${Math.round(atwater.statedKcal)} kcal`}
-            hitSlop={4}
-            style={({ pressed }) => [styles.atwaterButton, pressed && styles.atwaterButtonPressed]}
-          >
-            <Text style={styles.atwaterButtonText}>Use {Math.round(atwater.expectedKcal)} kcal instead</Text>
-          </Pressable>
+            accessibilityHint={`Replaces the stated ${Math.round(atwater.statedKcal)} kcal with the macro-derived figure`}
+            style={styles.atwaterButton}
+          />
         </View>
       )}
 
-      {/* Serving ⇄ grams unit toggle (task brief complaint #1) — only
-          rendered when the source actually resolved a serving basis (OFF's
-          serving_size/serving_quantity). A row with no servingBasis shows
-          nothing here at all, so the ordinary grams-only flow is visually
-          identical to before this feature existed. */}
+      {/* Serving ⇄ grams unit toggle — only rendered when the source
+          actually resolved a serving basis (OFF's serving_size /
+          serving_quantity). A row with no servingBasis shows nothing here,
+          so the ordinary grams-only flow is unchanged. */}
       {row.servingBasis && (
         <View style={styles.unitToggleRow}>
-          <Pressable
-            onPress={onToggleUnit}
-            accessibilityRole="button"
-            accessibilityLabel={isServingMode ? 'Switch to grams' : 'Switch to servings'}
-            hitSlop={4}
-            style={({ pressed }) => [styles.unitToggleChip, pressed && styles.unitToggleChipPressed]}
-          >
-            <Text style={styles.unitToggleText}>{isServingMode ? 'Servings' : 'Grams'} ⇄</Text>
-          </Pressable>
+          <Pill label={`${isServingMode ? 'Servings' : 'Grams'} ⇄`} onPress={onToggleUnit} />
         </View>
       )}
 
       <View style={styles.multiplierRow}>
         {MULTIPLIER_OPTIONS.map((option) => {
           const active = Math.abs(activeMultiplier - option.value) < 1e-9;
-          // A ×1 chip renders quiet (no fill, dim text) so a row nobody
-          // adjusts looks the same as it always did — only an actually
-          // active non-1 multiplier draws attention to itself. In serving
-          // mode ×1 still means "1 serving" (the meaningful default), not
-          // "no adjustment", but the visual treatment stays identical —
-          // quiet is quiet regardless of what unit ×1 represents.
+          // The ×1 default stays visually quiet even when active, so a
+          // normal one-item log with no adjustment looks like the sheet
+          // always did; any other active chip is highlighted.
           const isQuietDefault = option.value === 1;
           return (
             <Pressable
               key={option.label}
-              onPress={() => onChangeMultiplier(option.value)}
+              onPress={() => {
+                haptics.selection();
+                onChangeMultiplier(option.value);
+              }}
               accessibilityRole="button"
               accessibilityLabel={
                 isServingMode
                   ? `Set quantity to ${option.label} servings`
                   : `Set quantity to ${option.label}`
               }
+              accessibilityState={{ selected: active }}
               hitSlop={4}
               style={({ pressed }) => [
                 styles.multiplierChip,
@@ -892,14 +874,14 @@ function EntryRow({
             </Pressable>
           );
         })}
-        {showEffectiveGrams && (
-          <Text style={styles.effectiveGrams}>
-            {isServingMode
-              ? formatServingQuantity(activeMultiplier, row.grams, row.servingBasis?.label)
-              : `${MULTIPLIER_OPTIONS.find((o) => Math.abs(activeMultiplier - o.value) < 1e-9)?.label ?? `×${activeMultiplier}`} = ${Math.round(row.grams)}g`}
-          </Text>
-        )}
       </View>
+      {showEffectiveGrams && (
+        <Text style={styles.effectiveGrams}>
+          {isServingMode
+            ? formatServingQuantity(activeMultiplier, row.grams, row.servingBasis?.label)
+            : `${MULTIPLIER_OPTIONS.find((o) => Math.abs(activeMultiplier - o.value) < 1e-9)?.label ?? `×${activeMultiplier}`} = ${Math.round(row.grams)}g`}
+        </Text>
+      )}
 
       <View style={styles.fieldRow}>
         <Field label="Grams" value={Number.isFinite(row.grams) ? String(row.grams) : ''} onChange={onChangeGrams} />
@@ -908,35 +890,27 @@ function EntryRow({
       <View style={styles.fieldRow}>
         <Field
           label="Protein g"
+          dot={macroColors.protein}
           value={Number.isFinite(row.protein_g) ? String(Math.round(row.protein_g)) : ''}
           onChange={(v) => onChangeField('protein_g', v)}
         />
         <Field
           label="Carbs g"
+          dot={macroColors.carbs}
           value={Number.isFinite(row.carbs_g) ? String(Math.round(row.carbs_g)) : ''}
           onChange={(v) => onChangeField('carbs_g', v)}
         />
         <Field
           label="Fat g"
+          dot={macroColors.fat}
           value={Number.isFinite(row.fat_g) ? String(Math.round(row.fat_g)) : ''}
           onChange={(v) => onChangeField('fat_g', v)}
           last
         />
       </View>
 
-      {/* The "Save for next time" control is no longer here — see its
-          comment beside the name field above for why it moved. */}
-      {removable && (
-        <Pressable
-          onPress={onRemove}
-          accessibilityRole="button"
-          hitSlop={8}
-          style={({ pressed }) => [styles.removeButton, pressed && styles.removeButtonPressed]}
-        >
-          <Text style={styles.removeText}>Remove</Text>
-        </Pressable>
-      )}
-    </View>
+      {removable && <Button label="Remove" variant="ghost" size="sm" onPress={onRemove} style={styles.removeButton} />}
+    </Card>
   );
 }
 
@@ -945,12 +919,15 @@ function Field({
   value,
   onChange,
   last,
+  dot,
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
-  /** Suppresses the internal divider on the grid's rightmost cell. */
+  /** Drops the trailing divider on the rightmost field of a row. */
   last?: boolean;
+  /** A macro's data hue, drawn as a legend dot beside its label. Decoration only. */
+  dot?: string;
 }) {
   /**
    * What the user has typed so far, held only while this field has focus.
@@ -986,7 +963,10 @@ function Field({
 
   return (
     <View style={[styles.field, !last && styles.fieldDivider]}>
-      <Text style={styles.fieldLabel}>{label}</Text>
+      <View style={styles.fieldLabelRow}>
+        {dot !== undefined && <View style={[styles.fieldDot, { backgroundColor: dot }]} />}
+        <Text style={styles.fieldLabel}>{label}</Text>
+      </View>
       <TextInput
         style={styles.fieldInput}
         value={resolveNumericFieldText(draft, value)}
@@ -1022,24 +1002,10 @@ function AddItemFooter({
       <Text style={styles.addItemLabel}>Missed something?</Text>
       <View style={styles.quickAddRow}>
         {QUICK_ADD_PRESETS.map((preset) => (
-          <Pressable
-            key={preset.id}
-            onPress={() => onAddQuickAdd(preset)}
-            accessibilityRole="button"
-            accessibilityLabel={`Add ${preset.label}`}
-            style={({ pressed }) => [styles.quickAddChip, pressed && styles.quickAddChipPressed]}
-          >
-            <Text style={styles.quickAddChipText}>+ {preset.label}</Text>
-          </Pressable>
+          <Pill key={preset.id} label={`+ ${preset.label}`} onPress={() => onAddQuickAdd(preset)} />
         ))}
       </View>
-      <Pressable
-        onPress={onAddManual}
-        accessibilityRole="button"
-        style={({ pressed }) => [styles.addCustomButton, pressed && styles.addCustomButtonPressed]}
-      >
-        <Text style={styles.addCustomText}>+ Add custom item</Text>
-      </Pressable>
+      <Button label="Add custom item" variant="secondary" size="sm" onPress={onAddManual} style={styles.addCustomButton} />
     </View>
   );
 }
@@ -1054,27 +1020,9 @@ function AddItemFooter({
 function MealTypeSelector({ value, onChange }: { value: MealType; onChange: (t: MealType) => void }) {
   return (
     <View style={styles.mealTypeRow}>
-      {MEAL_TYPES.map((t) => {
-        const active = t === value;
-        return (
-          <Pressable
-            key={t}
-            onPress={() => onChange(t)}
-            accessibilityRole="button"
-            accessibilityLabel={`Set meal type to ${MEAL_TYPE_LABEL[t]}`}
-            accessibilityState={{ selected: active }}
-            style={({ pressed }) => [
-              styles.mealTypeChip,
-              active && styles.mealTypeChipActive,
-              pressed && styles.mealTypeChipPressed,
-            ]}
-          >
-            <Text style={[styles.mealTypeChipText, active && styles.mealTypeChipTextActive]}>
-              {MEAL_TYPE_LABEL[t]}
-            </Text>
-          </Pressable>
-        );
-      })}
+      {MEAL_TYPES.map((t) => (
+        <Pill key={t} label={MEAL_TYPE_LABEL[t]} selected={t === value} onPress={() => onChange(t)} />
+      ))}
     </View>
   );
 }
@@ -1089,8 +1037,8 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
   },
   header: {
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.lg,
+    paddingHorizontal: spacing.gutter,
+    paddingTop: spacing.md,
   },
   titleRow: {
     flexDirection: 'row',
@@ -1105,101 +1053,60 @@ const styles = StyleSheet.create({
   itemCount: {
     ...type.caption,
     ...numeric,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
   },
   fallbackBanner: {
-    backgroundColor: colors.surfaceAlt,
-    borderRadius: radii.sm,
-    padding: spacing.md,
+    backgroundColor: colors.accentSubtle,
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.cozy,
     marginBottom: spacing.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.accent,
+    minHeight: minTouchTarget,
+    justifyContent: 'center',
   },
   fallbackBannerPressed: {
-    backgroundColor: colors.border,
+    backgroundColor: colors.surfaceRaised,
   },
   fallbackText: {
-    ...type.body,
+    ...type.label,
     color: colors.accent,
   },
   mealTypeRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: spacing.xs,
+    gap: spacing.sm,
     marginBottom: spacing.md,
   },
-  mealTypeChip: {
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
-    paddingHorizontal: spacing.md,
-    borderRadius: radii.pill,
-    backgroundColor: 'transparent',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  mealTypeChipActive: {
-    backgroundColor: colors.surfaceAlt,
-    borderColor: colors.accent,
-  },
-  mealTypeChipPressed: {
-    backgroundColor: colors.surface,
-  },
-  mealTypeChipText: {
-    ...type.caption,
-    color: colors.textSecondary,
-  },
-  // Selected = accent BORDER + text-brightness fill, never accent text.
-  // design/Confirm.dc.html draws both this row and the multiplier row this
-  // way, and the same rule holds on Today: the accent colour marks the
-  // one active control, it does not colour the label of whatever happens
-  // to be selected — otherwise "selected" and "tappable link" read alike.
-  mealTypeChipTextActive: {
-    color: colors.text,
-    fontWeight: '600',
-  },
-  // design/Confirm.dc.html: the meal name is a `surface` card with the
-  // 11px uppercase label INSIDE it, not a label floating above a field.
-  // It is the one thing on this sheet that names a group of rows, so it
-  // takes the same card treatment the entry cards below it take — same
-  // surface step, distinguished by position and by the label rather than
-  // by a second elevation.
   mealNameCard: {
-    ...surfaceCard,
-    marginBottom: spacing.md,
+    marginBottom: spacing.xs,
+    padding: spacing.cozy,
   },
   mealNameLabel: {
     ...type.sectionLabel,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
     marginBottom: spacing.xs,
   },
   mealNameInput: {
     ...type.bodyStrong,
     color: colors.text,
-    // No fill of its own: the card provides the surface step, and the
-    // artboard draws the name as plain text on it rather than as a
-    // second nested field.
+    padding: 0,
     paddingVertical: spacing.xs,
   },
   list: {
     flex: 1,
   },
   listContent: {
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.md,
+    paddingHorizontal: spacing.gutter,
+    paddingTop: spacing.sm,
     paddingBottom: spacing.lg,
   },
   emptyText: {
     ...type.body,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
     paddingVertical: spacing.lg,
   },
-  // The shared primitive, not a hand-rolled copy of it — this was
-  // byte-identical to `surfaceCard` while `mealNameCard` below already
-  // spread it, so one "correct" edit to `surfaceCard` would have moved
-  // only half this sheet's cards.
   card: {
-    ...surfaceCard,
-    marginBottom: spacing.sm,
+    marginBottom: spacing.cozy,
   },
   cardHeader: {
     flexDirection: 'row',
@@ -1207,197 +1114,163 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   nameInput: {
-    ...type.bodyStrong,
+    ...type.h3,
     color: colors.text,
     flex: 1,
+    padding: 0,
     paddingVertical: spacing.xs,
   },
   confidenceBadge: {
     alignItems: 'flex-end',
   },
-  // Outline pill: a neutral (non-tinted) border always, text colour carries
-  // the confidence tier — so a low-confidence badge is never mistaken for
-  // an alert (a coloured border would read as a status light).
+  /** Tinted by `colors.confidence[tier]` at the call site: the ladder is brightness, never hue. */
   confidenceText: {
     ...type.small,
+    fontFamily: fonts.medium,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderColor: colors.borderStrong,
     borderRadius: radii.pill,
     paddingHorizontal: spacing.sm,
     paddingVertical: 2,
     overflow: 'hidden',
   },
   assumptions: {
-    ...type.small,
+    ...type.caption,
     color: colors.textSecondary,
-    marginTop: spacing.xs,
-    fontStyle: 'italic',
+    marginTop: spacing.sm,
   },
   atwaterNote: {
     backgroundColor: colors.surfaceAlt,
-    borderRadius: radii.sm,
-    padding: spacing.sm,
+    borderRadius: radii.md,
+    padding: spacing.cozy,
     marginTop: spacing.sm,
     gap: spacing.xs,
   },
   atwaterNoteText: {
-    ...type.small,
+    ...type.caption,
     color: colors.textSecondary,
   },
   atwaterButton: {
     alignSelf: 'flex-start',
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
-  },
-  atwaterButtonPressed: {
-    opacity: 0.6,
-  },
-  atwaterButtonText: {
-    ...type.caption,
-    color: colors.accent,
-    fontWeight: '600',
+    paddingHorizontal: spacing.sm,
   },
   unitToggleRow: {
     flexDirection: 'row',
     marginTop: spacing.sm,
   },
-  unitToggleChip: {
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
-    paddingHorizontal: spacing.sm,
-    borderRadius: radii.pill,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  unitToggleChipPressed: {
-    backgroundColor: colors.surfaceAlt,
-  },
-  unitToggleText: {
-    ...type.caption,
-    color: colors.accent,
-    fontWeight: '600',
-  },
   multiplierRow: {
     flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radii.btn,
+    padding: spacing.xs,
     gap: spacing.xs,
-    marginTop: spacing.sm,
+    marginTop: spacing.cozy,
   },
   multiplierChip: {
-    minWidth: minTouchTarget,
+    flex: 1,
     minHeight: minTouchTarget,
-    paddingHorizontal: spacing.sm,
-    borderRadius: radii.pill,
+    borderRadius: radii.sm,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'transparent',
   },
   multiplierChipActive: {
-    backgroundColor: colors.surfaceAlt,
+    backgroundColor: colors.accentSubtle,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.accent,
   },
   multiplierChipPressed: {
-    backgroundColor: colors.surface,
+    backgroundColor: colors.surfaceRaised,
   },
   multiplierChipText: {
-    ...type.caption,
+    ...type.label,
     ...numeric,
     color: colors.textSecondary,
   },
   multiplierChipTextActive: {
     color: colors.text,
-    fontWeight: '600',
+    fontFamily: fonts.semibold,
   },
   multiplierChipTextQuiet: {
     color: colors.textTertiary,
   },
   effectiveGrams: {
-    ...type.small,
+    ...type.caption,
     ...numeric,
     color: colors.textSecondary,
-    marginLeft: spacing.xs,
+    marginTop: spacing.sm,
   },
-  // "Mini stat grid" (Confirm.dc.html): the row reads as one grouped card
-  // with internal hairline dividers between cells, not floating chips —
-  // the grouping is what signals "these numbers are derived from the same
-  // item," matching the mock.
+  /** The numbers sit in one raised tile per row, with hairlines only BETWEEN fields. */
   fieldRow: {
     flexDirection: 'row',
     backgroundColor: colors.surfaceAlt,
     borderRadius: radii.btn,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
     marginTop: spacing.sm,
     overflow: 'hidden',
   },
   field: {
     flex: 1,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.xs,
+    paddingHorizontal: spacing.cozy,
+    paddingVertical: spacing.sm,
   },
   fieldDivider: {
     borderRightWidth: StyleSheet.hairlineWidth,
-    borderRightColor: colors.border,
+    borderRightColor: colors.borderStrong,
+  },
+  fieldLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs + 2,
+    marginBottom: spacing.xs,
+  },
+  fieldDot: {
+    width: 6,
+    height: 6,
+    borderRadius: radii.pill,
   },
   fieldLabel: {
     ...type.sectionLabel,
-    color: colors.textTertiary,
-    marginBottom: spacing.xs,
+    color: colors.textSecondary,
   },
   fieldInput: {
-    ...type.body,
-    ...numeric,
+    ...type.figureSm,
     color: colors.text,
     padding: 0,
   },
-  // Sits directly under the name/confidence header, above the numbers.
-  // `marginTop: spacing.xs` (not `md`) so it groups visually with the name
-  // it belongs to rather than floating between the name and the macros.
+  /** Sits above the numbers: see the comment at its render site. */
   saveRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     gap: spacing.sm,
-    marginTop: spacing.xs,
-    minHeight: minTouchTarget * 0.8,
+    marginTop: spacing.sm,
+    paddingHorizontal: spacing.cozy,
+    paddingVertical: spacing.sm,
+    minHeight: minTouchTarget,
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radii.btn,
   },
   saveText: {
     flex: 1,
   },
   saveLabel: {
-    ...type.body,
+    ...type.label,
     color: colors.text,
   },
-  // Names the destination rather than describing the feature. The Foods
-  // screen stopped being a tab on 2026-09-26, so "Saved" is a place the
-  // user has never been — saying where it lives is the whole point of
-  // this line (and the same reason InputMethodMenu's Saved row exists).
   saveHint: {
     ...type.small,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
   },
   removeButton: {
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
+    alignSelf: 'flex-start',
     marginTop: spacing.xs,
-    borderRadius: radii.sm,
-  },
-  removeButtonPressed: {
-    backgroundColor: colors.surface,
-  },
-  removeText: {
-    ...type.caption,
-    color: colors.textSecondary,
   },
   addItemSection: {
     marginTop: spacing.sm,
     marginBottom: spacing.md,
   },
   addItemLabel: {
-    ...type.caption,
-    color: colors.textTertiary,
+    ...type.sectionLabel,
+    color: colors.textSecondary,
     marginBottom: spacing.sm,
   },
   quickAddRow: {
@@ -1405,54 +1278,27 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: spacing.sm,
   },
-  quickAddChip: {
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
-    paddingHorizontal: spacing.md,
-    borderRadius: radii.pill,
-    backgroundColor: colors.surfaceAlt,
-  },
-  quickAddChipPressed: {
-    backgroundColor: colors.border,
-  },
-  quickAddChipText: {
-    ...type.caption,
-    color: colors.text,
-  },
   addCustomButton: {
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
+    alignSelf: 'flex-start',
     marginTop: spacing.sm,
   },
-  addCustomButtonPressed: {
-    opacity: 0.6,
-  },
-  addCustomText: {
-    ...type.body,
-    color: colors.accent,
-  },
-  // Column, not row: the save-error banner above is full-width and the
-  // two buttons below it keep the old right-aligned row (actionsRow).
+  /** The pinned footer: a raised surface rather than a hairline-separated strip. */
   actions: {
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.gutter,
     paddingTop: spacing.md,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
-    backgroundColor: colors.background,
+    backgroundColor: colors.surface,
+    borderTopLeftRadius: radii.lg,
+    borderTopRightRadius: radii.lg,
   },
   actionsRow: {
     flexDirection: 'row',
-    justifyContent: 'flex-end',
     gap: spacing.sm,
   },
-  // Neutral chrome, not an alarm colour — see the render site for why this
-  // is stated plainly rather than styled as a warning. A hairline box and
-  // full-strength body text is already louder than anything else in the
-  // sheet, which is the right amount for "your food is not in the log".
+  /** A failed save is stated plainly in the neutral tone — a defect report, not a verdict. */
   saveError: {
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.textSecondary,
-    borderRadius: radii.sm,
+    borderRadius: radii.md,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
     marginBottom: spacing.md,
@@ -1462,39 +1308,9 @@ const styles = StyleSheet.create({
     color: colors.text,
   },
   cancelButton: {
-    minHeight: minTouchTarget,
-    paddingHorizontal: spacing.md,
-    justifyContent: 'center',
-    borderRadius: radii.sm,
-  },
-  cancelButtonPressed: {
-    backgroundColor: colors.surface,
-  },
-  cancelText: {
-    ...type.body,
-    color: colors.textSecondary,
+    flex: 1,
   },
   confirmButton: {
-    minHeight: minTouchTarget,
-    backgroundColor: colors.accent,
-    paddingHorizontal: spacing.lg,
-    justifyContent: 'center',
-    borderRadius: radii.sm,
-  },
-  confirmButtonPressed: {
-    opacity: 0.85,
-  },
-  confirmButtonDisabled: {
-    opacity: 0.4,
-  },
-  confirmText: {
-    ...type.bodyStrong,
-    ...numeric,
-    color: colors.background,
-  },
-  confirmLoadingRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.xs,
+    flex: 2,
   },
 });

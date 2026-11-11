@@ -6,8 +6,12 @@
 // is the moment restore matters most and the user will not think to go
 // hunting in Settings for it."
 //
+// Friends installing Joule fresh are the common case, so the primary action
+// is "Get started" and restore is the quiet second option — but still one
+// tap away, because this is the moment restore matters most.
+//
 // This is the ONLY place restore is offered before a profile exists —
-// SettingsScreen's "Restore from file" (for later, e.g. switching phones
+// Settings → Backup & export's "Restore from a backup file" (for later, e.g. switching phones
 // after already re-onboarding, or recovering from a bad edit) reuses the
 // same restoreFromSnapshot + confirmation copy, just reached from a
 // different entry point once a profile already exists.
@@ -18,13 +22,15 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { File } from 'expo-file-system';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, radii, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
+import { Button, Card } from '../components/ui';
 import { parseSnapshot } from '../lib/backup/snapshot';
 import { restoreFromSnapshot } from '../lib/backup/restore';
 
@@ -89,31 +95,44 @@ export function RestoreOfferScreen() {
   return (
     <View style={styles.screen}>
       <ScrollView contentContainerStyle={styles.content}>
-        <Text style={styles.header}>Welcome</Text>
+        <View style={styles.mark}>
+          <Ionicons name="flash" size={28} color={colors.onAccent} />
+        </View>
+        <Text style={styles.header} accessibilityRole="header">
+          Welcome to Joule
+        </Text>
         <Text style={styles.subtitle}>
-          If you've used this app before and have a backup file, you can restore your food log, weight
-          history, and targets now. Otherwise, start fresh — you can always restore a backup later from
-          Settings.
+          Joule works out how much energy you actually burn from what you eat and how your weight moves, then sets
+          your targets from that.
         </Text>
 
-        <Pressable
+        <Card style={styles.points}>
+          <Point icon="create-outline" text="Eight quick questions, about a minute." />
+          <Point icon="restaurant-outline" text="Log food in a few taps: scan, snap or search." />
+          <Point icon="stats-chart-outline" text="Your number sharpens as you log. Missed days never count against you." />
+        </Card>
+
+        <Button label="Get started" onPress={startFresh} disabled={busy} fullWidth style={styles.primary} />
+        <Button
+          label={busy ? 'Working…' : 'I have a backup file'}
+          variant="ghost"
           onPress={() => void handleRestore()}
           disabled={busy}
-          style={({ pressed }) => [styles.primaryButton, pressed && styles.buttonPressed, busy && styles.buttonDisabled]}
-          accessibilityRole="button"
-        >
-          <Text style={styles.primaryButtonText}>{busy ? 'Working…' : 'Restore from a backup'}</Text>
-        </Pressable>
-
-        <Pressable
-          onPress={startFresh}
-          disabled={busy}
-          style={({ pressed }) => [styles.secondaryButton, pressed && styles.buttonPressed, busy && styles.buttonDisabled]}
-          accessibilityRole="button"
-        >
-          <Text style={styles.secondaryButtonText}>Start fresh</Text>
-        </Pressable>
+          fullWidth
+          accessibilityHint="Restores your food log, weights and targets from a Joule backup"
+        />
       </ScrollView>
+    </View>
+  );
+}
+
+function Point({ icon, text }: { icon: keyof typeof Ionicons.glyphMap; text: string }) {
+  return (
+    <View style={styles.point}>
+      <View style={styles.pointIcon}>
+        <Ionicons name={icon} size={18} color={colors.accent} />
+      </View>
+      <Text style={styles.pointText}>{text}</Text>
     </View>
   );
 }
@@ -126,45 +145,51 @@ const styles = StyleSheet.create({
   content: {
     flexGrow: 1,
     justifyContent: 'center',
-    padding: spacing.lg,
+    paddingHorizontal: spacing.gutter,
+    paddingVertical: spacing.xl,
+  },
+  mark: {
+    width: 56,
+    height: 56,
+    borderRadius: radii.lg,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: spacing.lg,
   },
   header: {
-    ...type.h1,
+    ...type.title,
     color: colors.text,
-    marginBottom: spacing.md,
+    marginBottom: spacing.cozy,
   },
   subtitle: {
     ...type.body,
     color: colors.textSecondary,
+    marginBottom: spacing.lg,
+  },
+  points: {
+    gap: spacing.md,
     marginBottom: spacing.xl,
   },
-  primaryButton: {
-    backgroundColor: colors.accent,
-    borderRadius: radii.md,
-    paddingVertical: spacing.md,
+  point: {
+    flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: spacing.sm,
+    gap: spacing.cozy,
   },
-  primaryButtonText: {
-    ...type.bodyStrong,
-    color: colors.background,
-  },
-  secondaryButton: {
-    backgroundColor: colors.surface,
-    borderRadius: radii.md,
-    paddingVertical: spacing.md,
+  pointIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: radii.sm,
+    backgroundColor: colors.accentSubtle,
     alignItems: 'center',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    justifyContent: 'center',
   },
-  secondaryButtonText: {
-    ...type.body,
+  pointText: {
+    ...type.bodySm,
     color: colors.text,
+    flex: 1,
   },
-  buttonPressed: {
-    opacity: 0.85,
-  },
-  buttonDisabled: {
-    opacity: 0.5,
+  primary: {
+    marginBottom: spacing.sm,
   },
 });

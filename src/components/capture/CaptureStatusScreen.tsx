@@ -14,8 +14,9 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import type { ReactNode } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { colors, radii, spacing, type } from '../../lib/theme';
+import { StyleSheet, Text, View } from 'react-native';
+import { colors, spacing, type } from '../../lib/theme';
+import { Button } from '../ui';
 
 type Action = { label: string; onPress: () => void; variant?: 'primary' | 'secondary' };
 
@@ -31,21 +32,20 @@ export function CaptureStatusScreen({ title, message, actions, children }: Props
   return (
     <View style={styles.screen}>
       <View style={styles.card}>
-        <Text style={styles.title}>{title}</Text>
+        <Text style={styles.title} accessibilityRole="header">
+          {title}
+        </Text>
         <Text style={styles.subtitle}>{message}</Text>
         {children}
         <View style={styles.actions}>
           {actions.map((action) => (
-            <Pressable
+            <Button
               key={action.label}
+              label={action.label}
+              variant={action.variant === 'secondary' ? 'secondary' : 'primary'}
               onPress={action.onPress}
-              style={action.variant === 'secondary' ? styles.secondaryButton : styles.primaryButton}
-              accessibilityRole="button"
-            >
-              <Text style={action.variant === 'secondary' ? styles.secondaryButtonText : styles.primaryButtonText}>
-                {action.label}
-              </Text>
-            </Pressable>
+              fullWidth
+            />
           ))}
         </View>
       </View>
@@ -60,11 +60,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   card: {
-    padding: spacing.xl,
+    paddingHorizontal: spacing.gutter,
     gap: spacing.md,
   },
   title: {
-    ...type.h2,
+    ...type.title,
     color: colors.text,
   },
   subtitle: {
@@ -72,25 +72,7 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
   },
   actions: {
-    gap: spacing.xs,
+    gap: spacing.sm,
     marginTop: spacing.md,
-  },
-  primaryButton: {
-    backgroundColor: colors.accent,
-    borderRadius: radii.sm,
-    paddingVertical: spacing.sm,
-    alignItems: 'center',
-  },
-  primaryButtonText: {
-    ...type.bodyStrong,
-    color: colors.background,
-  },
-  secondaryButton: {
-    paddingVertical: spacing.sm,
-    alignItems: 'center',
-  },
-  secondaryButtonText: {
-    ...type.body,
-    color: colors.textSecondary,
   },
 });

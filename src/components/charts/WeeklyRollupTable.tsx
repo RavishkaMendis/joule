@@ -129,8 +129,6 @@ const styles = StyleSheet.create({
   headerRow: {
     flexDirection: 'row',
     paddingBottom: spacing.xs,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
   },
   headerCell: {
     ...type.sectionLabel,
@@ -141,12 +139,12 @@ const styles = StyleSheet.create({
   // #1f1f1f (surfaceAlt) row rule vs. its #2c2c2e (border) header rule.
   dataRow: {
     flexDirection: 'row',
-    paddingVertical: spacing.xs,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.surfaceAlt,
+    paddingVertical: spacing.sm,
+    // Space instead of a rule between rows; alternate rows are not tinted
+    // because a row's number colour already carries the quality signal.
   },
   dataRowLast: {
-    borderBottomWidth: 0,
+    paddingBottom: 0,
   },
   cell: {
     ...type.caption,

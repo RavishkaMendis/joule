@@ -13,6 +13,7 @@ import { View, Text, StyleSheet } from 'react-native';
 import Svg, { Rect } from 'react-native-svg';
 import { colors, spacing, type } from '../../lib/theme';
 import { chartCard } from './chartCard';
+import { useChartWidth } from './chartWidth';
 import { StatFigure } from '../StatFigure';
 import { linearScale } from '../../lib/chartScale';
 import type { DayOfWeekPoint } from '../../lib/analytics/dayOfWeekPattern';
@@ -26,6 +27,7 @@ const CHART_PADDING = { top: 12, bottom: 16, left: 8, right: 8 };
 const BAR_GAP = 6;
 
 export function DayOfWeekChart({ pattern, height = 150 }: Props) {
+  const width = useChartWidth();
   const withData = pattern.filter((p) => p.avgKcal !== null);
 
   if (withData.length === 0) {
@@ -37,7 +39,6 @@ export function DayOfWeekChart({ pattern, height = 150 }: Props) {
     );
   }
 
-  const width = 320;
   const plotWidth = width - CHART_PADDING.left - CHART_PADDING.right;
   const plotHeight = height - CHART_PADDING.top - CHART_PADDING.bottom;
 
@@ -70,9 +71,9 @@ export function DayOfWeekChart({ pattern, height = 150 }: Props) {
               y={y}
               width={barWidth}
               height={barHeight}
-              fill={colors.neutral}
-              opacity={0.85}
-              rx={2}
+              fill={colors.accent}
+              opacity={0.9}
+              rx={4}
             />
           );
         })}

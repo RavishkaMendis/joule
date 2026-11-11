@@ -10,6 +10,7 @@
 
 import { Pressable, Text, View, StyleSheet } from 'react-native';
 import { colors, radii, spacing, type, minTouchTarget } from '../lib/theme';
+import * as haptics from '../lib/haptics';
 import type { Confounder } from '../engine/types';
 
 /**
@@ -47,8 +48,11 @@ export function ConfounderChips({ selected, onSelect }: Props) {
           return (
             <Pressable
               key={c.value}
-              onPress={() => onSelect(active ? null : c.value)}
-              style={[styles.chip, active && styles.chipActive]}
+              onPress={() => {
+                haptics.selection();
+                onSelect(active ? null : c.value);
+              }}
+              style={({ pressed }) => [styles.chip, active && styles.chipActive, pressed && !active && styles.chipPressed]}
               hitSlop={8}
               accessibilityRole="button"
               accessibilityState={{ selected: active }}
@@ -63,12 +67,10 @@ export function ConfounderChips({ selected, onSelect }: Props) {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    marginTop: spacing.lg,
-  },
+  container: {},
   hint: {
     ...type.caption,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
     marginBottom: spacing.sm,
   },
   row: {
@@ -77,20 +79,24 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   chip: {
+    backgroundColor: colors.surfaceAlt,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderColor: colors.borderStrong,
     borderRadius: radii.pill,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
     minHeight: minTouchTarget,
     justifyContent: 'center',
   },
+  chipPressed: {
+    backgroundColor: colors.surfaceRaised,
+  },
   chipActive: {
-    backgroundColor: colors.surfaceAlt,
+    backgroundColor: colors.accentSubtle,
     borderColor: colors.accent,
   },
   chipText: {
-    ...type.caption,
+    ...type.label,
     color: colors.textSecondary,
   },
   chipTextActive: {

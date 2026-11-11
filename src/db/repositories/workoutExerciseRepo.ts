@@ -12,13 +12,17 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import type { Database } from '../database';
-import type { ExerciseRow, ExerciseCategory, ExerciseEquipment } from '../types';
+import type { ExerciseRow, ExerciseCategory, ExerciseEquipment, ExerciseType } from '../types';
+import { duplicateName } from '../../lib/training/exerciseType';
 
 export type NewExercise = {
   id: string;
   name: string;
   category?: ExerciseCategory | null;
   equipment?: ExerciseEquipment | null;
+  /** Comma-separated secondary muscle tags (see lib/training/exerciseType.ts). */
+  secondary_muscles?: string | null;
+  exercise_type?: ExerciseType;
 };
 
 /** Every exercise (seeded + custom), grouped for display by category then name. */
@@ -60,8 +64,15 @@ export async function listArchivedExercises(db: Database): Promise<ExerciseRow[]
  */
 export async function addCustomExercise(db: Database, exercise: NewExercise): Promise<ExerciseRow> {
   await db.runAsync(
-    `INSERT INTO exercise (id, name, category, equipment, is_custom) VALUES (?, ?, ?, ?, 1)`,
-    [exercise.id, exercise.name, exercise.category ?? null, exercise.equipment ?? null]
+    `INSERT INTO exercise (id, name, category, equipment, is_custom, secondary_muscles, exercise_type) VALUES (?, ?, ?, ?, 1, ?, ?)`,
+    [
+      exercise.id,
+      exercise.name,
+      exercise.category ?? null,
+      exercise.equipment ?? null,
+      exercise.secondary_muscles ?? null,
+      exercise.exercise_type ?? 'weight_reps',
+    ]
   );
   const row = await getExercise(db, exercise.id);
   if (!row) throw new Error(`addCustomExercise: failed to read back exercise ${exercise.id}`);
@@ -94,6 +105,8 @@ export type ExerciseUsage = {
   programSlots: number;
   /** Workout sessions that hold it as an exercise slot (schema v12), even with no sets logged yet. */
   sessionSlots: number;
+  /** Saved routines (schema v13) that include it. Same foreign-key reasoning as the others. */
+  routineSlots: number;
 };
 
 /** How many rows point at this exercise, so a delete can be refused with a reason instead of throwing an FK error. */
@@ -110,7 +123,11 @@ export async function countExerciseUsage(db: Database, exerciseId: string): Prom
     'SELECT COUNT(*) AS n FROM workout_session_exercise WHERE exercise_id = ?',
     [exerciseId]
   );
-  return { sets: sets?.n ?? 0, programSlots: slots?.n ?? 0, sessionSlots: sessionSlots?.n ?? 0 };
+  const routineSlots = await db.getFirstAsync<{ n: number }>(
+    'SELECT COUNT(*) AS n FROM routine_exercise WHERE exercise_id = ?',
+    [exerciseId]
+  );
+  return { sets: sets?.n ?? 0, programSlots: slots?.n ?? 0, sessionSlots: sessionSlots?.n ?? 0, routineSlots: routineSlots?.n ?? 0 };
 }
 
 /**
@@ -161,10 +178,10 @@ export async function deleteCustomExercise(db: Database, id: string): Promise<vo
   }
 
   const usage = await countExerciseUsage(db, id);
-  if (usage.sets > 0 || usage.programSlots > 0 || usage.sessionSlots > 0) {
+  if (usage.sets > 0 || usage.programSlots > 0 || usage.sessionSlots > 0 || usage.routineSlots > 0) {
     throw new Error(
       `deleteCustomExercise: ${id} is still referenced by ${usage.sets} logged set(s), ` +
-        `${usage.programSlots} program slot(s) and ${usage.sessionSlots} workout slot(s). ` +
+        `${usage.programSlots} program slot(s), ${usage.sessionSlots} workout slot(s) and ${usage.routineSlots} routine slot(s). ` +
         `Hide it instead (setExerciseArchived) — deleting it would take that history with it.`
     );
   }
@@ -186,11 +203,25 @@ export async function deleteCustomExercise(db: Database, id: string): Promise<vo
 export async function updateCustomExercise(
   db: Database,
   id: string,
-  patch: { name: string; category: ExerciseCategory | null; equipment: ExerciseEquipment | null }
+  patch: {
+    name: string;
+    category: ExerciseCategory | null;
+    equipment: ExerciseEquipment | null;
+    secondary_muscles?: string | null;
+    exercise_type?: ExerciseType;
+  }
 ): Promise<ExerciseRow> {
+  const existing = await getExercise(db, id);
   const result = await db.runAsync(
-    'UPDATE exercise SET name = ?, category = ?, equipment = ? WHERE id = ? AND is_custom = 1',
-    [patch.name, patch.category, patch.equipment, id]
+    'UPDATE exercise SET name = ?, category = ?, equipment = ?, secondary_muscles = ?, exercise_type = ? WHERE id = ? AND is_custom = 1',
+    [
+      patch.name,
+      patch.category,
+      patch.equipment,
+      patch.secondary_muscles !== undefined ? patch.secondary_muscles : existing?.secondary_muscles ?? null,
+      patch.exercise_type ?? existing?.exercise_type ?? 'weight_reps',
+      id,
+    ]
   );
   if (result.changes !== 1) {
     throw new Error(`updateCustomExercise: no custom exercise ${id} to update — it is seeded (reference data) or does not exist.`);
@@ -222,4 +253,27 @@ export async function listVisibleExerciseNames(db: Database, exceptId?: string):
     [exceptId ?? '']
   );
   return rows.map((r) => r.name);
+}
+
+/**
+ * Copy any exercise (built-in or custom) into a new CUSTOM one the owner can
+ * edit: same muscle, equipment, secondary muscles and type, a free
+ * "(copy)" name. This is how a built-in gets changed without touching shared
+ * reference data.
+ */
+export async function duplicateExercise(db: Database, sourceId: string, newId: string): Promise<ExerciseRow> {
+  const source = await getExercise(db, sourceId);
+  if (!source) throw new Error(`duplicateExercise: no exercise ${sourceId}`);
+  const names = await db.getAllAsync<{ name: string }>('SELECT name FROM exercise');
+  return addCustomExercise(db, {
+    id: newId,
+    name: duplicateName(
+      source.name,
+      names.map((n) => n.name)
+    ),
+    category: source.category,
+    equipment: source.equipment,
+    secondary_muscles: source.secondary_muscles,
+    exercise_type: source.exercise_type,
+  });
 }

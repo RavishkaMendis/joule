@@ -18,10 +18,13 @@
 // precision of a narrow band.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { View, Text, Pressable, StyleSheet } from 'react-native';
-import Svg, { Line, Polygon, Polyline } from 'react-native-svg';
+import { View, Text, StyleSheet } from 'react-native';
+import { Button } from '../ui';
+import Svg, { Polygon, Polyline } from 'react-native-svg';
 import { colors, numeric, spacing, type } from '../../lib/theme';
 import { chartCard } from './chartCard';
+import { ChartGrid, CHART_GRID_LEFT } from './ChartGrid';
+import { useChartWidth } from './chartWidth';
 import { StatCard } from '../StatCard';
 import { linearScale, numericExtent, padDomain } from '../../lib/chartScale';
 import { dayOffset } from '../../engine/date';
@@ -44,7 +47,7 @@ type Props = {
   onExplain?: () => void;
 };
 
-const CHART_PADDING = { top: 12, bottom: 12, left: 8, right: 8 };
+const CHART_PADDING = { top: 12, bottom: 12, left: CHART_GRID_LEFT, right: 8 };
 
 function qualityLabel(quality: TDEEResult['dataQuality']): string {
   if (quality === 'seeding') return 'Estimated — collecting data';
@@ -69,6 +72,7 @@ function strapBiasLabel(bias: StrapBiasResult | undefined): string | null {
 }
 
 export function TDEEChart({ series, latest, zeppSeries = [], strapBias, height = 160, onExplain }: Props) {
+  const width = useChartWidth();
   if (series.length === 0 || !latest) {
     return (
       <View style={chartCard.container}>
@@ -78,7 +82,6 @@ export function TDEEChart({ series, latest, zeppSeries = [], strapBias, height =
     );
   }
 
-  const width = 320;
   const plotWidth = width - CHART_PADDING.left - CHART_PADDING.right;
   const plotHeight = height - CHART_PADDING.top - CHART_PADDING.bottom;
 
@@ -142,16 +145,15 @@ export function TDEEChart({ series, latest, zeppSeries = [], strapBias, height =
       scale="display"
     >
       <View style={styles.explainerRow}>
-        <Pressable onPress={onExplain} hitSlop={8} disabled={!onExplain}>
-          <Text style={styles.explainerLink}>How this number works →</Text>
-        </Pressable>
+        {onExplain ? <Button label="How this number works" variant="ghost" size="sm" onPress={onExplain} /> : null}
       </View>
       <Svg width={width} height={height}>
+        <ChartGrid domain={yDomain} yScale={yScale} width={width} right={CHART_PADDING.right} />
         {/* Confidence band (design/Trends.dc.html): a solid surfaceAlt
             wedge, not an accent tint — accent stays reserved for the FAB/
             links/active-tab per theme.ts, and the band's own narrowing
             shape (not a colour) is what carries "always report a range". */}
-        <Polygon points={bandPoints} fill={colors.surfaceAlt} />
+        <Polygon points={bandPoints} fill={colors.accent} opacity={0.16} />
         {/* Zepp reference line: dashed, grey, thinner — visually subordinate
             to the measured line below. Reference-only (PRD §11); never
             drawn with the accent colour so it can't be mistaken for the
@@ -169,8 +171,7 @@ export function TDEEChart({ series, latest, zeppSeries = [], strapBias, height =
         {/* Measured centerline: full-brightness text colour, matching the
             mock — the band shape is the confidence signal, so the line
             itself needn't also claim the app's one accent colour. */}
-        <Polyline points={linePoints} fill="none" stroke={colors.text} strokeWidth={2} />
-        <Line x1={0} y1={height - 1} x2={width} y2={height - 1} stroke={colors.border} strokeWidth={1} />
+        <Polyline points={linePoints} fill="none" stroke={colors.accent} strokeWidth={2.5} strokeLinejoin="round" strokeLinecap="round" />
       </Svg>
       <Text style={styles.qualityLabel}>{qualityLabel(latest.dataQuality)}</Text>
       {latest.dataQuality === 'seeding' && (
@@ -193,14 +194,12 @@ const styles = StyleSheet.create({
   explainerRow: {
     marginTop: spacing.xs,
     marginBottom: spacing.sm,
-  },
-  explainerLink: {
-    ...type.caption,
-    color: colors.accent,
+    alignItems: 'flex-start',
+    marginLeft: -spacing.md,
   },
   qualityLabel: {
     ...type.small,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
     marginTop: spacing.xs,
   },
   biasLabel: {

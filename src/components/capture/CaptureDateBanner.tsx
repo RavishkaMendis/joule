@@ -28,12 +28,12 @@ export function CaptureDateBanner({ date }: { date: string }) {
 
 const styles = StyleSheet.create({
   banner: {
-    ...type.caption,
+    ...type.label,
     color: colors.accent,
     backgroundColor: colors.cameraScrim,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.xs,
-    borderRadius: radii.sm,
+    borderRadius: radii.pill,
     textAlign: 'center',
     overflow: 'hidden',
     marginBottom: spacing.sm,

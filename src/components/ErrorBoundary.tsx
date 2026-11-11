@@ -47,7 +47,7 @@
 
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { colors, minTouchTarget, radii, spacing, type } from '../lib/theme';
+import { colors, radii, spacing, type } from '../lib/theme';
 
 type Props = {
   children: ReactNode;
@@ -117,11 +117,11 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.background,
     justifyContent: 'center',
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.gutter,
     paddingVertical: spacing.xxl,
   },
   title: {
-    ...type.h2,
+    ...type.h1,
     color: colors.text,
     marginBottom: spacing.sm,
   },
@@ -134,27 +134,26 @@ const styles = StyleSheet.create({
     ...type.small,
     color: colors.textTertiary,
     backgroundColor: colors.surface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    borderRadius: radii.sm,
+    borderRadius: radii.md,
     padding: spacing.md,
     marginBottom: spacing.lg,
   },
+  // Deliberately a bare Pressable rather than the Button primitive: this
+  // is the last thing standing when rendering has failed, so it takes no
+  // dependency on haptics or anything else that could throw.
   button: {
-    backgroundColor: colors.surfaceAlt,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    borderRadius: radii.md,
-    minHeight: minTouchTarget,
+    backgroundColor: colors.accent,
+    borderRadius: radii.btn,
+    minHeight: 52,
     alignItems: 'center',
     justifyContent: 'center',
   },
   buttonPressed: {
-    backgroundColor: colors.surface,
+    backgroundColor: colors.accentPressed,
   },
   buttonText: {
-    ...type.bodyStrong,
-    color: colors.text,
+    ...type.button,
+    color: colors.onAccent,
   },
   hint: {
     ...type.caption,

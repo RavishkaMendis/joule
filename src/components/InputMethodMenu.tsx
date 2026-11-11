@@ -27,7 +27,8 @@
 
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { colors, minTouchTarget, radii, spacing, type } from '../lib/theme';
+import { colors, radii, spacing, type } from '../lib/theme';
+import * as haptics from '../lib/haptics';
 import { isAiConfigured } from '../lib/ai/transport';
 
 export type InputMethod = 'saved' | 'meals' | 'pot' | 'barcode' | 'label' | 'photo' | 'manual';
@@ -99,7 +100,10 @@ export function InputMethodMenu({ visible, onSelect, onClose }: Props) {
             return (
               <Pressable
                 key={opt.method}
-                onPress={() => onSelect(opt.method)}
+                onPress={() => {
+                  haptics.selection();
+                  onSelect(opt.method);
+                }}
                 disabled={disabled}
                 style={({ pressed }) => [styles.row, pressed && styles.rowPressed, disabled && styles.rowDisabled]}
                 accessibilityRole="button"
@@ -107,7 +111,9 @@ export function InputMethodMenu({ visible, onSelect, onClose }: Props) {
                 accessibilityLabel={opt.label}
                 accessibilityHint={disabled ? 'Needs the Joule AI proxy' : opt.hint}
               >
-                <Ionicons name={opt.icon} size={22} color={disabled ? colors.textTertiary : colors.text} />
+                <View style={styles.iconTile}>
+                  <Ionicons name={opt.icon} size={22} color={disabled ? colors.textTertiary : colors.accent} />
+                </View>
                 <View style={styles.rowText}>
                   <Text style={[styles.rowLabel, disabled && styles.dimmed]}>{opt.label}</Text>
                   <Text style={styles.rowHint}>{disabled ? 'Needs the Joule AI proxy' : opt.hint}</Text>
@@ -128,32 +134,40 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   sheet: {
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: radii.lg,
-    borderTopRightRadius: radii.lg,
+    backgroundColor: colors.surfaceRaised,
+    borderTopLeftRadius: radii.xl,
+    borderTopRightRadius: radii.xl,
     paddingTop: spacing.sm,
     paddingBottom: spacing.xl,
-    paddingHorizontal: spacing.md,
+    paddingHorizontal: spacing.gutter,
   },
   grabber: {
     alignSelf: 'center',
     width: 36,
     height: 4,
     borderRadius: radii.pill,
-    backgroundColor: colors.border,
+    backgroundColor: colors.borderStrong,
     marginBottom: spacing.md,
   },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.md,
-    minHeight: minTouchTarget,
+    minHeight: 60,
     paddingVertical: spacing.sm,
-    paddingHorizontal: spacing.sm,
+    paddingHorizontal: spacing.xs,
     borderRadius: radii.md,
   },
   rowPressed: {
     backgroundColor: colors.surfaceAlt,
+  },
+  iconTile: {
+    width: 40,
+    height: 40,
+    borderRadius: radii.btn,
+    backgroundColor: colors.surfaceAlt,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   rowDisabled: {
     opacity: 0.55,
@@ -162,14 +176,14 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   rowLabel: {
-    ...type.body,
+    ...type.bodyStrong,
     color: colors.text,
   },
   dimmed: {
     color: colors.textSecondary,
   },
   rowHint: {
-    ...type.small,
-    color: colors.textTertiary,
+    ...type.caption,
+    color: colors.textSecondary,
   },
 });

@@ -9,7 +9,8 @@
 
 import { useEffect, useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { colors, minTouchTarget, radii, spacing, type } from '../lib/theme';
+import { colors, radii, spacing, type } from '../lib/theme';
+import { Button } from './ui';
 
 type Props = {
   visible: boolean;
@@ -58,15 +59,12 @@ export function SaveTemplateSheet({
             style={styles.input}
             autoFocus
           />
-          <Pressable
+          <Button
+            label={saveLabel}
             onPress={() => trimmed.length > 0 && onSave(trimmed)}
             disabled={trimmed.length === 0}
-            style={({ pressed }) => [styles.saveButton, pressed && styles.saveButtonPressed, trimmed.length === 0 && styles.saveButtonDisabled]}
-            accessibilityRole="button"
-            accessibilityLabel={saveLabel}
-          >
-            <Text style={styles.saveButtonText}>{saveLabel}</Text>
-          </Pressable>
+            fullWidth
+          />
         </Pressable>
       </Pressable>
     </Modal>
@@ -80,29 +78,29 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   sheet: {
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: radii.lg,
-    borderTopRightRadius: radii.lg,
+    backgroundColor: colors.surfaceRaised,
+    borderTopLeftRadius: radii.xl,
+    borderTopRightRadius: radii.xl,
     paddingTop: spacing.sm,
     paddingBottom: spacing.xl,
-    paddingHorizontal: spacing.md,
+    paddingHorizontal: spacing.gutter,
   },
   grabber: {
     alignSelf: 'center',
     width: 36,
     height: 4,
     borderRadius: radii.pill,
-    backgroundColor: colors.border,
+    backgroundColor: colors.borderStrong,
     marginBottom: spacing.md,
   },
   title: {
-    ...type.bodyStrong,
+    ...type.h2,
     color: colors.text,
     marginBottom: spacing.xs,
   },
   subtitle: {
     ...type.caption,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
     marginBottom: spacing.md,
   },
   input: {
@@ -111,24 +109,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceAlt,
     borderRadius: radii.btn,
     paddingHorizontal: spacing.md,
-    minHeight: minTouchTarget,
+    minHeight: 52,
     marginBottom: spacing.md,
-  },
-  saveButton: {
-    backgroundColor: colors.accent,
-    borderRadius: radii.btn,
-    minHeight: minTouchTarget,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  saveButtonPressed: {
-    opacity: 0.85,
-  },
-  saveButtonDisabled: {
-    opacity: 0.4,
-  },
-  saveButtonText: {
-    ...type.bodyStrong,
-    color: colors.background,
   },
 });

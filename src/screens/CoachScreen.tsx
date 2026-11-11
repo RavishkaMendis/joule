@@ -333,7 +333,7 @@ export function CoachScreen() {
             accessibilityRole="button"
             accessibilityLabel="Attach progress photos"
             hitSlop={4}
-            style={[styles.iconButton, composerLocked && styles.disabled]}
+            style={({ pressed }) => [styles.iconButton, pressed && styles.pressed, composerLocked && styles.disabled]}
           >
             <Ionicons name={attached.length > 0 ? 'image' : 'image-outline'} size={22} color={colors.accent} />
           </Pressable>
@@ -342,7 +342,7 @@ export function CoachScreen() {
             value={draft}
             onChangeText={setDraft}
             placeholder={composerLocked ? 'Read the note above to start' : 'Ask your coach…'}
-            placeholderTextColor={colors.textSecondary}
+            placeholderTextColor={colors.textTertiary}
             editable={!composerLocked}
             multiline
             maxLength={MAX_USER_MESSAGE_CHARS}
@@ -353,7 +353,11 @@ export function CoachScreen() {
             disabled={composerLocked || busy || draft.trim().length === 0}
             accessibilityRole="button"
             accessibilityLabel="Send message"
-            style={[styles.sendButton, (composerLocked || busy || draft.trim().length === 0) && styles.disabled]}
+            style={({ pressed }) => [
+              styles.sendButton,
+              pressed && styles.sendPressed,
+              (composerLocked || busy || draft.trim().length === 0) && styles.disabled,
+            ]}
           >
             <Ionicons name="arrow-up" size={20} color={colors.onAccent} />
           </Pressable>
@@ -371,7 +375,13 @@ function isoOf(ms: number): string {
 
 function HeaderIcon({ icon, label, onPress }: { icon: keyof typeof Ionicons.glyphMap; label: string; onPress: () => void }) {
   return (
-    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label} hitSlop={4} style={styles.headerIcon}>
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      hitSlop={4}
+      style={({ pressed }) => [styles.headerIcon, pressed && styles.pressed]}
+    >
       <Ionicons name={icon} size={22} color={colors.textSecondary} />
     </Pressable>
   );
@@ -397,7 +407,7 @@ function MessageBubble({ message, photoById }: { message: CoachMessageRow; photo
             })}
           </View>
         ) : null}
-        <Text selectable style={[type.body, styles.text]}>
+        <Text selectable style={[type.body, styles.text, !mine && styles.coachText]}>
           {mine ? message.text : formatReplyText(message.text)}
         </Text>
       </View>
@@ -417,12 +427,22 @@ const styles = StyleSheet.create({
   secondary: { color: colors.textSecondary },
   empty: { paddingTop: spacing.md, gap: spacing.md },
   starters: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  bubbleRow: { marginTop: spacing.sm, flexDirection: 'row' },
+  bubbleRow: { marginTop: spacing.md, flexDirection: 'row' },
   bubbleRowMine: { justifyContent: 'flex-end' },
   bubbleRowCoach: { justifyContent: 'flex-start' },
-  bubble: { maxWidth: '88%', borderRadius: radii.md, paddingHorizontal: spacing.md, paddingVertical: spacing.cozy, gap: spacing.sm },
-  bubbleMine: { backgroundColor: colors.accentSubtle },
-  bubbleCoach: { backgroundColor: colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
+  bubble: { gap: spacing.sm },
+  // The user's words sit in an accent-wash bubble; the coach answers in plain
+  // text blocks on the ground, which read better at length than a bubble.
+  bubbleMine: {
+    maxWidth: '82%',
+    backgroundColor: colors.accentSubtle,
+    borderRadius: radii.lg,
+    borderBottomRightRadius: radii.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.cozy,
+  },
+  bubbleCoach: { maxWidth: '100%', paddingVertical: spacing.xs },
+  coachText: { lineHeight: 25 },
   bubblePhotos: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
   bubbleThumb: { width: THUMB, height: THUMB, borderRadius: radii.sm, backgroundColor: colors.surfaceAlt },
   bubbleThumbGone: { alignItems: 'center', justifyContent: 'center' },
@@ -471,7 +491,7 @@ const styles = StyleSheet.create({
     maxHeight: 140,
     color: colors.text,
     backgroundColor: colors.surfaceAlt,
-    borderRadius: radii.md,
+    borderRadius: radii.lg,
     paddingHorizontal: spacing.md,
     paddingTop: spacing.cozy,
     paddingBottom: spacing.cozy,
@@ -485,5 +505,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   disabled: { opacity: 0.4 },
+  sendPressed: { backgroundColor: colors.accentPressed },
+  pressed: { backgroundColor: colors.surfaceAlt, borderRadius: radii.pill },
   disclaimer: { textAlign: 'center', marginTop: spacing.xs },
 });

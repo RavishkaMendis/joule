@@ -7,12 +7,14 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useEffect, useState } from 'react';
-import { KeyboardAvoidingView, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
-import { colors, numeric, radii, spacing, type } from '../lib/theme';
+import { colors, numeric, spacing, type } from '../lib/theme';
+import * as haptics from '../lib/haptics';
+import { Button, Card, ScreenHeader } from '../components/ui';
 import { getDatabase } from '../lib/db';
 import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
 import { relativeDayLabel } from '../lib/localDate';
@@ -84,37 +86,43 @@ export function WeightEntryScreen() {
       style={styles.screen}
       behavior={MODAL_KEYBOARD_BEHAVIOR}
     >
-      <Text style={styles.title}>Weight — {relativeDayLabel(date)}</Text>
+      <ScreenHeader title="Weight" subtitle={relativeDayLabel(date)} style={styles.header} />
 
-      <View style={styles.inputRow}>
-        <TextInput
-          style={styles.input}
-          value={weightText}
-          onChangeText={setWeightText}
-          keyboardType="decimal-pad"
-          placeholder="0.0"
-          placeholderTextColor={colors.textTertiary}
-          selectTextOnFocus
-          returnKeyType="done"
-          autoFocus
-        />
-        <Text style={styles.unit}>kg</Text>
-      </View>
+      <Card style={styles.card}>
+        <Text style={styles.cardLabel}>Morning weight</Text>
+        <View style={styles.inputRow}>
+          <TextInput
+            style={styles.input}
+            value={weightText}
+            onChangeText={setWeightText}
+            keyboardType="decimal-pad"
+            placeholder="0.0"
+            placeholderTextColor={colors.textTertiary}
+            selectTextOnFocus
+            returnKeyType="done"
+            autoFocus
+            accessibilityLabel="Weight in kilograms"
+          />
+          <Text style={styles.unit}>kg</Text>
+        </View>
+      </Card>
 
-      <ConfounderChips selected={confounder} onSelect={setConfounder} />
+      <Card style={styles.card}>
+        <ConfounderChips selected={confounder} onSelect={setConfounder} />
+      </Card>
 
       <View style={styles.actions}>
-        <Pressable onPress={() => navigation.goBack()} style={styles.cancelButton} accessibilityRole="button">
-          <Text style={styles.cancelText}>Cancel</Text>
-        </Pressable>
-        <Pressable
-          onPress={() => void handleSave()}
-          disabled={!canSave || saving}
-          style={[styles.saveButton, (!canSave || saving) && styles.saveButtonDisabled]}
-          accessibilityRole="button"
-        >
-          <Text style={styles.saveText}>{saving ? 'Saving…' : 'Save'}</Text>
-        </Pressable>
+        <Button label="Cancel" variant="secondary" onPress={() => navigation.goBack()} style={styles.cancelButton} />
+        <Button
+          label={saving ? 'Saving…' : 'Save'}
+          onPress={() => {
+            haptics.success();
+            void handleSave();
+          }}
+          disabled={!canSave && !saving}
+          loading={saving}
+          style={styles.saveButton}
+        />
       </View>
     </KeyboardAvoidingView>
   );
@@ -124,25 +132,32 @@ const styles = StyleSheet.create({
   screen: {
     flex: 1,
     backgroundColor: colors.background,
-    padding: spacing.lg,
+    paddingHorizontal: spacing.gutter,
   },
-  title: {
-    ...type.h2,
-    color: colors.text,
-    marginBottom: spacing.lg,
+  // ScreenHeader brings its own gutter; the screen already has one.
+  header: {
+    paddingHorizontal: 0,
+    paddingBottom: spacing.md,
+  },
+  card: {
+    marginBottom: spacing.sm,
+  },
+  cardLabel: {
+    ...type.caption,
+    color: colors.textSecondary,
   },
   inputRow: {
     flexDirection: 'row',
     alignItems: 'baseline',
     gap: spacing.sm,
+    marginTop: spacing.xs,
   },
   input: {
     ...type.display,
     ...numeric,
     color: colors.text,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
     minWidth: 140,
+    padding: 0,
     paddingVertical: spacing.xs,
   },
   unit: {
@@ -151,30 +166,13 @@ const styles = StyleSheet.create({
   },
   actions: {
     flexDirection: 'row',
-    justifyContent: 'flex-end',
     gap: spacing.sm,
-    marginTop: spacing.xl,
+    marginTop: spacing.lg,
   },
   cancelButton: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: radii.sm,
-  },
-  cancelText: {
-    ...type.body,
-    color: colors.textSecondary,
+    flex: 1,
   },
   saveButton: {
-    backgroundColor: colors.accent,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.sm,
-    borderRadius: radii.sm,
-  },
-  saveButtonDisabled: {
-    opacity: 0.4,
-  },
-  saveText: {
-    ...type.bodyStrong,
-    color: colors.background,
+    flex: 2,
   },
 });

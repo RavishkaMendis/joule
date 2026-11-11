@@ -18,6 +18,8 @@ import { View, Text, StyleSheet } from 'react-native';
 import Svg, { Rect, Line } from 'react-native-svg';
 import { colors, spacing, type } from '../../lib/theme';
 import { chartCard } from './chartCard';
+import { ChartGrid, CHART_GRID_LEFT } from './ChartGrid';
+import { useChartWidth } from './chartWidth';
 import { StatFigure } from '../StatFigure';
 import { linearScale, numericExtent } from '../../lib/chartScale';
 import type { AdherenceDay } from '../../lib/adherenceSeries';
@@ -27,10 +29,11 @@ type Props = {
   height?: number;
 };
 
-const CHART_PADDING = { top: 12, bottom: 12, left: 8, right: 8 };
+const CHART_PADDING = { top: 12, bottom: 12, left: CHART_GRID_LEFT, right: 8 };
 const BAR_GAP = 2;
 
 export function AdherenceChart({ series, height = 140 }: Props) {
+  const width = useChartWidth();
   const loggedCount = series.filter((d) => d.loggedKcal !== null).length;
 
   if (series.length === 0) {
@@ -42,7 +45,6 @@ export function AdherenceChart({ series, height = 140 }: Props) {
     );
   }
 
-  const width = 320;
   const plotWidth = width - CHART_PADDING.left - CHART_PADDING.right;
   const plotHeight = height - CHART_PADDING.top - CHART_PADDING.bottom;
 
@@ -69,6 +71,7 @@ export function AdherenceChart({ series, height = 140 }: Props) {
         <StatFigure value={`${loggedCount}/${series.length}`} unit="days logged" />
       </View>
       <Svg width={width} height={height}>
+        <ChartGrid domain={[0, yMax]} yScale={yScale} width={width} right={CHART_PADDING.right} />
         {targetKcal !== null && (
           <Line
             x1={CHART_PADDING.left}
@@ -97,9 +100,9 @@ export function AdherenceChart({ series, height = 140 }: Props) {
               y={y}
               width={barWidth}
               height={barHeight}
-              fill={colors.neutral}
-              opacity={day.isComplete ? 0.85 : 0.45}
-              rx={2}
+              fill={colors.accent}
+              opacity={day.isComplete ? 0.9 : 0.4}
+              rx={3}
             />
           );
         })}

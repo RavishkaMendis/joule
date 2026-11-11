@@ -25,7 +25,9 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { Pressable, Text, StyleSheet, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { colors, minTouchTarget, radii, spacing, type } from '../lib/theme';
+import * as haptics from '../lib/haptics';
 import { MEAL_TYPE_LABEL } from '../lib/mealType';
 import type { MealType } from '../db/types';
 
@@ -56,7 +58,10 @@ export function MealPrompt({ mealType, onTap, onDismiss, disabled }: Props) {
   return (
     <View style={styles.card}>
       <Pressable
-        onPress={() => onTap(mealType)}
+        onPress={() => {
+          haptics.tap();
+          onTap(mealType);
+        }}
         disabled={disabled}
         style={({ pressed }) => [styles.main, pressed && !disabled && styles.cardPressed, disabled && styles.cardDisabled]}
         accessibilityRole="button"
@@ -74,7 +79,7 @@ export function MealPrompt({ mealType, onTap, onDismiss, disabled }: Props) {
           accessibilityRole="button"
           accessibilityLabel="Hide this suggestion for today"
         >
-          <Text style={styles.dismissText}>×</Text>
+          <Ionicons name="close" size={20} color={colors.textSecondary} />
         </Pressable>
       )}
     </View>
@@ -83,9 +88,9 @@ export function MealPrompt({ mealType, onTap, onDismiss, disabled }: Props) {
 
 const styles = StyleSheet.create({
   card: {
-    marginHorizontal: spacing.lg,
+    marginHorizontal: spacing.gutter,
     backgroundColor: colors.surface,
-    borderRadius: radii.md,
+    borderRadius: radii.lg,
     flexDirection: 'row',
     alignItems: 'stretch',
     overflow: 'hidden',
@@ -100,7 +105,7 @@ const styles = StyleSheet.create({
   main: {
     flex: 1,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.md,
+    paddingVertical: spacing.cozy,
     minHeight: minTouchTarget,
     justifyContent: 'center',
   },
@@ -108,10 +113,6 @@ const styles = StyleSheet.create({
     minWidth: minTouchTarget,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  dismissText: {
-    ...type.h2,
-    color: colors.textSecondary,
   },
   cardPressed: {
     backgroundColor: colors.surfaceAlt,

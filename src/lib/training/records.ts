@@ -164,3 +164,46 @@ export function detectSessionPRs(all: Performance[], sessionId: string): Session
 
   return prs;
 }
+
+// ─── best weight at a rep count ─────────────────────────────────────────
+
+/** The rep counts shown on an exercise's detail screen. */
+export const REP_RECORD_COUNTS = [1, 3, 5, 8, 10, 12] as const;
+
+export type RepRecord = {
+  /** The rep count asked about: the lift had at least this many reps. */
+  reps: number;
+  weightKg: number;
+  /** How many reps that lift actually had (>= `reps`). */
+  actualReps: number;
+  sessionId: string;
+  date: string;
+};
+
+/**
+ * Heaviest weight lifted for AT LEAST n reps, for each n in `counts` (only
+ * those with a record are returned). "At least" is the standard rep-max
+ * reading: a 100 kg x 8 also proves 100 kg for 5. Warm-ups never count, drop
+ * segments do (each really was lifted), and bodyweight (0 kg) has no weight
+ * record. A tie on weight goes to the earlier session — the first time it
+ * was done is when the record was set.
+ */
+export function computeRepRecords(all: Performance[], counts: readonly number[] = REP_RECORD_COUNTS): RepRecord[] {
+  const perfs = working(all).filter((p) => p.weightKg > 0);
+  const out: RepRecord[] = [];
+  for (const n of counts) {
+    let best: Performance | null = null;
+    for (const p of perfs) {
+      if (p.reps < n) continue;
+      if (
+        !best ||
+        p.weightKg > best.weightKg ||
+        (p.weightKg === best.weightKg && p.sessionStartedAt < best.sessionStartedAt)
+      ) {
+        best = p;
+      }
+    }
+    if (best) out.push({ reps: n, weightKg: best.weightKg, actualReps: best.reps, sessionId: best.sessionId, date: best.date });
+  }
+  return out;
+}

@@ -11,9 +11,11 @@
 // tap-for-menu button. See InputMethodMenu.tsx for the remaining paths.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { Pressable, Text, StyleSheet } from 'react-native';
+import { Pressable, StyleSheet } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { colors, radii, spacing } from '../lib/theme';
+import { colors, radii, shadows, spacing } from '../lib/theme';
+import * as haptics from '../lib/haptics';
 
 type Props = {
   /** Tap — opens the input-method menu. */
@@ -29,13 +31,16 @@ export function Fab({ onPress }: Props) {
   const insets = useSafeAreaInsets();
   return (
     <Pressable
-      onPress={onPress}
+      onPress={() => {
+        haptics.tap();
+        onPress();
+      }}
       style={({ pressed }) => [styles.fab, { bottom: spacing.lg + insets.bottom }, pressed && styles.fabPressed]}
       accessibilityRole="button"
       accessibilityLabel="Log food"
       accessibilityHint="Tap to choose an input method"
     >
-      <Text style={styles.plus}>+</Text>
+      <Ionicons name="add" size={32} color={colors.onAccent} />
     </Pressable>
   );
 }
@@ -45,20 +50,16 @@ const SIZE = 56;
 const styles = StyleSheet.create({
   fab: {
     position: 'absolute',
-    right: spacing.lg,
+    right: spacing.gutter,
     width: SIZE,
     height: SIZE,
     borderRadius: radii.pill,
     backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
+    ...shadows.raised,
   },
   fabPressed: {
-    opacity: 0.8,
-  },
-  plus: {
-    fontSize: 32,
-    lineHeight: 36,
-    color: colors.background,
+    backgroundColor: colors.accentPressed,
   },
 });

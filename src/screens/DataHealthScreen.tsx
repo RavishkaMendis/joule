@@ -18,10 +18,11 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { colors, numeric, radii, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
+import { Button, ScreenHeader } from '../components/ui';
 import * as foodRepo from '../db/repositories/foodRepo';
 import * as intakeRepo from '../db/repositories/intakeRepo';
 import { scanFoodEntriesForDataHealth, type DataHealthCategory, type DataHealthFinding } from '../lib/dataHealth';
@@ -158,11 +159,11 @@ export function DataHealthScreen() {
   return (
     <View style={styles.screen}>
       <ScrollView contentContainerStyle={styles.content}>
-        <Text style={styles.header}>Data health</Text>
-        <Text style={styles.intro}>
-          Scans every logged entry for arithmetic that doesn&apos;t add up — including energy figures left too low by a
-          unit-conversion bug that has since been fixed. Nothing changes unless you apply a fix.
-        </Text>
+        <ScreenHeader
+          title="Data health"
+          subtitle="Checks every entry for arithmetic that doesn't add up, including energy left too low by a unit-conversion bug that has since been fixed. Nothing changes unless you apply a fix."
+          style={styles.header}
+        />
 
         <Section title="Maintenance">
           <ActionButton
@@ -272,19 +273,15 @@ function ActionButton({
   compact?: boolean;
 }) {
   return (
-    <Pressable
+    <Button
+      label={label}
       onPress={onPress}
       disabled={disabled}
-      style={({ pressed }) => [
-        styles.actionButton,
-        compact && styles.actionButtonCompact,
-        pressed && styles.actionButtonPressed,
-        disabled && styles.actionButtonDisabled,
-      ]}
-      accessibilityRole="button"
-    >
-      <Text style={styles.actionButtonText}>{label}</Text>
-    </Pressable>
+      variant={compact ? 'secondary' : 'primary'}
+      size={compact ? 'sm' : 'md'}
+      fullWidth
+      style={styles.actionButton}
+    />
   );
 }
 
@@ -294,17 +291,11 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
   },
   content: {
-    padding: spacing.lg,
+    paddingHorizontal: spacing.gutter,
+    paddingBottom: spacing.xxl,
   },
   header: {
-    ...type.h1,
-    color: colors.text,
-    marginBottom: spacing.sm,
-  },
-  intro: {
-    ...type.caption,
-    color: colors.textTertiary,
-    marginBottom: spacing.lg,
+    paddingHorizontal: 0,
   },
   section: {
     marginBottom: spacing.xl,
@@ -331,9 +322,7 @@ const styles = StyleSheet.create({
   },
   card: {
     backgroundColor: colors.surface,
-    borderRadius: radii.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderRadius: radii.lg,
     padding: spacing.md,
     marginTop: spacing.sm,
   },
@@ -375,26 +364,6 @@ const styles = StyleSheet.create({
     color: colors.text,
   },
   actionButton: {
-    backgroundColor: colors.surfaceAlt,
-    borderRadius: radii.md,
-    paddingVertical: spacing.md,
-    paddingHorizontal: spacing.md,
     marginTop: spacing.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  actionButtonCompact: {
-    paddingVertical: spacing.sm,
-  },
-  actionButtonPressed: {
-    backgroundColor: colors.surface,
-  },
-  actionButtonDisabled: {
-    opacity: 0.5,
-  },
-  actionButtonText: {
-    ...type.body,
-    color: colors.text,
-    textAlign: 'center',
   },
 });

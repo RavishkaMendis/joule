@@ -41,7 +41,8 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { colors, radii, spacing, type } from '../lib/theme';
+import { colors, fonts, radii, spacing, type } from '../lib/theme';
+import { Button } from './ui';
 
 type Props = {
   /** Copy only: "today" vs "this day". Never used to decide behaviour. */
@@ -72,15 +73,13 @@ export function DayCompletenessNote({ isToday, isComplete, entryCount, onSetComp
           Joule leaves {dayWord} out of its calorie maths — a partly-logged day would otherwise read as a very low
           one. Your weight reading still counts.
         </Text>
-        <Pressable
+        <Button
+          label="Count this day again"
+          variant="secondary"
+          size="sm"
           onPress={() => onSetComplete(true)}
-          accessibilityRole="button"
-          accessibilityLabel="Count this day again"
-          hitSlop={8}
           style={styles.partialAction}
-        >
-          <Text style={styles.partialActionText}>Count this day again</Text>
-        </Pressable>
+        />
       </View>
     );
   }
@@ -114,12 +113,13 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
-    borderRadius: radii.sm,
+    borderRadius: radii.md,
     padding: spacing.md,
+    marginHorizontal: spacing.gutter,
   },
   partialTitle: {
     ...type.caption,
-    fontWeight: '600' as const,
+    fontFamily: fonts.semibold,
     color: colors.textSecondary,
     marginBottom: spacing.xs,
   },
@@ -128,12 +128,7 @@ const styles = StyleSheet.create({
     color: colors.textTertiary,
   },
   partialAction: {
-    minHeight: 32,
-    justifyContent: 'center',
+    alignSelf: 'flex-start',
     marginTop: spacing.sm,
-  },
-  partialActionText: {
-    ...type.caption,
-    color: colors.accent,
   },
 });

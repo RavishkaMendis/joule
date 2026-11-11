@@ -39,13 +39,13 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useEffect, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import type { PotIngredientDraftParam, RootStackParamList } from '../lib/navigation';
 import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
-import { accentBorderedCard, surfaceCard } from '../lib/cardStyle';
+import { accentBorderedCard } from '../lib/cardStyle';
 import { getDatabase } from '../lib/db';
 import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
 import {
@@ -77,6 +77,7 @@ import {
 } from '../lib/pendingEntry';
 import { IngredientSearchModal, type IngredientSearchResult } from '../components/pot/IngredientSearchModal';
 import { checkAtwaterConsistency, formatAtwaterNote } from '../lib/atwaterCheck';
+import { Button, Card, Pill } from '../components/ui';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'PotCreate'>;
 type Route = RouteProp<RootStackParamList, 'PotCreate'>;
@@ -498,14 +499,12 @@ export function PotCreateScreen() {
             it returns as cooked weights. */}
         {quick && (
           <View style={styles.quickDoor}>
-            <Pressable
+            <Button
+              label="Photograph the cooked pot"
               onPress={() => navigation.navigate('PotIngredientsPhoto', { basis: 'cooked' })}
-              style={({ pressed }) => [styles.quickDoorButton, pressed && styles.rowFooterActionPressed]}
-              accessibilityRole="button"
-              accessibilityLabel="Photograph the finished, cooked pot"
-            >
-              <Text style={styles.quickDoorText}>📷 Photograph the cooked pot</Text>
-            </Pressable>
+              fullWidth
+              accessibilityHint="Photograph the finished, cooked pot"
+            />
             <Text style={styles.quickDoorHint}>
               Take one photo of the finished dish. The model reads roughly what went into it — you check and fix
               every number before saving.
@@ -565,16 +564,13 @@ export function PotCreateScreen() {
             photo that fails still has a way out without leaving this screen.
             The detailed (non-quick) flow never sees this toggle at all. */}
         {quick && (
-          <Pressable
+          <Button
+            label={showWhy ? 'Hide the other ways to add ingredients' : 'Oil, spices, and other ways to add ingredients'}
+            variant="ghost"
+            size="sm"
             onPress={() => setShowWhy((v) => !v)}
-            style={({ pressed }) => [styles.whyToggle, pressed && styles.rowFooterActionPressed]}
-            accessibilityRole="button"
-            accessibilityState={{ expanded: showWhy }}
-          >
-            <Text style={styles.whyToggleText}>
-              {showWhy ? 'Hide the other ways to add ingredients' : 'Why? — oil, spices, and other ways to add ingredients'}
-            </Text>
-          </Pressable>
+            style={styles.whyToggle}
+          />
         )}
 
         {(!quick || showWhy) && (
@@ -583,26 +579,21 @@ export function PotCreateScreen() {
           {/* Passes the pot's own basis, so a quick pot's second photo is read
               as the cooked dish too — the rows must come back in the same
               weight basis as the rest of this pot's ingredients. */}
-          <AddMethodButton
-            label="📷 Photograph"
+          <Button
+            label="Photograph"
+            variant="secondary"
+            size="sm"
+            style={styles.addMethod}
             onPress={() => navigation.navigate('PotIngredientsPhoto', { basis: potBasis })}
           />
-          <AddMethodButton label="🔍 Search" onPress={() => setSearchModalVisible(true)} />
-          <AddMethodButton label="▮ Scan barcode" onPress={() => navigation.navigate('PotBarcodeAdd')} />
+          <Button label="Search" variant="secondary" size="sm" style={styles.addMethod} onPress={() => setSearchModalVisible(true)} />
+          <Button label="Scan barcode" variant="secondary" size="sm" style={styles.addMethod} onPress={() => navigation.navigate('PotBarcodeAdd')} />
         </View>
 
         <Text style={styles.oilLabel}>Cooking oil/ghee — the amount no photo can see:</Text>
         <View style={styles.oilRow}>
           {QUICK_ADD_PRESETS.map((preset) => (
-            <Pressable
-              key={preset.id}
-              onPress={() => addPresetIngredient(preset)}
-              style={({ pressed }) => [styles.oilChip, pressed && styles.oilChipPressed]}
-              accessibilityRole="button"
-              accessibilityLabel={`Add ${preset.label} as an ingredient`}
-            >
-              <Text style={styles.oilChipText}>+ {preset.label}</Text>
-            </Pressable>
+            <Pill key={preset.id} label={`+ ${preset.label}`} onPress={() => addPresetIngredient(preset)} />
           ))}
         </View>
 
@@ -615,14 +606,7 @@ export function PotCreateScreen() {
             this default — the reminder below is the whole point. */}
         <Text style={styles.oilLabel}>Spices add up to very little — a fast, honest default:</Text>
         <View style={styles.oilRow}>
-          <Pressable
-            onPress={() => addPresetIngredient(SPICE_AROMATICS_PRESET)}
-            style={({ pressed }) => [styles.oilChip, pressed && styles.oilChipPressed]}
-            accessibilityRole="button"
-            accessibilityLabel={`Add ${SPICE_AROMATICS_PRESET.label} as an ingredient`}
-          >
-            <Text style={styles.oilChipText}>+ {SPICE_AROMATICS_PRESET.label}</Text>
-          </Pressable>
+          <Pill label={`+ ${SPICE_AROMATICS_PRESET.label}`} onPress={() => addPresetIngredient(SPICE_AROMATICS_PRESET)} />
         </View>
         <Text style={styles.hintSmall}>
           Basis: ~15g of mixed ground spice (turmeric, cumin, coriander, chilli) at ~320 kcal/100g — a rough,
@@ -672,7 +656,7 @@ export function PotCreateScreen() {
           // ever bites; it is not worth a control on every row today.
           const rowBasis = ing.basis ?? potBasis;
           return (
-            <View key={i} style={styles.ingredientCard}>
+            <Card key={i} style={styles.ingredientCard}>
               <View style={styles.ingredientHeaderRow}>
                 <TextInput
                   style={[styles.textInput, styles.ingredientNameInput, styles.ingredientField]}
@@ -737,14 +721,14 @@ export function PotCreateScreen() {
                 return (
                   <View style={styles.atwaterNote}>
                     <Text style={styles.atwaterNoteText}>{formatAtwaterNote(atwater)}</Text>
-                    <Pressable
+                    <Button
+                      label={`Use ${Math.round(atwater.expectedKcal)} kcal instead`}
+                      variant="ghost"
+                      size="sm"
                       onPress={() => handleMacroChange(i, 'kcal', String(Math.round(atwater.expectedKcal)))}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Use the macro-derived ${Math.round(atwater.expectedKcal)} kcal instead of the stated ${Math.round(atwater.statedKcal)} kcal for ${ing.name || 'this ingredient'}`}
-                      style={({ pressed }) => [styles.atwaterButton, pressed && styles.atwaterButtonPressed]}
-                    >
-                      <Text style={styles.atwaterButtonText}>Use {Math.round(atwater.expectedKcal)} kcal instead</Text>
-                    </Pressable>
+                      accessibilityHint={`Use the macro-derived ${Math.round(atwater.expectedKcal)} kcal instead of the stated ${Math.round(atwater.statedKcal)} kcal for ${ing.name || 'this ingredient'}`}
+                      style={styles.atwaterButton}
+                    />
                   </View>
                 );
               })()}
@@ -753,13 +737,13 @@ export function PotCreateScreen() {
                   link every row gets) — scanning is presented as the
                   obvious next step specifically where it matters most. */}
               {ing.confidence === 'low' && canScanThisRow && (
-                <Pressable
+                <Button
+                  label="Scan this label for exact values"
+                  variant="secondary"
+                  size="sm"
                   onPress={() => scanBarcodeForRow(i)}
-                  accessibilityRole="button"
-                  style={({ pressed }) => [styles.upgradeCta, pressed && styles.rowFooterActionPressed]}
-                >
-                  <Text style={styles.upgradeCtaText}>▮ Scan this label for exact values</Text>
-                </Pressable>
+                  style={styles.upgradeCta}
+                />
               )}
               <View style={styles.rowFooter}>
                 {/* Per-ingredient barcode upgrade (task brief headline
@@ -774,29 +758,22 @@ export function PotCreateScreen() {
                 {ing.confidence === 'low' && canScanThisRow ? (
                   <View />
                 ) : (
-                  <Pressable
+                  <Button
+                    label={`Scan barcode${!canScanThisRow ? ' (enter grams first)' : ''}`}
+                    variant="ghost"
+                    size="sm"
                     onPress={() => scanBarcodeForRow(i)}
                     disabled={!canScanThisRow}
-                    accessibilityRole="button"
-                    style={({ pressed }) => [pressed && canScanThisRow && styles.rowFooterActionPressed]}
-                  >
-                    <Text style={[styles.scanRowText, !canScanThisRow && styles.scanRowTextDisabled]}>
-                      ▮ Scan barcode{!canScanThisRow ? ' (enter grams first)' : ''}
-                    </Text>
-                  </Pressable>
+                  />
                 )}
                 {ingredients.length > 1 && (
-                  <Pressable onPress={() => removeIngredientRow(i)} accessibilityRole="button">
-                    <Text style={styles.removeText}>Remove</Text>
-                  </Pressable>
+                  <Button label="Remove" variant="ghost" size="sm" onPress={() => removeIngredientRow(i)} />
                 )}
               </View>
-            </View>
+            </Card>
           );
         })}
-        <Pressable onPress={addIngredientRow} style={styles.addButton} accessibilityRole="button">
-          <Text style={styles.addButtonText}>+ Add ingredient manually</Text>
-        </Pressable>
+        <Button label="Add ingredient manually" variant="secondary" onPress={addIngredientRow} fullWidth style={styles.addButton} />
 
         {hasIncompleteIngredient && (
           <Text style={styles.validationHint}>
@@ -850,17 +827,14 @@ export function PotCreateScreen() {
         )}
 
         <View style={styles.actions}>
-          <Pressable onPress={() => navigation.goBack()} style={styles.cancelButton} accessibilityRole="button">
-            <Text style={styles.cancelText}>Cancel</Text>
-          </Pressable>
-          <Pressable
+          <Button label="Cancel" variant="ghost" onPress={() => navigation.goBack()} />
+          <Button
+            label={potId ? 'Save changes' : 'Create pot'}
             onPress={() => void handleSave()}
-            disabled={!canSave || saving}
-            style={[styles.saveButton, (!canSave || saving) && styles.saveButtonDisabled]}
-            accessibilityRole="button"
-          >
-            <Text style={styles.saveText}>{saving ? 'Saving…' : potId ? 'Save changes' : 'Create pot'}</Text>
-          </Pressable>
+            disabled={!canSave}
+            loading={saving}
+            style={styles.saveButton}
+          />
         </View>
       </ScrollView>
 
@@ -877,14 +851,6 @@ export function PotCreateScreen() {
         }}
       />
     </KeyboardAvoidingView>
-  );
-}
-
-function AddMethodButton({ label, onPress }: { label: string; onPress: () => void }) {
-  return (
-    <Pressable onPress={onPress} style={({ pressed }) => [styles.addMethodButton, pressed && styles.addMethodButtonPressed]} accessibilityRole="button">
-      <Text style={styles.addMethodText}>{label}</Text>
-    </Pressable>
   );
 }
 
@@ -974,19 +940,7 @@ const styles = StyleSheet.create({
     ...type.small,
     color: colors.textSecondary,
   },
-  atwaterButton: {
-    alignSelf: 'flex-start',
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
-  },
-  atwaterButtonPressed: {
-    opacity: 0.6,
-  },
-  atwaterButtonText: {
-    ...type.caption,
-    color: colors.accent,
-    fontWeight: '600',
-  },
+  atwaterButton: { alignSelf: 'flex-start' },
   textInput: {
     ...type.body,
     color: colors.text,
@@ -1040,24 +994,7 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
     marginBottom: spacing.md,
   },
-  addMethodButton: {
-    flexGrow: 1,
-    paddingVertical: spacing.sm,
-    paddingHorizontal: spacing.sm,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surface,
-    borderRadius: radii.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  addMethodButtonPressed: {
-    backgroundColor: colors.surfaceAlt,
-  },
-  addMethodText: {
-    ...type.caption,
-    color: colors.text,
-  },
+  addMethod: { flexGrow: 1 },
   oilLabel: {
     ...type.small,
     color: colors.textTertiary,
@@ -1068,21 +1005,6 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: spacing.sm,
     marginBottom: spacing.md,
-  },
-  oilChip: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: radii.pill,
-    backgroundColor: colors.surfaceAlt,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  oilChipPressed: {
-    backgroundColor: colors.border,
-  },
-  oilChipText: {
-    ...type.caption,
-    color: colors.text,
   },
   row: {
     flexDirection: 'row',
@@ -1098,10 +1020,7 @@ const styles = StyleSheet.create({
   // `surfaceAlt` before, which put the *card* one step above the fields
   // inside it rather than below them; on an OLED black screen that inverts
   // the elevation ladder and makes each input look like a cut-out.
-  ingredientCard: {
-    ...surfaceCard,
-    marginBottom: spacing.sm,
-  },
+  ingredientCard: { marginBottom: spacing.sm },
   // Inputs inside a card take the step above it, so the ladder reads
   // background → card → field. Spread onto every TextInput this screen
   // renders inside `ingredientCard`.
@@ -1134,41 +1053,8 @@ const styles = StyleSheet.create({
     marginTop: spacing.sm,
     minHeight: minTouchTarget,
   },
-  rowFooterActionPressed: {
-    opacity: 0.7,
-  },
-  scanRowText: {
-    ...type.caption,
-    color: colors.accent,
-  },
-  scanRowTextDisabled: {
-    color: colors.textTertiary,
-  },
-  // The prominent low-confidence upgrade CTA (design/MealPrep.dc.html) —
-  // distinct from the quiet scanRowText every row gets, since this one row
-  // is being told the upgrade is worth doing, not just available.
-  upgradeCta: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.xs,
-    marginTop: spacing.sm,
-    minHeight: minTouchTarget,
-  },
-  upgradeCtaText: {
-    ...type.caption,
-    color: colors.accent,
-  },
-  removeText: {
-    ...type.caption,
-    color: colors.textSecondary,
-  },
-  addButton: {
-    paddingVertical: spacing.sm,
-  },
-  addButtonText: {
-    ...type.body,
-    color: colors.accent,
-  },
+  addButton: { marginTop: spacing.xs },
+  upgradeCta: { alignSelf: 'flex-start', marginTop: spacing.sm },
   // Closing honesty summary (design/MealPrep.dc.html): a hairline divider
   // sets it apart as the batch's final word, kcal/g bold-left vs total
   // kcal secondary-right, then the mixed-confidence sentence beneath.
@@ -1223,28 +1109,7 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
     marginTop: spacing.xl,
   },
-  cancelButton: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: radii.sm,
-  },
-  cancelText: {
-    ...type.body,
-    color: colors.textSecondary,
-  },
-  saveButton: {
-    backgroundColor: colors.accent,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.sm,
-    borderRadius: radii.sm,
-  },
-  saveButtonDisabled: {
-    opacity: 0.4,
-  },
-  saveText: {
-    ...type.bodyStrong,
-    color: colors.background,
-  },
+  saveButton: { minWidth: 160 },
   // Quick-pot door. Uses `colors.surfaceAlt` rather than the accent: the
   // accent is reserved for the ONE affirmative action on a screen (Save), and
   // painting this one blue too would leave the quick flow with two identical
@@ -1254,32 +1119,10 @@ const styles = StyleSheet.create({
   quickDoor: {
     marginTop: spacing.md,
   },
-  quickDoorButton: {
-    minHeight: minTouchTarget,
-    backgroundColor: colors.surfaceAlt,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radii.sm,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: spacing.md,
-  },
-  quickDoorText: {
-    ...type.bodyStrong,
-    color: colors.text,
-  },
   quickDoorHint: {
     ...type.small,
     color: colors.textSecondary,
     marginTop: spacing.sm,
   },
-  whyToggle: {
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
-    marginBottom: spacing.sm,
-  },
-  whyToggleText: {
-    ...type.small,
-    color: colors.accent,
-  },
+  whyToggle: { alignSelf: 'flex-start', marginBottom: spacing.sm },
 });

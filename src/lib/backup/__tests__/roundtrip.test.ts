@@ -52,6 +52,9 @@ async function getAllTables(db: Database) {
     user_profile: await db.getAllAsync('SELECT * FROM user_profile ORDER BY id'),
     meal_template: await db.getAllAsync('SELECT * FROM meal_template ORDER BY id'),
     template_item: await db.getAllAsync('SELECT * FROM template_item ORDER BY id'),
+    workout_session_exercise: await db.getAllAsync('SELECT * FROM workout_session_exercise ORDER BY id'),
+    coach_message: await db.getAllAsync('SELECT * FROM coach_message ORDER BY id'),
+    coach_memory: await db.getAllAsync('SELECT * FROM coach_memory ORDER BY id'),
     app_target_snapshot: await db.getAllAsync('SELECT * FROM app_target_snapshot'),
     app_household_prefs: await db.getAllAsync('SELECT * FROM app_household_prefs'),
     app_checkin_history: await db.getAllAsync('SELECT * FROM app_checkin_history'),
@@ -238,6 +241,31 @@ async function populate(db: Database): Promise<void> {
   );
   await mealTemplateRepo.recordUse(db, 'template1', 7100);
 
+  // Workout slots (v12): one with a note, one empty planned slot, plus an
+  // archived custom exercise so is_archived is proven to round-trip.
+  await db.runAsync(
+    `INSERT INTO workout_session_exercise (id, session_id, exercise_id, position, note) VALUES (?, ?, ?, ?, ?)`,
+    ['wse1', 'session1', 'custom_sissy_squat', 0, 'slow eccentric']
+  );
+  await db.runAsync(`UPDATE exercise SET is_archived = 1 WHERE id = 'custom_sissy_squat'`);
+
+  // AI coach (v11): a transcript with a photo reference whose row/file is
+  // NOT in the backup, and a memory fact.
+  await db.runAsync(`INSERT INTO coach_message (id, role, text, created_at, photo_ids) VALUES (?, ?, ?, ?, ?)`, [
+    'cm1',
+    'user',
+    'How is my squat progressing?',
+    7200,
+    JSON.stringify(['photo-not-in-backup']),
+  ]);
+  await db.runAsync(`INSERT INTO coach_message (id, role, text, created_at, photo_ids) VALUES (?, ?, ?, ?, NULL)`, [
+    'cm2',
+    'assistant',
+    'Up 5 kg over six weeks.',
+    7300,
+  ]);
+  await db.runAsync(`INSERT INTO coach_memory (id, text, created_at) VALUES (?, ?, ?)`, ['mem1', 'Left shoulder is cranky', 7400]);
+
   // Accepted targets — the weekly check-in's write path.
   await saveAcceptedTargets(
     db,
@@ -342,6 +370,13 @@ describe('backup round-trip', () => {
     expect(afterTables.app_target_override).toEqual(beforeTables.app_target_override);
     expect(afterTables.meal_template).toEqual(beforeTables.meal_template);
     expect(afterTables.template_item).toEqual(beforeTables.template_item);
+    expect(afterTables.workout_session_exercise).toEqual(beforeTables.workout_session_exercise);
+    expect(afterTables.workout_session_exercise).toHaveLength(1);
+    expect(afterTables.coach_message).toEqual(beforeTables.coach_message);
+    expect(afterTables.coach_message).toHaveLength(2);
+    expect(afterTables.coach_memory).toEqual(beforeTables.coach_memory);
+    expect(afterTables.coach_memory).toHaveLength(1);
+    expect((afterTables.exercise as { id: string; is_archived: number }[]).find((e) => e.id === 'custom_sissy_squat')?.is_archived).toBe(1);
 
     // Explicit "tied to the right session/exercise" check, independent of
     // the generic table-equality assertions above: both sets must still
@@ -878,6 +913,136 @@ describe('backup round-trip', () => {
     expect(restoredSupplement?.created_at).toBeNull();
 
     expect(await workoutExerciseRepo.listExercises(dest)).toEqual([]);
+  });
+
+  test('a pre-v11 snapshot — no coach_message/coach_memory keys — restores cleanly and leaves local coach rows and progress photos alone', async () => {
+    const dest = await freshDb();
+    resetTargetsStoreForTesting();
+    resetOnboardingStoreForTesting();
+    resetCheckInHistoryForTesting();
+    resetNotificationSettingsStoreForTesting();
+    resetTargetOverrideForTesting();
+
+    await dest.runAsync(`INSERT INTO coach_message (id, role, text, created_at, photo_ids) VALUES ('stale', 'user', 'old', 1, NULL)`);
+    await dest.runAsync(`INSERT INTO coach_memory (id, text, created_at) VALUES ('stale-mem', 'old fact', 1)`);
+    await dest.runAsync(`INSERT INTO progress_photo (id, file_path, taken_at, note) VALUES ('p1', 'progress-photos/p1.jpg', 5, NULL)`);
+
+    const oldSnapshotJson = {
+      exported_at: '2026-05-01T00:00:00.000Z',
+      schema_version: 10,
+      backup_format_version: 1,
+      day_intake: [],
+      weight_log: [],
+      food_entry: [],
+      saved_food: [],
+      pot: [],
+      supplement: [],
+      user_profile: [],
+      app_target_snapshot: null,
+      app_household_prefs: null,
+      app_checkin_history: null,
+      // NOTE: no coach_message / coach_memory keys at all.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any;
+
+    const result = await restoreFromSnapshot(dest, oldSnapshotJson);
+    expect(result.rowCounts.coach_message).toBe(0);
+    expect(result.rowCounts.coach_memory).toBe(0);
+    // The old file knows nothing about the coach, so local coach data survives.
+    expect(await dest.getAllAsync<{ id: string }>('SELECT id FROM coach_message')).toEqual([{ id: 'stale' }]);
+    expect(await dest.getAllAsync<{ id: string }>('SELECT id FROM coach_memory')).toEqual([{ id: 'stale-mem' }]);
+    // Photo rows belong to files that are still on this device; restore must not orphan them.
+    expect(await dest.getAllAsync('SELECT id FROM progress_photo')).toEqual([{ id: 'p1' }]);
+  });
+
+  test('a v11+ snapshot with EMPTY coach arrays replaces (clears) local coach rows', async () => {
+    const dest = await freshDb();
+    await dest.runAsync(`INSERT INTO coach_message (id, role, text, created_at, photo_ids) VALUES ('stale', 'user', 'old', 1, NULL)`);
+    const snap = {
+      exported_at: '2026-06-01T00:00:00.000Z', schema_version: 12, backup_format_version: 1,
+      day_intake: [], weight_log: [], food_entry: [], saved_food: [], pot: [], supplement: [], user_profile: [],
+      coach_message: [], coach_memory: [],
+      app_target_snapshot: null, app_household_prefs: null, app_checkin_history: null,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any;
+    await restoreFromSnapshot(dest, snap);
+    expect(await dest.getAllAsync('SELECT * FROM coach_message')).toEqual([]);
+  });
+
+  test('a pre-v12 snapshot — no workout_session_exercise key, exercise rows without is_archived — restores cleanly with every exercise visible', async () => {
+    const dest = await freshDb();
+    resetTargetsStoreForTesting();
+    resetOnboardingStoreForTesting();
+    resetCheckInHistoryForTesting();
+    resetNotificationSettingsStoreForTesting();
+    resetTargetOverrideForTesting();
+
+    await dest.runAsync(`INSERT INTO exercise (id, name, category, equipment, is_custom) VALUES ('ex-stale', 'Stale', 'legs', 'barbell', 1)`);
+    await dest.runAsync(`INSERT INTO workout_session (id, date, name, started_at) VALUES ('s-stale', '2026-01-01', NULL, 1)`);
+    await dest.runAsync(`INSERT INTO workout_session_exercise (id, session_id, exercise_id, position) VALUES ('stale-slot', 's-stale', 'ex-stale', 0)`);
+
+    const oldSnapshotJson = {
+      exported_at: '2026-06-01T00:00:00.000Z',
+      schema_version: 11,
+      backup_format_version: 1,
+      day_intake: [],
+      weight_log: [],
+      food_entry: [],
+      saved_food: [],
+      pot: [],
+      exercise: [{ id: 'ex-old', name: 'Old Press', category: 'push', equipment: 'barbell', is_custom: 1 }],
+      workout_session: [{ id: 's-old', date: '2026-06-01', name: null, started_at: 10, notes: null }],
+      workout_set: [],
+      supplement: [],
+      user_profile: [],
+      app_target_snapshot: null,
+      app_household_prefs: null,
+      app_checkin_history: null,
+      // NOTE: no workout_session_exercise key, no exercise.is_archived.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any;
+
+    const result = await restoreFromSnapshot(dest, oldSnapshotJson);
+    expect(result.rowCounts.workout_session_exercise).toBe(0);
+    expect(await dest.getAllAsync('SELECT * FROM workout_session_exercise')).toEqual([]);
+    const ex = await dest.getAllAsync<{ id: string; is_archived: number }>('SELECT id, is_archived FROM exercise');
+    expect(ex).toEqual([{ id: 'ex-old', is_archived: 0 }]);
+  });
+
+  test('a workout_session_exercise row pointing at a session or exercise missing from the backup is dropped, not fatal', async () => {
+    const dest = await freshDb();
+    resetTargetsStoreForTesting();
+    resetOnboardingStoreForTesting();
+    resetCheckInHistoryForTesting();
+    resetNotificationSettingsStoreForTesting();
+    resetTargetOverrideForTesting();
+
+    const snapshot = {
+      exported_at: '2026-06-01T00:00:00.000Z',
+      schema_version: 12,
+      backup_format_version: 1,
+      day_intake: [],
+      weight_log: [],
+      food_entry: [],
+      saved_food: [],
+      pot: [],
+      exercise: [{ id: 'e1', name: 'Press', category: 'push', equipment: 'barbell', is_custom: 1, is_archived: 0 }],
+      workout_session: [{ id: 's1', date: '2026-06-01', name: null, started_at: 10, notes: null }],
+      workout_session_exercise: [
+        { id: 'ok', session_id: 's1', exercise_id: 'e1', position: 0, note: null },
+        { id: 'orphan', session_id: 'gone', exercise_id: 'e1', position: 0, note: null },
+      ],
+      supplement: [],
+      user_profile: [],
+      app_target_snapshot: null,
+      app_household_prefs: null,
+      app_checkin_history: null,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any;
+
+    const result = await restoreFromSnapshot(dest, snapshot);
+    expect(result.rowCounts.workout_session_exercise).toBe(1);
+    expect(await dest.getAllAsync<{ id: string }>('SELECT id FROM workout_session_exercise')).toEqual([{ id: 'ok' }]);
   });
 
   test('restoring a snapshot with no accepted targets / household prefs / check-in leaves those tables empty, not errored', async () => {

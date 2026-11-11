@@ -165,6 +165,8 @@ export type RootStackParamList = {
    */
   Profile: undefined;
   Settings: undefined;
+  /** Backup, restore, export and import — one screen, reached from Settings → Backup & export. */
+  Backup: undefined;
   /**
    * `draftIngredients` (task brief "meal-prep workflow"): pre-filled
    * ingredient rows handed in from PotIngredientsPhotoScreen (photo of raw

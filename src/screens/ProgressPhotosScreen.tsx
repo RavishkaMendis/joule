@@ -192,9 +192,9 @@ export function ProgressPhotosScreen() {
             onPress={() => open(item)}
             accessibilityRole="button"
             accessibilityLabel={`Photo from ${formatDayLabel(isoOf(item.taken_at))}`}
-            style={{ width: cell }}
+            style={({ pressed }) => [{ width: cell, gap: spacing.xs }, pressed && styles.pressed]}
           >
-            <Image source={{ uri: expoPhotoFs.uriFor(item.file_path) }} style={{ width: cell, height: cell * 1.3, borderRadius: radii.sm, backgroundColor: colors.surfaceAlt }} />
+            <Image source={{ uri: expoPhotoFs.uriFor(item.file_path) }} style={{ width: cell, height: cell * 1.3, borderRadius: radii.md, backgroundColor: colors.surfaceAlt }} />
             <Text style={[type.caption, styles.secondary]} numberOfLines={1}>
               {formatDayLabel(isoOf(item.taken_at))}
             </Text>
@@ -212,7 +212,7 @@ export function ProgressPhotosScreen() {
               value={dateDraft}
               onChangeText={setDateDraft}
               placeholder="yyyy-mm-dd"
-              placeholderTextColor={colors.textSecondary}
+              placeholderTextColor={colors.textTertiary}
               autoCapitalize="none"
               autoCorrect={false}
               accessibilityLabel="Date taken"
@@ -224,7 +224,7 @@ export function ProgressPhotosScreen() {
               value={noteDraft}
               onChangeText={setNoteDraft}
               placeholder="e.g. morning, relaxed, same lighting"
-              placeholderTextColor={colors.textSecondary}
+              placeholderTextColor={colors.textTertiary}
               maxLength={MAX_PHOTO_NOTE_CHARS}
               accessibilityLabel="Photo note"
             />
@@ -248,6 +248,7 @@ const styles = StyleSheet.create({
   actions: { flexDirection: 'row', gap: spacing.sm },
   action: { flex: 1 },
   secondary: { color: colors.textSecondary },
+  pressed: { opacity: 0.75 },
   overlay: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.background },
   overlayContent: { padding: spacing.gutter, gap: spacing.sm },
   full: { width: '100%', height: 420, borderRadius: radii.md, backgroundColor: colors.surfaceAlt },
@@ -255,7 +256,7 @@ const styles = StyleSheet.create({
     minHeight: minTouchTarget,
     color: colors.text,
     backgroundColor: colors.surfaceAlt,
-    borderRadius: radii.md,
+    borderRadius: radii.btn,
     paddingHorizontal: spacing.md,
   },
 });

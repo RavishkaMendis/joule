@@ -301,7 +301,19 @@ export type ExerciseRow = {
    * it). History screens still resolve a hidden exercise by id.
    */
   is_archived: number;
+  /** Schema v13. Comma-separated ExerciseCategory tags, or null. Display only. */
+  secondary_muscles: string | null;
+  /** Schema v13. How a set of this exercise is logged. */
+  exercise_type: ExerciseType;
 };
+
+/**
+ * How a set is logged. 'duration' stores SECONDS in `workout_set.reps`
+ * (weight stays 0). 'weighted_bodyweight' is bodyweight reps with optional
+ * ADDED load (>= 0): assisted (negative) loads are not modelled, because
+ * volume, records and 1RM all assume a non-negative weight.
+ */
+export type ExerciseType = 'weight_reps' | 'bodyweight_reps' | 'weighted_bodyweight' | 'duration';
 
 /**
  * Row shape for `workout_session_exercise` (schema v12): one exercise slot
@@ -316,6 +328,8 @@ export type WorkoutSessionExerciseRow = {
   /** 0-based position within the session. */
   position: number;
   note: string | null;
+  /** Schema v13. Slots sharing a non-null value (and adjacent) are a superset. */
+  superset_group: number | null;
 };
 
 /** Row shape for `workout_session` (schema v4, +program_day_id in v6→v7). */
@@ -337,6 +351,24 @@ export type WorkoutSessionRow = {
    * orphaned id, never a broken FK.
    */
   program_day_id: string | null;
+  /** Schema v13. Epoch ms the workout ended; null when never set (older sessions). */
+  ended_at: number | null;
+};
+
+/** Schema v13 — a user-saved routine (see schema.ts's v13 header for why it is not a `program`). */
+export type RoutineRow = {
+  id: string;
+  name: string;
+  created_at: number;
+  last_used_at: number | null;
+};
+
+export type RoutineExerciseRow = {
+  id: string;
+  routine_id: string;
+  exercise_id: string;
+  position: number;
+  superset_group: number | null;
 };
 
 /**

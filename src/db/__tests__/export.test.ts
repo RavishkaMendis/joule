@@ -88,6 +88,9 @@ describe('export', () => {
     const all = await exportAllCsv(db);
     expect(Object.keys(all).sort()).toEqual(
       [
+        'coach_memory',
+        'coach_message',
+        'workout_session_exercise',
         'day_intake',
         'external_estimate',
         'exercise',

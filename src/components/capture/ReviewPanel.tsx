@@ -50,7 +50,10 @@
 
 import { useRef } from 'react';
 import { Image, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { colors, minTouchTarget, radii, spacing, type } from '../../lib/theme';
+import * as haptics from '../../lib/haptics';
+import { Button, Pill } from '../ui';
 import { MODAL_KEYBOARD_BEHAVIOR } from '../../lib/keyboardBehavior';
 import { MAX_MEAL_PHOTOS, type CapturedPhoto } from './capturePhases';
 
@@ -112,7 +115,10 @@ export function ReviewPanel({
         <View style={styles.photoWrap}>
           <Image source={{ uri: photo.uri }} style={styles.photo} resizeMode="cover" />
           <Pressable onPress={onRetake} style={styles.retakeButton} accessibilityRole="button" accessibilityLabel="Retake or choose a different photo">
-            <Text style={styles.retakeText}>‹ Retake</Text>
+            <View style={styles.retakeChip}>
+              <Ionicons name="chevron-back" size={16} color={colors.text} />
+              <Text style={styles.retakeText}>Retake</Text>
+            </View>
           </Pressable>
         </View>
 
@@ -132,7 +138,7 @@ export function ReviewPanel({
                     accessibilityRole="button"
                     accessibilityLabel={`Remove photo ${i + 1}`}
                   >
-                    <Text style={styles.thumbRemoveText}>{'✕'}</Text>
+                    <Ionicons name="close" size={14} color={colors.text} />
                   </Pressable>
                 </View>
               ))}
@@ -143,12 +149,8 @@ export function ReviewPanel({
               <Text style={styles.angleLabel}>
                 {photos.length > 1 ? `${photos.length} of ${MAX_MEAL_PHOTOS} photos` : 'Another angle helps with portion size'}
               </Text>
-              <Pressable onPress={onAddAngleFromCamera} style={styles.anglePill} accessibilityRole="button" accessibilityLabel="Add another angle with the camera">
-                <Text style={styles.anglePillText}>Camera</Text>
-              </Pressable>
-              <Pressable onPress={onAddAngleFromGallery} style={styles.anglePill} accessibilityRole="button" accessibilityLabel="Add another angle from the gallery">
-                <Text style={styles.anglePillText}>Gallery</Text>
-              </Pressable>
+              <Pill label="Camera" onPress={onAddAngleFromCamera} />
+              <Pill label="Gallery" onPress={onAddAngleFromGallery} />
             </View>
           )}
         </View>
@@ -168,9 +170,15 @@ export function ReviewPanel({
             multiline
           />
 
-          <Pressable onPress={onAnalyse} style={({ pressed }) => [styles.analyseButton, pressed && styles.analyseButtonPressed]} accessibilityRole="button">
-            <Text style={styles.analyseButtonText}>Analyse</Text>
-          </Pressable>
+          <Button
+            label="Analyse"
+            onPress={() => {
+              haptics.tap();
+              onAnalyse();
+            }}
+            fullWidth
+            style={styles.analyseButton}
+          />
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -189,6 +197,9 @@ const styles = StyleSheet.create({
     width: '100%',
     aspectRatio: 4 / 3,
     backgroundColor: colors.surface,
+    borderBottomLeftRadius: radii.lg,
+    borderBottomRightRadius: radii.lg,
+    overflow: 'hidden',
   },
   photo: {
     position: 'absolute',
@@ -205,18 +216,23 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: spacing.sm,
   },
-  retakeText: {
-    ...type.body,
-    color: colors.text,
+  retakeChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
     backgroundColor: colors.cameraScrim,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.xs,
-    borderRadius: radii.sm,
-    overflow: 'hidden',
+    paddingLeft: spacing.sm,
+    paddingRight: spacing.md,
+    paddingVertical: spacing.xs + 2,
+    borderRadius: radii.pill,
+  },
+  retakeText: {
+    ...type.label,
+    color: colors.text,
   },
   anglesBlock: {
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.sm,
+    paddingHorizontal: spacing.gutter,
+    paddingTop: spacing.md,
     gap: spacing.sm,
   },
   thumbRow: {
@@ -230,7 +246,7 @@ const styles = StyleSheet.create({
   thumb: {
     width: 64,
     height: 64,
-    borderRadius: radii.sm,
+    borderRadius: radii.btn,
     backgroundColor: colors.surface,
   },
   thumbRemove: {
@@ -244,10 +260,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  thumbRemoveText: {
-    ...type.caption,
-    color: colors.text,
-  },
   angleActions: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -258,47 +270,23 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     flex: 1,
   },
-  anglePill: {
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
-    paddingHorizontal: spacing.md,
-    borderRadius: radii.pill,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  anglePillText: {
-    ...type.caption,
-    color: colors.accent,
-  },
   form: {
-    padding: spacing.lg,
+    padding: spacing.gutter,
     gap: spacing.sm,
   },
   noteInput: {
     ...type.body,
     color: colors.text,
     backgroundColor: colors.surface,
-    borderRadius: radii.md,
+    borderRadius: radii.btn,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderColor: colors.borderStrong,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    minHeight: minTouchTarget,
+    paddingVertical: spacing.cozy,
+    minHeight: 52,
     maxHeight: 96,
   },
   analyseButton: {
-    minHeight: minTouchTarget,
-    backgroundColor: colors.accent,
-    borderRadius: radii.md,
-    alignItems: 'center',
-    justifyContent: 'center',
     marginTop: spacing.xs,
-  },
-  analyseButtonPressed: {
-    opacity: 0.85,
-  },
-  analyseButtonText: {
-    ...type.bodyStrong,
-    color: colors.background,
   },
 });

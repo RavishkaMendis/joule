@@ -12,8 +12,9 @@
 
 import { View, Text, StyleSheet } from 'react-native';
 import Svg, { Rect } from 'react-native-svg';
-import { colors, numeric, spacing, type } from '../../lib/theme';
+import { colors, numeric, spacing, type, macroColors } from '../../lib/theme';
 import { chartCard } from './chartCard';
+import { useChartWidth } from './chartWidth';
 import { StatFigure } from '../StatFigure';
 import { linearScale } from '../../lib/chartScale';
 import type { ProteinConsistencySummary } from '../../lib/analytics/proteinConsistency';
@@ -71,7 +72,7 @@ export function ProteinConsistencyChart({ summary, height = 130 }: Props) {
 }
 
 function Histogram({ buckets, height }: { buckets: ProteinConsistencySummary['histogram']; height: number }) {
-  const width = 320;
+  const width = useChartWidth();
   const plotWidth = width - CHART_PADDING.left - CHART_PADDING.right;
   const plotHeight = height - CHART_PADDING.top - CHART_PADDING.bottom;
 
@@ -88,7 +89,7 @@ function Histogram({ buckets, height }: { buckets: ProteinConsistencySummary['hi
           const barHeight = bucket.count === 0 ? 0 : Math.max(yScale(0) - yScale(bucket.count), 2);
           const y = yScale(bucket.count);
           if (bucket.count === 0) return null;
-          return <Rect key={bucket.label} x={x} y={y} width={barWidth} height={barHeight} fill={colors.neutral} opacity={0.85} rx={2} />;
+          return <Rect key={bucket.label} x={x} y={y} width={barWidth} height={barHeight} fill={macroColors.protein} opacity={0.9} rx={4} />;
         })}
       </Svg>
       <View style={styles.labelRow}>

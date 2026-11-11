@@ -20,6 +20,7 @@ import { useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { File } from 'expo-file-system';
 import { colors, radii, spacing, type } from '../lib/theme';
+import { Button, ScreenHeader } from '../components/ui';
 import { getDatabase } from '../lib/db';
 import {
   parseZeppFile,
@@ -188,11 +189,11 @@ export function ZeppImportScreen() {
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <Text style={styles.header}>Import Zepp data</Text>
-      <Text style={styles.subtitle}>
-        Reference only — this data shows on the Trends chart alongside Joule&apos;s own measured TDEE. It is never
-        used to compute TDEE or adjust targets.
-      </Text>
+      <ScreenHeader
+        title="Wearable data"
+        subtitle="Reference only. It shows on the Trends chart beside Joule's own measured TDEE and is never used to compute TDEE or adjust targets."
+        style={styles.header}
+      />
 
       {error && <Text style={styles.errorText}>{error}</Text>}
 
@@ -202,7 +203,7 @@ export function ZeppImportScreen() {
             Export your data from the Zepp app (CSV or JSON) and choose the file here. Nothing is imported until you
             confirm on the preview screen.
           </Text>
-          <ActionButton label={busy ? 'Opening picker…' : 'Choose file'} onPress={() => void handlePickFile()} disabled={busy} />
+          <ActionButton primary label={busy ? 'Opening picker…' : 'Choose file'} onPress={() => void handlePickFile()} disabled={busy} />
         </View>
       )}
 
@@ -238,7 +239,7 @@ export function ZeppImportScreen() {
               )}
             </View>
           ))}
-          <ActionButton label={busy ? 'Working…' : 'Preview import'} onPress={() => void handleBuildPreview()} disabled={busy} />
+          <ActionButton primary label={busy ? 'Working…' : 'Preview import'} onPress={() => void handleBuildPreview()} disabled={busy} />
           <ActionButton label="Choose a different file" onPress={reset} disabled={busy} />
         </View>
       )}
@@ -294,6 +295,7 @@ export function ZeppImportScreen() {
             </View>
           )}
           <ActionButton
+            primary
             label={busy ? 'Importing…' : 'Confirm import'}
             onPress={() => void handleConfirmImport()}
             disabled={busy || plan.totalParseable === 0}
@@ -337,6 +339,7 @@ export function ZeppImportScreen() {
                 );
               })}
               <ActionButton
+                primary
                 label={
                   busy
                     ? 'Applying…'
@@ -360,16 +363,26 @@ export function ZeppImportScreen() {
   );
 }
 
-function ActionButton({ label, onPress, disabled }: { label: string; onPress: () => void; disabled?: boolean }) {
+function ActionButton({
+  label,
+  onPress,
+  disabled,
+  primary,
+}: {
+  label: string;
+  onPress: () => void;
+  disabled?: boolean;
+  primary?: boolean;
+}) {
   return (
-    <Pressable
+    <Button
+      label={label}
       onPress={onPress}
       disabled={disabled}
-      style={({ pressed }) => [styles.actionButton, pressed && styles.actionButtonPressed, disabled && styles.actionButtonDisabled]}
-      accessibilityRole="button"
-    >
-      <Text style={styles.actionButtonText}>{label}</Text>
-    </Pressable>
+      variant={primary ? 'primary' : 'secondary'}
+      fullWidth
+      style={styles.actionButton}
+    />
   );
 }
 
@@ -379,18 +392,12 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
   },
   content: {
-    padding: spacing.lg,
+    paddingHorizontal: spacing.gutter,
     paddingBottom: spacing.xxl,
   },
   header: {
-    ...type.h1,
-    color: colors.text,
-    marginBottom: spacing.xs,
-  },
-  subtitle: {
-    ...type.caption,
-    color: colors.textTertiary,
-    marginBottom: spacing.lg,
+    paddingHorizontal: 0,
+    marginBottom: spacing.sm,
   },
   errorText: {
     ...type.caption,
@@ -420,11 +427,10 @@ const styles = StyleSheet.create({
   },
   mappingValue: {
     backgroundColor: colors.surface,
-    borderRadius: radii.sm,
+    borderRadius: radii.btn,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    minHeight: 48,
+    justifyContent: 'center',
   },
   mappingValueText: {
     ...type.body,
@@ -432,17 +438,15 @@ const styles = StyleSheet.create({
   },
   headerList: {
     backgroundColor: colors.surfaceAlt,
-    borderRadius: radii.sm,
+    borderRadius: radii.btn,
     marginTop: spacing.xs,
     overflow: 'hidden',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
   },
   headerOption: {
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
+    paddingVertical: spacing.cozy,
+    minHeight: 44,
+    justifyContent: 'center',
   },
   headerOptionText: {
     ...type.caption,
@@ -450,11 +454,9 @@ const styles = StyleSheet.create({
   },
   noteBox: {
     backgroundColor: colors.surface,
-    borderRadius: radii.md,
+    borderRadius: radii.lg,
     padding: spacing.md,
     marginBottom: spacing.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
   },
   noteText: {
     ...type.small,
@@ -472,9 +474,9 @@ const styles = StyleSheet.create({
   checkbox: {
     width: 20,
     height: 20,
-    borderRadius: radii.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    borderColor: colors.borderStrong,
     marginRight: spacing.sm,
   },
   checkboxChecked: {
@@ -485,23 +487,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   actionButton: {
-    backgroundColor: colors.surface,
-    borderRadius: radii.md,
-    paddingVertical: spacing.md,
-    paddingHorizontal: spacing.md,
     marginTop: spacing.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  actionButtonPressed: {
-    backgroundColor: colors.surfaceAlt,
-  },
-  actionButtonDisabled: {
-    opacity: 0.5,
-  },
-  actionButtonText: {
-    ...type.body,
-    color: colors.text,
   },
   spinner: {
     marginTop: spacing.md,

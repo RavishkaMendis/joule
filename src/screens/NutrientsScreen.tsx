@@ -93,10 +93,11 @@ export function NutrientsScreen() {
   return (
     <ScrollView
       style={styles.screen}
-      contentContainerStyle={[styles.content, { paddingTop: insets.top + spacing.md, paddingBottom: insets.bottom + spacing.xl }]}
+      contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + spacing.xl }]}
     >
       <ScreenHeader title="Nutrients" subtitle="Vitamins, minerals and more, from the foods you logged." />
       <DateHeader date={date} onChangeDate={setDate} />
+      <View style={styles.body}>
 
       {data && entryCount === 0 ? (
         <Text style={[type.body, styles.empty]}>Nothing logged on this day, so there is nothing to total.</Text>
@@ -134,6 +135,7 @@ export function NutrientsScreen() {
           </Text>
         </>
       ) : null}
+      </View>
     </ScrollView>
   );
 }
@@ -148,10 +150,16 @@ function NutrientRow({ line, divider }: { line: DayNutrientLine; divider: boolea
     : `No data in ${formatCoverage(0, totalEntries).replace(/^0 of /, '')}`;
 
   let referenceText: string | null = null;
-  if (reference !== null && def.kind === 'target') referenceText = `of ${formatNutrientAmount(reference, def.unit)} a day`;
+  if (reference !== null && def.kind === 'target') {
+    const pct = fraction !== null && known ? `${Math.round(fraction * 100)}% of ` : 'of ';
+    referenceText = `${partial && known ? 'at least ' : ''}${pct}${formatNutrientAmount(reference, def.unit)} a day`;
+  }
   if (reference !== null && def.kind === 'limit') referenceText = `ceiling ${formatNutrientAmount(reference, def.unit)} a day`;
 
   const showBar = known && fraction !== null && def.kind !== 'info';
+  // The track runs to the reference, or past it when the day went over, so the
+  // reference tick is always visible and over/under read in the same neutral tone.
+  const scale = fraction !== null ? Math.max(1, fraction) : 1;
 
   return (
     <View
@@ -164,15 +172,18 @@ function NutrientRow({ line, divider }: { line: DayNutrientLine; divider: boolea
         <Text style={[type.figureSm, styles.amount, !known && styles.amountUnknown]}>{amount}</Text>
       </View>
       {referenceText ? <Text style={[type.caption, styles.sub]}>{referenceText}</Text> : null}
-      {showBar ? (
-        <View style={styles.track} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-          <View
-            style={[
-              styles.fill,
-              def.kind === 'limit' && styles.fillLimit,
-              { width: `${Math.round(Math.min(fraction, 1) * 100)}%` },
-            ]}
-          />
+      {showBar && fraction !== null ? (
+        <View style={styles.trackWrap} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+          <View style={styles.track}>
+            <View
+              style={[
+                styles.fill,
+                def.kind === 'limit' && styles.fillLimit,
+                { width: `${Math.round((fraction / scale) * 100)}%` },
+              ]}
+            />
+          </View>
+          <View style={[styles.marker, { left: `${Math.round((1 / scale) * 100)}%` }]} />
         </View>
       ) : null}
       <Text style={[type.caption, styles.sub]}>{coverage}</Text>
@@ -182,10 +193,11 @@ function NutrientRow({ line, divider }: { line: DayNutrientLine; divider: boolea
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
-  content: { paddingHorizontal: spacing.gutter },
+  content: {},
+  body: { paddingHorizontal: spacing.gutter },
   intro: { color: colors.textSecondary, marginTop: spacing.sm },
   empty: { color: colors.textSecondary, marginTop: spacing.lg },
-  footnote: { color: colors.textTertiary, marginTop: spacing.lg },
+  footnote: { color: colors.textSecondary, marginTop: spacing.lg },
   row: { paddingVertical: spacing.md, paddingHorizontal: spacing.md, gap: spacing.xs },
   rowDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
   rowTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', gap: spacing.md },
@@ -193,8 +205,11 @@ const styles = StyleSheet.create({
   amount: { color: colors.text, ...numeric },
   amountUnknown: { color: colors.textTertiary },
   sub: { color: colors.textSecondary },
-  track: { height: 6, borderRadius: radii.sm, backgroundColor: colors.surfaceAlt, overflow: 'hidden', marginVertical: spacing.xs },
-  fill: { height: '100%', backgroundColor: colors.accent },
+  trackWrap: { marginVertical: spacing.xs, justifyContent: 'center' },
+  track: { height: 8, borderRadius: radii.pill, backgroundColor: colors.surfaceAlt, overflow: 'hidden' },
+  fill: { height: '100%', borderRadius: radii.pill, backgroundColor: colors.accent },
+  // Reference tick, standing proud of the track so it reads on a full bar too.
+  marker: { position: 'absolute', width: 2, height: 14, marginLeft: -1, borderRadius: 1, backgroundColor: colors.textSecondary },
   // A ceiling is not a goal: same neutral weight, deliberately not the accent.
   fillLimit: { backgroundColor: colors.textSecondary },
 });

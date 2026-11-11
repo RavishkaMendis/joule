@@ -19,8 +19,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { StyleSheet } from 'react-native';
-import { colors, numeric, spacing, type } from '../../lib/theme';
-import { surfaceCard } from '../../lib/cardStyle';
+import { colors, numeric, radii, spacing, type } from '../../lib/theme';
 
 /**
  * The section rhythm every Trends panel sits on — the outer margins, with
@@ -30,29 +29,39 @@ import { surfaceCard } from '../../lib/cardStyle';
  * twice and relying on the duplicate being harmless.
  */
 const panelRhythm = {
-  marginHorizontal: spacing.lg,
+  marginHorizontal: spacing.gutter,
   // design/Trends.dc.html stacks its panels on a 32px gap
   // (design/canvas.json: 8 within a group / 24 between blocks / 32
   // between sections). These eight panels are peer sections, so they
   // get the section step — a uniform 16 here is what made the page
   // read as one undifferentiated column.
-  marginBottom: spacing.xl,
+  marginBottom: spacing.md,
+} as const;
+
+/**
+ * The panel surface (2026-11 pass): a large-radius tonal card with no
+ * hairline — space and the surface step separate panels, not a border.
+ */
+const panelSurface = {
+  backgroundColor: colors.surface,
+  borderRadius: radii.lg,
+  padding: spacing.md,
 } as const;
 
 export const chartCard = StyleSheet.create({
   panel: panelRhythm,
   container: {
-    ...surfaceCard,
+    ...panelSurface,
     ...panelRhythm,
   },
   headerRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'baseline',
-    marginBottom: spacing.sm,
+    marginBottom: spacing.cozy,
   },
   title: {
-    ...type.bodyStrong,
+    ...type.h3,
     color: colors.text,
   },
   // The right-hand figure (`2,510 ± 90`, `−0.42 kg/wk`) is a number the

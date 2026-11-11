@@ -71,7 +71,8 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../lib/navigation';
 import { SCREEN_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
-import { colors, numeric, radii, spacing, type } from '../lib/theme';
+import { colors, macroColors, numeric, radii, spacing, type } from '../lib/theme';
+import { Button, ScreenHeader } from '../components/ui';
 import { getDatabase } from '../lib/db';
 import { useEngine } from '../lib/useEngine';
 import { getAcceptedTargets, type StoredTargets } from '../lib/targetsStore';
@@ -316,11 +317,15 @@ export function TargetsScreen() {
   return (
     <KeyboardAvoidingView style={styles.screen} behavior={SCREEN_KEYBOARD_BEHAVIOR}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <Text style={styles.intro}>
-          {engine.targetsAreManual
-            ? 'These are your own numbers — Joule is using them instead of its measured target.'
-            : 'These are the targets Joule is using right now. Change any of them and yours take over until you reset them.'}
-        </Text>
+        <ScreenHeader
+          title="Daily targets"
+          subtitle={
+            engine.targetsAreManual
+              ? 'These are your own numbers. Joule is using them instead of its measured target.'
+              : 'The targets Joule is using right now. Change any and yours take over until you reset them.'
+          }
+          style={styles.header}
+        />
 
         <Text style={styles.measuredLine}>{measuredLine}</Text>
 
@@ -351,6 +356,7 @@ export function TargetsScreen() {
         <View style={styles.macroRow}>
           <Field
             label="Protein (g)"
+            dot={macroColors.protein}
             value={proteinText}
             onChange={setProteinText}
             valid={proteinOk}
@@ -363,6 +369,7 @@ export function TargetsScreen() {
           />
           <Field
             label="Fat (g)"
+            dot={macroColors.fat}
             value={fatText}
             onChange={setFatText}
             valid={fatOk}
@@ -391,21 +398,21 @@ export function TargetsScreen() {
               number you typed — pick a fix, or save it as it is.
             </Text>
             {fatOfferWorks && (
-              <Pressable
+              <Button
+                label={`Lower fat to ${round(offeredFatG)} g`}
+                variant="secondary"
+                size="sm"
                 onPress={() => setFatText(String(round(offeredFatG)))}
                 style={styles.fixButton}
-                accessibilityRole="button"
-              >
-                <Text style={styles.fixText}>Lower fat to {round(offeredFatG)} g</Text>
-              </Pressable>
+              />
             )}
-            <Pressable
+            <Button
+              label={`Raise calories to ${round(offeredKcal).toLocaleString()}`}
+              variant="secondary"
+              size="sm"
               onPress={() => setKcalText(String(round(offeredKcal)))}
               style={styles.fixButton}
-              accessibilityRole="button"
-            >
-              <Text style={styles.fixText}>Raise calories to {round(offeredKcal).toLocaleString()}</Text>
-            </Pressable>
+            />
           </View>
         )}
 
@@ -418,26 +425,18 @@ export function TargetsScreen() {
         )}
 
         <View style={styles.actions}>
-          <Pressable
-            onPress={() => void handleSave()}
-            disabled={!canSave}
-            style={[styles.saveButton, !canSave && styles.saveButtonDisabled]}
-            accessibilityRole="button"
-          >
-            <Text style={styles.saveText}>{busy ? 'Saving…' : 'Save these targets'}</Text>
-          </Pressable>
+          <Button label="Save these targets" onPress={() => void handleSave()} loading={busy} disabled={!canSave} fullWidth />
         </View>
 
         {engine.targetsAreManual && (
           <View style={styles.resetBlock}>
-            <Pressable
+            <Button
+              label="Reset to measured target"
+              variant="secondary"
               onPress={() => void handleReset()}
               disabled={busy}
-              style={styles.resetButton}
-              accessibilityRole="button"
-            >
-              <Text style={styles.resetText}>Reset to measured target</Text>
-            </Pressable>
+              fullWidth
+            />
             <Text style={styles.resetHint}>
               Drops your numbers and puts Joule&apos;s measured target back in charge. Nothing else changes — your log,
               weight history, and TDEE estimate are untouched.
@@ -458,7 +457,7 @@ export function TargetsScreen() {
               value={proteinOverrideOn}
               onValueChange={(next) => void handleToggleProteinOverride(next)}
               disabled={proteinOverrideBusy}
-              trackColor={{ false: colors.surfaceAlt, true: colors.accent }}
+              trackColor={{ false: colors.borderStrong, true: colors.accent }}
               thumbColor={colors.text}
             />
           </View>
@@ -538,7 +537,10 @@ function DerivedCarbsField({
 }) {
   return (
     <View style={styles.derivedField}>
-      <Text style={styles.label}>Carbs (g)</Text>
+      <View style={styles.labelRow}>
+        <View style={[styles.dot, { backgroundColor: macroColors.carbs }]} />
+        <Text style={styles.label}>Carbs (g)</Text>
+      </View>
       <View style={styles.derivedBox}>
         <Text style={styles.derivedValue}>{carbsG === null ? '—' : String(round(carbsG))}</Text>
       </View>
@@ -551,6 +553,7 @@ function DerivedCarbsField({
 
 function Field({
   label,
+  dot,
   value,
   onChange,
   valid,
@@ -558,6 +561,8 @@ function Field({
   onUseFormula,
 }: {
   label: string;
+  /** Macro colour for a leading dot — DATA colour, never a verdict. */
+  dot?: string;
   value: string;
   onChange: (v: string) => void;
   valid: boolean;
@@ -566,7 +571,10 @@ function Field({
 }) {
   return (
     <View style={styles.field}>
-      <Text style={styles.label}>{label}</Text>
+      <View style={styles.labelRow}>
+        {dot ? <View style={[styles.dot, { backgroundColor: dot }]} /> : null}
+        <Text style={styles.label}>{label}</Text>
+      </View>
       <TextInput
         style={[styles.input, numeric, !valid && value.trim().length > 0 && styles.inputInvalid]}
         value={value}
@@ -591,18 +599,16 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
   },
   content: {
-    padding: spacing.lg,
+    paddingHorizontal: spacing.gutter,
     paddingBottom: spacing.xxl,
   },
+  header: { paddingHorizontal: 0 },
+  labelRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, marginBottom: spacing.xs },
+  dot: { width: 8, height: 8, borderRadius: 4 },
   loadingText: {
     ...type.caption,
     color: colors.textTertiary,
-    padding: spacing.lg,
-  },
-  intro: {
-    ...type.body,
-    color: colors.text,
-    marginBottom: spacing.sm,
+    padding: spacing.gutter,
   },
   measuredLine: {
     ...type.caption,
@@ -647,12 +653,12 @@ const styles = StyleSheet.create({
   input: {
     ...type.body,
     color: colors.text,
-    backgroundColor: colors.surface,
+    backgroundColor: colors.surfaceAlt,
     borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radii.md,
+    borderColor: 'transparent',
+    borderRadius: radii.btn,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
+    minHeight: 52,
   },
   inputInvalid: {
     // Neutral, not alarming — an unparseable field is "not a number yet",
@@ -671,10 +677,11 @@ const styles = StyleSheet.create({
     marginTop: spacing.xs,
   },
   derivedBox: {
-    backgroundColor: colors.surfaceAlt,
-    borderRadius: radii.md,
+    backgroundColor: colors.surface,
+    borderRadius: radii.btn,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
+    justifyContent: 'center',
+    minHeight: 52,
     // Matches the inputs' height so the row reads as one line of controls,
     // without a border that would imply it is editable.
     borderWidth: 1,
@@ -698,7 +705,7 @@ const styles = StyleSheet.create({
   overFundedBlock: {
     marginTop: spacing.lg,
     backgroundColor: colors.surface,
-    borderRadius: radii.md,
+    borderRadius: radii.lg,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
     padding: spacing.md,
@@ -714,11 +721,8 @@ const styles = StyleSheet.create({
     marginBottom: spacing.sm,
   },
   fixButton: {
-    paddingVertical: spacing.sm,
-  },
-  fixText: {
-    ...type.body,
-    color: colors.accent,
+    alignSelf: 'flex-start',
+    marginTop: spacing.xs,
   },
   note: {
     ...type.caption,
@@ -733,33 +737,8 @@ const styles = StyleSheet.create({
   actions: {
     marginTop: spacing.xl,
   },
-  saveButton: {
-    backgroundColor: colors.accent,
-    borderRadius: radii.md,
-    paddingVertical: spacing.md,
-    alignItems: 'center',
-  },
-  saveButtonDisabled: {
-    // Same neutral degradation the rest of the app uses for a disabled
-    // primary action — no red.
-    backgroundColor: colors.surfaceAlt,
-  },
-  saveText: {
-    ...type.bodyStrong,
-    color: colors.background,
-  },
   resetBlock: {
     marginTop: spacing.xl,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
-    paddingTop: spacing.lg,
-  },
-  resetButton: {
-    paddingVertical: spacing.sm,
-  },
-  resetText: {
-    ...type.body,
-    color: colors.accent,
   },
   resetHint: {
     ...type.caption,
@@ -768,9 +747,11 @@ const styles = StyleSheet.create({
   },
   overrideBlock: {
     marginTop: spacing.xl,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
-    paddingTop: spacing.lg,
+    backgroundColor: colors.surface,
+    borderRadius: radii.lg,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    padding: spacing.md,
   },
   overrideRow: {
     flexDirection: 'row',

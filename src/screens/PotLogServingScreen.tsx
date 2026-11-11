@@ -71,7 +71,6 @@ import {
   Alert,
   KeyboardAvoidingView,
   Modal,
-  Pressable,
   ScrollView,
   Share,
   StyleSheet,
@@ -124,6 +123,7 @@ import { runServingPhotoAdjust } from '../lib/ai/runs';
 import { downsizedBase64 } from '../lib/ai/imagePrep';
 import type { ServingPhotoAdjustment } from '../lib/ai/schema';
 import { describeAiFailure } from '../lib/captureJobs/jobReducer';
+import { Button, Pill } from '../components/ui';
 import { confidenceLabel, formatPhotoScale } from '../lib/confidenceLabels';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'PotLogServing'>;
@@ -545,9 +545,7 @@ export function PotLogServingScreen() {
 
   const confidenceSummary = potConfidenceSummary(pot);
   const editLink = (
-    <Pressable onPress={() => navigation.navigate('PotCreate', { potId: pot.id })} accessibilityRole="button" hitSlop={8}>
-      <Text style={styles.editLink}>Edit pot</Text>
-    </Pressable>
+    <Button label="Edit" variant="ghost" size="sm" onPress={() => navigation.navigate('PotCreate', { potId: pot.id })} accessibilityHint="Edit this pot" />
   );
 
   // Share (src/lib/potShare.ts): encodes the recipe — name, cooked
@@ -557,7 +555,10 @@ export function PotLogServingScreen() {
   // worth cooking again (see potRepo.ts's header), and handing that
   // recipe to the person you cook it with is exactly the same intent.
   const shareLink = (
-    <Pressable
+    <Button
+      label="Share"
+      variant="ghost"
+      size="sm"
       onPress={() => {
         try {
           setShareCode(encodePotCode(pot));
@@ -567,11 +568,7 @@ export function PotLogServingScreen() {
           setShareError(e instanceof Error ? e.message : String(e));
         }
       }}
-      accessibilityRole="button"
-      hitSlop={8}
-    >
-      <Text style={styles.editLink}>Share</Text>
-    </Pressable>
+    />
   );
 
   // The share sheet itself — the code, plainly selectable, plus the OS
@@ -636,7 +633,9 @@ export function PotLogServingScreen() {
           )}
           <View style={styles.shareActions}>
             {!shareError && (
-              <Pressable
+              <Button
+                label="Send"
+                fullWidth
                 onPress={() => {
                   if (shareCode) {
                     // Fire-and-forget: the share sheet resolving to
@@ -644,22 +643,17 @@ export function PotLogServingScreen() {
                     void Share.share({ message: shareCode });
                   }
                 }}
-                style={styles.sharePrimaryButton}
-                accessibilityRole="button"
-              >
-                <Text style={styles.sharePrimaryButtonText}>Send</Text>
-              </Pressable>
+              />
             )}
-            <Pressable
+            <Button
+              label="Close"
+              variant="secondary"
+              fullWidth
               onPress={() => {
                 setShareCode(null);
                 setShareError(null);
               }}
-              style={styles.shareSecondaryButton}
-              accessibilityRole="button"
-            >
-              <Text style={styles.shareSecondaryButtonText}>Close</Text>
-            </Pressable>
+            />
           </View>
         </View>
       </View>
@@ -673,9 +667,7 @@ export function PotLogServingScreen() {
   // guilt — severity is carried by the confirmation copy in
   // handleDeletePot, never by colour).
   const deleteLink = (
-    <Pressable onPress={() => void handleDeletePot()} disabled={potActionBusy} style={styles.deletePotButton} accessibilityRole="button">
-      <Text style={styles.deletePotText}>Delete pot</Text>
-    </Pressable>
+    <Button label="Delete pot" variant="ghost" onPress={() => void handleDeletePot()} disabled={potActionBusy} fullWidth style={styles.deletePotButton} />
   );
 
   // Task brief: "an archived pot is a recipe... reachable and reopenable."
@@ -715,27 +707,10 @@ export function PotLogServingScreen() {
             actually more left, or cook the same recipe again with a fresh batch.
           </Text>
 
-          <Pressable
-            onPress={() => void handleCookAgain()}
-            disabled={potActionBusy}
-            style={[styles.primaryActionButton, potActionBusy && styles.saveButtonDisabled]}
-            accessibilityRole="button"
-          >
-            <Text style={styles.primaryActionText}>Cook this again</Text>
-          </Pressable>
-          <Pressable
-            onPress={() => void handleReopenPot()}
-            disabled={potActionBusy}
-            style={[styles.secondaryButton, potActionBusy && styles.saveButtonDisabled]}
-            accessibilityRole="button"
-          >
-            <Text style={styles.secondaryButtonText}>Reopen this pot</Text>
-          </Pressable>
-
-          <View style={styles.actions}>
-            <Pressable onPress={() => navigation.goBack()} style={styles.cancelButton} accessibilityRole="button">
-              <Text style={styles.cancelText}>Back</Text>
-            </Pressable>
+          <View style={styles.stackedActions}>
+            <Button label="Cook this again" onPress={() => void handleCookAgain()} disabled={potActionBusy} fullWidth />
+            <Button label="Reopen this pot" variant="secondary" onPress={() => void handleReopenPot()} disabled={potActionBusy} fullWidth />
+            <Button label="Back" variant="ghost" onPress={() => navigation.goBack()} fullWidth />
           </View>
 
           {deleteLink}
@@ -749,9 +724,7 @@ export function PotLogServingScreen() {
   // regardless of whether it's been weighed yet or how much is left
   // (task brief: an explicit action, never inferred from remaining_g).
   const finishLink = (
-    <Pressable onPress={() => void handleFinishPot()} disabled={potActionBusy} accessibilityRole="button" hitSlop={8}>
-      <Text style={styles.editLink}>Finish pot</Text>
-    </Pressable>
+    <Button label="Finish" variant="ghost" size="sm" onPress={() => void handleFinishPot()} disabled={potActionBusy} accessibilityHint="Finish this pot" />
   );
 
   // Task brief #1: "Capture the cooked weight at first serve if it's
@@ -795,44 +768,24 @@ export function PotLogServingScreen() {
             <>
               <Text style={styles.label}>Weighing it in a dish or vessel?</Text>
               <View style={styles.containerChipRow}>
-                <Pressable
+                <Pill
+                  label="None — tared to zero"
+                  selected={cookedVesselTareG === 0}
                   onPress={() => {
                     setCookedVesselId(null);
                     setCookedManualTareText('');
                   }}
-                  style={({ pressed }) => [
-                    styles.containerChip,
-                    cookedVesselTareG === 0 && styles.containerChipActive,
-                    pressed && styles.containerChipPressed,
-                  ]}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: cookedVesselTareG === 0 }}
-                >
-                  <Text style={[styles.containerChipText, cookedVesselTareG === 0 && styles.containerChipTextActive]}>
-                    None — tared to zero
-                  </Text>
-                </Pressable>
+                />
                 {containers.map((c) => (
-                  <Pressable
+                  <Pill
                     key={c.id}
+                    label={`${c.name} (${Math.round(c.tare_g)}g)`}
+                    selected={cookedVesselId === c.id}
                     onPress={() => {
                       setCookedVesselId((prev) => (prev === c.id ? null : c.id));
                       setCookedManualTareText('');
                     }}
-                    style={({ pressed }) => [
-                      styles.containerChip,
-                      cookedVesselId === c.id && styles.containerChipActive,
-                      pressed && styles.containerChipPressed,
-                    ]}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: cookedVesselId === c.id }}
-                  >
-                    <Text
-                      style={[styles.containerChipText, cookedVesselId === c.id && styles.containerChipTextActive]}
-                    >
-                      {c.name} ({Math.round(c.tare_g)}g)
-                    </Text>
-                  </Pressable>
+                  />
                 ))}
               </View>
             </>
@@ -901,17 +854,14 @@ export function PotLogServingScreen() {
           )}
 
           <View style={styles.actions}>
-            <Pressable onPress={() => navigation.goBack()} style={styles.cancelButton} accessibilityRole="button">
-              <Text style={styles.cancelText}>Cancel</Text>
-            </Pressable>
-            <Pressable
+            <Button label="Cancel" variant="ghost" onPress={() => navigation.goBack()} />
+            <Button
+              label="Save weight"
               onPress={() => void handleSetCookedWeight()}
               disabled={!canSetCookedWeight}
-              style={[styles.saveButton, !canSetCookedWeight && styles.saveButtonDisabled]}
-              accessibilityRole="button"
-            >
-              <Text style={styles.saveText}>{settingWeight ? 'Saving…' : 'Save weight'}</Text>
-            </Pressable>
+              loading={settingWeight}
+              style={styles.saveButton}
+            />
           </View>
 
           {deleteLink}
@@ -1066,9 +1016,7 @@ export function PotLogServingScreen() {
         {showFatNote && (
           <View style={styles.fatNoteRow}>
             <Text style={styles.fatNoteText}>{FAT_PLAUSIBILITY_NOTE}</Text>
-            <Pressable onPress={() => void handleDismissFatNote()} accessibilityRole="button" hitSlop={8}>
-              <Text style={styles.fatNoteDismiss}>Dismiss</Text>
-            </Pressable>
+            <Button label="Dismiss" variant="ghost" size="sm" onPress={() => void handleDismissFatNote()} />
           </View>
         )}
 
@@ -1097,33 +1045,28 @@ export function PotLogServingScreen() {
               <>
                 <View style={styles.containerChipRow}>
                   {containers.map((c) => (
-                    <Pressable
+                    <Pill
                       key={c.id}
+                      label={`${c.name} (${Math.round(c.tare_g)}g)`}
+                      selected={selectedContainerId === c.id}
                       onPress={() => {
                         setSelectedContainerId((prev) => (prev === c.id ? null : c.id));
                         setManualTareText('');
                       }}
-                      style={({ pressed }) => [
-                        styles.containerChip,
-                        selectedContainerId === c.id && styles.containerChipActive,
-                        pressed && styles.containerChipPressed,
-                      ]}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: selectedContainerId === c.id }}
-                    >
-                      <Text style={[styles.containerChipText, selectedContainerId === c.id && styles.containerChipTextActive]}>
-                        {c.name} ({Math.round(c.tare_g)}g)
-                      </Text>
-                    </Pressable>
+                    />
                   ))}
                 </View>
 
                 {/* Container rename/delete UI (task brief) — collapsed
                     behind a toggle so picking a container to log with
                     stays the one-tap common case. */}
-                <Pressable onPress={() => setManagingContainers((v) => !v)} accessibilityRole="button">
-                  <Text style={styles.manageContainersLink}>{managingContainers ? 'Done managing' : 'Manage saved containers'}</Text>
-                </Pressable>
+                <Button
+                  label={managingContainers ? 'Done managing' : 'Manage saved containers'}
+                  variant="ghost"
+                  size="sm"
+                  onPress={() => setManagingContainers((v) => !v)}
+                  style={styles.manageContainersLink}
+                />
 
                 {managingContainers && (
                   <View style={styles.manageContainersList}>
@@ -1137,24 +1080,16 @@ export function PotLogServingScreen() {
                               onChangeText={setRenameText}
                               autoFocus
                             />
-                            <Pressable onPress={() => void commitRenameContainer()} accessibilityRole="button" hitSlop={8}>
-                              <Text style={styles.manageContainerActionText}>Save</Text>
-                            </Pressable>
-                            <Pressable onPress={() => setRenamingContainerId(null)} accessibilityRole="button" hitSlop={8}>
-                              <Text style={styles.manageContainerActionTextSecondary}>Cancel</Text>
-                            </Pressable>
+                            <Button label="Save" variant="ghost" size="sm" onPress={() => void commitRenameContainer()} />
+                            <Button label="Cancel" variant="ghost" size="sm" onPress={() => setRenamingContainerId(null)} />
                           </>
                         ) : (
                           <>
                             <Text style={styles.manageContainerName} numberOfLines={1}>
                               {c.name} ({Math.round(c.tare_g)}g)
                             </Text>
-                            <Pressable onPress={() => startRenameContainer(c)} accessibilityRole="button" hitSlop={8}>
-                              <Text style={styles.manageContainerActionText}>Rename</Text>
-                            </Pressable>
-                            <Pressable onPress={() => void handleDeleteContainer(c.id)} accessibilityRole="button" hitSlop={8}>
-                              <Text style={styles.manageContainerActionTextSecondary}>Delete</Text>
-                            </Pressable>
+                            <Button label="Rename" variant="ghost" size="sm" onPress={() => startRenameContainer(c)} />
+                            <Button label="Delete" variant="ghost" size="sm" onPress={() => void handleDeleteContainer(c.id)} />
                           </>
                         )}
                       </View>
@@ -1250,15 +1185,13 @@ export function PotLogServingScreen() {
                   returnKeyType="done"
                   accessibilityLabel="Optional note about this serving, sent with the photo"
                 />
-                <Pressable
+                <Button
+                  label={photoScale !== null ? 'Photograph again' : 'Photo this portion'}
+                  variant="secondary"
+                  size="sm"
                   onPress={() => void handlePhotoThisPortion()}
                   style={styles.photoButton}
-                  accessibilityRole="button"
-                >
-                  <Text style={styles.photoButtonText}>
-                    {photoScale !== null ? 'Photograph again' : '📷 Photo this portion'}
-                  </Text>
-                </Pressable>
+                />
               </>
             ) : (
               /* A proposal is on screen. Nothing below is logged until one
@@ -1278,20 +1211,19 @@ export function PotLogServingScreen() {
                 <Text style={styles.photoReason}>{photoAdjustment.reason}</Text>
                 <Text style={styles.photoConfidence}>{confidenceLabel(photoAdjustment.confidence)}</Text>
                 <View style={styles.photoActions}>
-                  <Pressable
+                  <Button
+                    label={`Use ${proposedKcal}`}
+                    size="sm"
+                    style={styles.flexButton}
                     onPress={() => setPhotoScale(photoAdjustment.multiplier)}
-                    style={styles.photoUseButton}
-                    accessibilityRole="button"
-                  >
-                    <Text style={styles.photoUseButtonText}>Use {proposedKcal}</Text>
-                  </Pressable>
-                  <Pressable
+                  />
+                  <Button
+                    label={`Keep ${averageKcal}`}
+                    variant="secondary"
+                    size="sm"
+                    style={styles.flexButton}
                     onPress={() => setPhotoAdjustment(null)}
-                    style={styles.photoKeepButton}
-                    accessibilityRole="button"
-                  >
-                    <Text style={styles.photoKeepButtonText}>Keep {averageKcal}</Text>
-                  </Pressable>
+                  />
                 </View>
               </>
             )}
@@ -1338,32 +1270,14 @@ export function PotLogServingScreen() {
           {MEAL_TYPES.map((t) => {
             const active = t === mealType;
             return (
-              <Pressable
-                key={t}
-                onPress={() => setMealType(active ? null : t)}
-                style={({ pressed }) => [styles.mealChip, active && styles.mealChipActive, pressed && styles.mealChipPressed]}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
-                accessibilityLabel={`Set meal type to ${MEAL_TYPE_LABEL[t]}`}
-              >
-                <Text style={[styles.mealChipText, active && styles.mealChipTextActive]}>{MEAL_TYPE_LABEL[t]}</Text>
-              </Pressable>
+              <Pill key={t} label={MEAL_TYPE_LABEL[t]} selected={active} onPress={() => setMealType(active ? null : t)} />
             );
           })}
         </View>
 
         <View style={styles.actions}>
-          <Pressable onPress={() => navigation.goBack()} style={styles.cancelButton} accessibilityRole="button">
-            <Text style={styles.cancelText}>Cancel</Text>
-          </Pressable>
-          <Pressable
-            onPress={() => void handleLog()}
-            disabled={!canLog}
-            style={[styles.saveButton, !canLog && styles.saveButtonDisabled]}
-            accessibilityRole="button"
-          >
-            <Text style={styles.saveText}>{saving ? 'Logging…' : 'Log serving'}</Text>
-          </Pressable>
+          <Button label="Cancel" variant="ghost" onPress={() => navigation.goBack()} />
+          <Button label="Log serving" onPress={() => void handleLog()} disabled={!canLog} loading={saving} style={styles.saveButton} />
         </View>
 
         {deleteLink}
@@ -1373,16 +1287,7 @@ export function PotLogServingScreen() {
 }
 
 function ModeButton({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
-  return (
-    <Pressable
-      onPress={onPress}
-      style={({ pressed }) => [styles.modeButton, active && styles.modeButtonActive, pressed && styles.modeButtonPressed]}
-      accessibilityRole="button"
-      accessibilityState={{ selected: active }}
-    >
-      <Text style={[styles.modeButtonText, active && styles.modeButtonTextActive]}>{label}</Text>
-    </Pressable>
-  );
+  return <Pill label={label} selected={active} onPress={onPress} style={styles.modeButton} />;
 }
 
 const styles = StyleSheet.create({
@@ -1399,18 +1304,14 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   title: {
-    ...type.h2,
+    ...type.h1,
     color: colors.text,
-  },
-  editLink: {
-    ...type.caption,
-    color: colors.accent,
+    flex: 1,
   },
   titleLinks: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     justifyContent: 'flex-end',
-    gap: spacing.md,
   },
   subtitle: {
     ...type.caption,
@@ -1437,40 +1338,12 @@ const styles = StyleSheet.create({
     flex: 1,
     marginRight: spacing.sm,
   },
-  fatNoteDismiss: {
-    ...type.caption,
-    color: colors.accent,
-  },
   modeRow: {
     flexDirection: 'row',
     gap: spacing.sm,
     marginBottom: spacing.sm,
   },
-  modeButton: {
-    flex: 1,
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderRadius: radii.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
-  },
-  modeButtonActive: {
-    borderColor: colors.accent,
-    backgroundColor: colors.surfaceAlt,
-  },
-  modeButtonPressed: {
-    opacity: 0.85,
-  },
-  modeButtonText: {
-    ...type.caption,
-    color: colors.textSecondary,
-  },
-  modeButtonTextActive: {
-    color: colors.accent,
-    fontWeight: '600',
-  },
+  modeButton: { flex: 1 },
   activeModeCallout: {
     ...type.small,
     color: colors.textSecondary,
@@ -1482,35 +1355,7 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
     marginBottom: spacing.sm,
   },
-  containerChip: {
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
-    paddingHorizontal: spacing.md,
-    borderRadius: radii.pill,
-    backgroundColor: colors.surfaceAlt,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  containerChipActive: {
-    backgroundColor: colors.accent,
-  },
-  containerChipPressed: {
-    opacity: 0.85,
-  },
-  containerChipText: {
-    ...type.caption,
-    ...numeric,
-    color: colors.text,
-  },
-  containerChipTextActive: {
-    color: colors.background,
-    fontWeight: '600',
-  },
-  manageContainersLink: {
-    ...type.small,
-    color: colors.accent,
-    marginBottom: spacing.sm,
-  },
+  manageContainersLink: { alignSelf: 'flex-start', marginBottom: spacing.xs },
   manageContainersList: {
     marginBottom: spacing.md,
     gap: spacing.xs,
@@ -1531,14 +1376,6 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingVertical: spacing.xs,
   },
-  manageContainerActionText: {
-    ...type.caption,
-    color: colors.accent,
-  },
-  manageContainerActionTextSecondary: {
-    ...type.caption,
-    color: colors.textSecondary,
-  },
   confidenceSummary: {
     ...type.caption,
     ...numeric,
@@ -1555,29 +1392,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: spacing.xs,
-  },
-  mealChip: {
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
-    paddingHorizontal: spacing.md,
-    borderRadius: radii.pill,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  mealChipActive: {
-    backgroundColor: colors.surfaceAlt,
-    borderColor: colors.accent,
-  },
-  mealChipPressed: {
-    backgroundColor: colors.surface,
-  },
-  mealChipText: {
-    ...type.caption,
-    color: colors.textSecondary,
-  },
-  mealChipTextActive: {
-    color: colors.accent,
-    fontWeight: '600',
   },
   label: {
     ...type.sectionLabel,
@@ -1607,8 +1421,8 @@ const styles = StyleSheet.create({
     ...type.display,
     ...numeric,
     color: colors.text,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
+    borderBottomWidth: 2,
+    borderBottomColor: colors.accent,
     minWidth: 140,
     paddingVertical: spacing.xs,
   },
@@ -1634,11 +1448,10 @@ const styles = StyleSheet.create({
   photoBlock: {
     marginTop: spacing.md,
     backgroundColor: colors.surface,
-    borderRadius: radii.sm,
+    borderRadius: radii.lg,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
+    padding: spacing.md,
   },
   photoBusyRow: {
     flexDirection: 'row',
@@ -1655,20 +1468,9 @@ const styles = StyleSheet.create({
     minHeight: minTouchTarget,
     marginBottom: spacing.sm,
   },
-  photoButton: {
-    alignSelf: 'flex-start',
-    paddingVertical: spacing.sm,
-    paddingHorizontal: spacing.md,
-    borderRadius: radii.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
-  },
-  photoButtonText: {
-    ...type.body,
-    color: colors.accent,
-  },
+  photoButton: { alignSelf: 'flex-start' },
+  flexButton: { flex: 1 },
+  stackedActions: { marginTop: spacing.lg, gap: spacing.sm },
   photoLine: {
     ...type.body,
     ...numeric,
@@ -1700,106 +1502,18 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
     marginTop: spacing.sm,
   },
-  photoUseButton: {
-    paddingVertical: spacing.sm,
-    paddingHorizontal: spacing.md,
-    borderRadius: radii.sm,
-    backgroundColor: colors.accent,
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
-  },
-  photoUseButtonText: {
-    ...type.bodyStrong,
-    ...numeric,
-    color: colors.background,
-  },
-  photoKeepButton: {
-    paddingVertical: spacing.sm,
-    paddingHorizontal: spacing.md,
-    borderRadius: radii.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
-  },
-  photoKeepButtonText: {
-    ...type.body,
-    ...numeric,
-    color: colors.text,
-  },
   actions: {
     flexDirection: 'row',
     justifyContent: 'flex-end',
     gap: spacing.sm,
     marginTop: spacing.xl,
   },
-  cancelButton: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: radii.sm,
-  },
-  cancelText: {
-    ...type.body,
-    color: colors.textSecondary,
-  },
-  saveButton: {
-    backgroundColor: colors.accent,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.sm,
-    borderRadius: radii.sm,
-    justifyContent: 'center',
-  },
-  saveButtonDisabled: {
-    opacity: 0.4,
-  },
-  saveText: {
-    ...type.bodyStrong,
-    color: colors.background,
-  },
-  // Standalone full-width actions for the finished-pot view — deliberately
-  // separate from saveButton/cancelButton above (those live inline inside
-  // a flexDirection: 'row' actions bar; these two are the primary content
-  // of their own screen state, so they get the full-width, minTouchTarget
-  // treatment instead).
-  primaryActionButton: {
-    marginTop: spacing.lg,
-    minHeight: minTouchTarget,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.accent,
-    borderRadius: radii.sm,
-  },
-  primaryActionText: {
-    ...type.bodyStrong,
-    color: colors.background,
-  },
-  secondaryButton: {
-    marginTop: spacing.sm,
-    minHeight: minTouchTarget,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surface,
-    borderRadius: radii.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  secondaryButtonText: {
-    ...type.bodyStrong,
-    color: colors.accent,
-  },
+  saveButton: { minWidth: 160 },
   // "Delete pot" — same quiet, bottom-of-screen text-button treatment as
   // WorkoutSessionScreen's "Delete session" (colors.textTertiary, never
   // red: PRD §10 forbids a "danger" colour, so severity lives in the
   // confirmation copy alone).
-  deletePotButton: {
-    marginTop: spacing.lg,
-    alignItems: 'center',
-    paddingVertical: spacing.md,
-  },
-  deletePotText: {
-    ...type.caption,
-    color: colors.textTertiary,
-  },
+  deletePotButton: { marginTop: spacing.lg },
   // Share-a-pot sheet (src/lib/potShare.ts). Deliberately plain: no accent
   // colour on the code itself, no "success" green, nothing that reads as a
   // reward — this is a utility, not a milestone (PRD §10).
@@ -1813,9 +1527,9 @@ const styles = StyleSheet.create({
   // own bottom padding is applied inline from `insets.bottom` — see the
   // render site.
   shareSheet: {
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: radii.lg,
-    borderTopRightRadius: radii.lg,
+    backgroundColor: colors.surfaceRaised,
+    borderTopLeftRadius: radii.xl,
+    borderTopRightRadius: radii.xl,
     paddingTop: spacing.sm,
     paddingHorizontal: spacing.md,
   },
@@ -1861,27 +1575,5 @@ const styles = StyleSheet.create({
   shareActions: {
     marginTop: spacing.lg,
     gap: spacing.sm,
-  },
-  sharePrimaryButton: {
-    minHeight: minTouchTarget,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.accent,
-    borderRadius: radii.sm,
-  },
-  sharePrimaryButtonText: {
-    ...type.bodyStrong,
-    color: colors.background,
-  },
-  shareSecondaryButton: {
-    minHeight: minTouchTarget,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surfaceAlt,
-    borderRadius: radii.sm,
-  },
-  shareSecondaryButtonText: {
-    ...type.bodyStrong,
-    color: colors.text,
   },
 });

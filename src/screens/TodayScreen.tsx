@@ -78,11 +78,12 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../lib/navigation';
-import { colors, radii, spacing, type, minTouchTarget } from '../lib/theme';
+import { colors, spacing, type, minTouchTarget } from '../lib/theme';
 import { getDatabase } from '../lib/db';
 import { useEngine } from '../lib/useEngine';
 import { CHECK_IN_DUE_MS, checkInCountdownLabel, daysUntilCheckIn } from '../lib/checkInLogic';
@@ -92,6 +93,7 @@ import * as foodRepo from '../db/repositories/foodRepo';
 import * as intakeRepo from '../db/repositories/intakeRepo';
 import type { FoodEntryRow, MealType } from '../db/types';
 import { StatusBlock } from '../components/StatusBlock';
+import { Card, ListRow, ScreenHeader } from '../components/ui';
 import { DayCompletenessNote } from '../components/DayCompletenessNote';
 import { MealPrompt } from '../components/MealPrompt';
 import { SaveTemplateSheet } from '../components/SaveTemplateSheet';
@@ -555,18 +557,20 @@ export function TodayScreen() {
         contentContainerStyle={[styles.scrollContent, { paddingTop: insets.top + spacing.md }]}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={colors.textSecondary} />}
       >
-        <View style={styles.headerRow}>
-          <Text style={styles.header}>Today</Text>
-          <Pressable
-            onPress={() => navigation.navigate('Settings')}
-            accessibilityRole="button"
-            accessibilityLabel="Settings"
-            hitSlop={8}
-            style={styles.settingsTarget}
-          >
-            <Text style={styles.settingsLink}>Settings</Text>
-          </Pressable>
-        </View>
+        <ScreenHeader
+          title="Today"
+          right={
+            <Pressable
+              onPress={() => navigation.navigate('Settings')}
+              accessibilityRole="button"
+              accessibilityLabel="Settings"
+              hitSlop={8}
+              style={({ pressed }) => [styles.settingsTarget, pressed && styles.settingsTargetPressed]}
+            >
+              <Ionicons name="settings-outline" size={22} color={colors.textSecondary} />
+            </Pressable>
+          }
+        />
 
         <View style={styles.tightSpacer} />
         <DateHeader date={selectedDate} onChangeDate={changeSelectedDate} />
@@ -589,27 +593,28 @@ export function TodayScreen() {
         {nextAction === 'checkin' && (
           <>
             <View style={styles.blockSpacer} />
-            <Pressable
-              onPress={() => navigation.navigate('WeeklyCheckIn')}
-              style={({ pressed }) => [styles.checkInBanner, pressed && styles.checkInBannerPressed]}
-              accessibilityRole="button"
-            >
-              <Text style={styles.checkInBannerText}>Weekly check-in is ready — see this week&apos;s numbers</Text>
-            </Pressable>
+            <Card padded={false} style={styles.banner}>
+              <ListRow
+                title="Weekly check-in is ready"
+                subtitle="See this week's numbers"
+                onPress={() => navigation.navigate('WeeklyCheckIn')}
+                left={<Ionicons name="checkmark-circle-outline" size={24} color={colors.accent} />}
+              />
+            </Card>
           </>
         )}
 
         {nextAction === 'firstrun' && (
           <>
             <View style={styles.blockSpacer} />
-            <View style={styles.firstRunBanner}>
+            <Card style={styles.banner}>
               <Text style={styles.firstRunTitle}>Welcome to Joule</Text>
               <Text style={styles.firstRunBody}>
                 Two things get the engine started: log your first meal below, and weigh in each morning. There&apos;s
                 no target yet — that arrives after your first weekly check-in, once there&apos;s a week of data to
                 measure.
               </Text>
-            </View>
+            </Card>
           </>
         )}
 
@@ -625,6 +630,7 @@ export function TodayScreen() {
           targetsAreManual={engine.targetsAreManual}
           measuredKcal={measuredKcal}
           onManualTargetsPress={() => navigation.navigate('Targets')}
+          onNutrientsPress={() => navigation.navigate('Nutrients', { date: selectedDate })}
           tdee={engine.tdee}
         />
 
@@ -733,51 +739,21 @@ const styles = StyleSheet.create({
     flexGrow: 1,
     paddingTop: spacing.lg,
   },
-  headerRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: spacing.lg,
-  },
-  header: {
-    ...type.h1,
-    color: colors.text,
-  },
   settingsTarget: {
-    minWidth: minTouchTarget,
-    minHeight: minTouchTarget,
-    alignItems: 'flex-end',
+    width: minTouchTarget,
+    height: minTouchTarget,
+    borderRadius: 22,
+    alignItems: 'center',
     justifyContent: 'center',
-  },
-  settingsLink: {
-    ...type.body,
-    color: colors.textSecondary,
-  },
-  checkInBanner: {
-    marginHorizontal: spacing.lg,
-    backgroundColor: colors.surfaceAlt,
-    borderRadius: radii.md,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.md,
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.accent,
-  },
-  checkInBannerPressed: {
-    backgroundColor: colors.surfaceAlt,
-  },
-  checkInBannerText: {
-    ...type.caption,
-    color: colors.text,
-  },
-  firstRunBanner: {
-    marginHorizontal: spacing.lg,
     backgroundColor: colors.surface,
-    borderRadius: radii.md,
-    padding: spacing.md,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
+  },
+  settingsTargetPressed: {
+    backgroundColor: colors.surfaceAlt,
+  },
+  banner: {
+    marginHorizontal: spacing.gutter,
   },
   firstRunTitle: {
     ...type.bodyStrong,
@@ -789,8 +765,6 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     lineHeight: 19,
   },
-  // Groups related content (e.g. the meal prompt and what it follows) — deliberately smaller than sectionSpacer so the
-  // two read as one group, not two sections.
   tightSpacer: {
     height: spacing.sm,
   },
@@ -811,9 +785,9 @@ const styles = StyleSheet.create({
   // below still reads as a section break rather than being swallowed.
   checkInCountdown: {
     ...type.caption,
-    color: colors.textTertiary,
-    paddingHorizontal: spacing.lg,
-    marginTop: spacing.xs,
+    color: colors.textSecondary,
+    paddingHorizontal: spacing.gutter,
+    marginTop: spacing.sm,
     marginBottom: spacing.sm,
   },
   bottomPadding: {

@@ -38,6 +38,8 @@ import { View, Text, StyleSheet } from 'react-native';
 import Svg, { Polyline, Polygon } from 'react-native-svg';
 import { colors, spacing, type } from '../../lib/theme';
 import { chartCard } from './chartCard';
+import { ChartGrid, CHART_GRID_LEFT } from './ChartGrid';
+import { useChartWidth } from './chartWidth';
 import { StatFigure } from '../StatFigure';
 import { linearScale, numericExtent, padDomain } from '../../lib/chartScale';
 import type { EnergyBalancePoint } from '../../lib/analytics/energyBalance';
@@ -47,7 +49,7 @@ type Props = {
   height?: number;
 };
 
-const CHART_PADDING = { top: 12, bottom: 12, left: 8, right: 8 };
+const CHART_PADDING = { top: 12, bottom: 12, left: CHART_GRID_LEFT, right: 8 };
 const MIN_POINTS_TO_RENDER = 3;
 
 /** Split a series into contiguous runs where both values are known, so lines/fills never bridge a gap. */
@@ -87,6 +89,7 @@ function splitBySeeding(run: number[], series: EnergyBalancePoint[]): { indices:
 }
 
 export function EnergyBalanceChart({ series, height = 170 }: Props) {
+  const width = useChartWidth();
   const knownDaysCount = series.filter((p) => p.intakeKcal !== null && p.expenditureKcal !== null).length;
 
   if (series.length === 0 || knownDaysCount < MIN_POINTS_TO_RENDER) {
@@ -101,7 +104,6 @@ export function EnergyBalanceChart({ series, height = 170 }: Props) {
     );
   }
 
-  const width = 320;
   const plotWidth = width - CHART_PADDING.left - CHART_PADDING.right;
   const plotHeight = height - CHART_PADDING.top - CHART_PADDING.bottom;
 
@@ -161,6 +163,7 @@ export function EnergyBalanceChart({ series, height = 170 }: Props) {
         )}
       </View>
       <Svg width={width} height={height}>
+        <ChartGrid domain={yDomain} yScale={yScale} width={width} right={CHART_PADDING.right} />
         {gapSegments.map(
           (seg, i) =>
             // Fill suppressed over seeded days — see module header. The

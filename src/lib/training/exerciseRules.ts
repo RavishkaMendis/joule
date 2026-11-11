@@ -18,6 +18,8 @@ export type ExerciseUsageCounts = {
   sets: number;
   programSlots: number;
   sessionSlots: number;
+  /** Saved routines that include it (schema v13). Optional so older callers keep compiling. */
+  routineSlots?: number;
 };
 
 export type RemovalDecision =
@@ -35,6 +37,7 @@ export function decideExerciseRemoval(isCustom: boolean, usage: ExerciseUsageCou
   if (usage.sets > 0) parts.push(plural(usage.sets, 'logged set', 'logged sets'));
   if (usage.programSlots > 0) parts.push(plural(usage.programSlots, 'saved program slot', 'saved program slots'));
   if (usage.sessionSlots > 0) parts.push(plural(usage.sessionSlots, 'workout', 'workouts'));
+  if ((usage.routineSlots ?? 0) > 0) parts.push(plural(usage.routineSlots ?? 0, 'saved routine', 'saved routines'));
   if (parts.length === 0) return { action: 'delete' };
   return {
     action: 'hide',

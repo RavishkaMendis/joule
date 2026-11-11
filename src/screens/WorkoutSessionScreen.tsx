@@ -16,26 +16,34 @@
 //     exercise exists in the session before its first set, can be reordered,
 //     and carries a note.
 //
+//   - Adjacent exercises can be a SUPERSET (schema v13 `superset_group`),
+//     drawn as one rail with A1/A2 labels.
+//   - Typed-but-unticked rows are written to `workout_session_draft` as you
+//     type, so killing the app does not lose them. They are still drafts:
+//     restoring them restores text boxes, never sets.
+//
 // There is no rest timer (removed at the owner's request — do not
 // resurrect it as a default). Sessions that were started from a program
 // before programs were removed render exactly like any other: they are just
 // sets.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Alert, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
 import { SCREEN_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
-import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
+import { colors, radii, spacing, type } from '../lib/theme';
+import { Button, Card, StatNumber } from '../components/ui';
 import * as haptics from '../lib/haptics';
 import { getDatabase } from '../lib/db';
 import { generateId } from '../lib/ids';
 import { todayLocalISO } from '../lib/localDate';
 import * as workoutRepo from '../db/repositories/workoutRepo';
 import * as workoutSessionRepo from '../db/repositories/workoutSessionRepo';
+import * as workoutDraftRepo from '../db/repositories/workoutDraftRepo';
 import * as workoutActions from '../lib/training/workoutActions';
 import type { SessionView } from '../lib/training/workoutActions';
 import { computeSessionSummary } from '../lib/training/volume';
@@ -46,6 +54,9 @@ import { seedDraftsFromPrevious } from '../lib/training/previousSets';
 import { detectSessionPRs } from '../lib/training/records';
 import { durationMinutes, finishDecision, formatDuration, formatKg, prLabel } from '../lib/training/finishSummary';
 import { defaultSessionTitle, formatSessionDate } from '../lib/training/sessionTitle';
+import { canLinkWithNext, supersetLayout } from '../lib/training/supersets';
+import { hasTypedText, parseDrafts, sanitizeDrafts, serializeDrafts, type DraftMap } from '../lib/training/draftPersistence';
+import { storedDurationMinutes } from '../lib/training/sessionTime';
 import { ExerciseBlock } from '../components/workout/ExerciseBlock';
 import type { ExerciseCategory } from '../db/types';
 
@@ -60,13 +71,16 @@ export function WorkoutSessionScreen() {
   const { sessionId } = route.params;
 
   const [view, setView] = useState<SessionView | null>(null);
-  const [drafts, setDrafts] = useState<Record<string, DraftRow[]>>({});
+  const [drafts, setDrafts] = useState<DraftMap>({});
   const [nameDraft, setNameDraft] = useState('');
   const [banner, setBanner] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   /** Exercises whose placeholder rows have already been created in this screen's lifetime. */
   const seeded = useRef<Set<string>>(new Set());
+  /** False until the saved drafts have been read, and again once the workout is finished or deleted — nothing may be written then. */
+  const draftsReady = useRef(false);
+  const latestDrafts = useRef<DraftMap>({});
 
   const load = useCallback(async () => {
     const db = await getDatabase();
@@ -75,8 +89,16 @@ export function WorkoutSessionScreen() {
     setView(next);
     setNameDraft((prev) => (prev === '' ? next.session.name ?? '' : prev));
 
+    // First load only: bring back rows typed before the app was killed.
+    let restored: DraftMap = {};
+    if (!draftsReady.current) {
+      const setIds = new Map(next.slots.map((sl) => [sl.exercise.id, new Set(sl.sets.map((x) => x.row.id))]));
+      restored = sanitizeDrafts(parseDrafts(await workoutDraftRepo.getDraftPayload(db, sessionId)), setIds);
+    }
+
     setDrafts((current) => {
-      const copy = { ...current };
+      const copy = { ...restored, ...current };
+      for (const id of Object.keys(restored)) seeded.current.add(id);
       for (const slot of next.slots) {
         const id = slot.exercise.id;
         if (seeded.current.has(id)) continue;
@@ -95,7 +117,34 @@ export function WorkoutSessionScreen() {
       }
       return copy;
     });
+    draftsReady.current = true;
   }, [sessionId]);
+
+  const persistDrafts = useCallback(
+    async (map: DraftMap) => {
+      try {
+        const db = await getDatabase();
+        await workoutDraftRepo.saveDraftPayload(db, sessionId, serializeDrafts(map));
+      } catch {
+        // A draft that could not be saved is not worth interrupting a set for.
+      }
+    },
+    [sessionId]
+  );
+
+  // Save as you type (debounced), and once more on the way out.
+  useEffect(() => {
+    latestDrafts.current = drafts;
+    if (!draftsReady.current) return;
+    const t = setTimeout(() => void persistDrafts(drafts), 400);
+    return () => clearTimeout(t);
+  }, [drafts, persistDrafts]);
+  useEffect(
+    () => () => {
+      if (draftsReady.current) void persistDrafts(latestDrafts.current);
+    },
+    [persistDrafts]
+  );
 
   useFocusEffect(
     useCallback(() => {
@@ -121,7 +170,7 @@ export function WorkoutSessionScreen() {
 
   const rowsFor = (exerciseId: string): RowItem[] => {
     const slot = slots.find((s) => s.exercise.id === exerciseId)!;
-    return buildRows(slot.sets, slot.previous, drafts[exerciseId] ?? []);
+    return buildRows(slot.sets, slot.previous, drafts[exerciseId] ?? [], slot.exercise.exercise_type);
   };
 
   const handleToggle = async (exerciseId: string, row: RowItem) => {
@@ -257,6 +306,19 @@ export function WorkoutSessionScreen() {
     await load();
   };
 
+  const handleLink = async (exerciseId: string) => {
+    const db = await getDatabase();
+    await workoutSessionRepo.linkWithNext(db, sessionId, exerciseId);
+    haptics.selection();
+    await load();
+  };
+
+  const handleUnlink = async (exerciseId: string) => {
+    const db = await getDatabase();
+    await workoutSessionRepo.unlinkSuperset(db, sessionId, exerciseId);
+    await load();
+  };
+
   const handleRemove = (exerciseId: string, name: string, setCount: number) => {
     const doRemove = async () => {
       const db = await getDatabase();
@@ -287,6 +349,7 @@ export function WorkoutSessionScreen() {
   const completedSetCount = slots.reduce((n, s) => n + s.sets.length, 0);
 
   const discard = async () => {
+    draftsReady.current = false;
     const db = await getDatabase();
     await workoutRepo.deleteSession(db, sessionId);
     navigation.goBack();
@@ -300,10 +363,17 @@ export function WorkoutSessionScreen() {
       ]);
       return;
     }
-    const typedUnticked = Object.values(drafts)
-      .flat()
-      .some((d) => d.kgText.trim().length > 0 || d.repsText.trim().length > 0);
-    const go = () => navigation.navigate('WorkoutSummary', { sessionId, endedAt: Date.now() });
+    const typedUnticked = hasTypedText(drafts);
+    const go = () => {
+      // Finishing ends the drafts: stop saving and clear what was stored.
+      draftsReady.current = false;
+      void (async () => {
+        const db = await getDatabase();
+        await workoutDraftRepo.clearDraftPayload(db, sessionId);
+      })();
+      setDrafts({});
+      navigation.navigate('WorkoutSummary', { sessionId, endedAt: live ? Date.now() : undefined });
+    };
     if (typedUnticked) {
       Alert.alert('Some sets are not ticked', 'Rows you typed in but did not tick are not saved.', [
         { text: 'Keep logging', style: 'cancel' },
@@ -333,6 +403,7 @@ export function WorkoutSessionScreen() {
   );
   const summary = computeSessionSummary(allSets);
   const live = session.date === todayLocalISO() && now - session.started_at < TWELVE_HOURS;
+  const storedMinutes = storedDurationMinutes(session.started_at, session.ended_at);
   const setsByCategory: Partial<Record<ExerciseCategory, number>> = {};
   for (const s of slots) {
     const cat = s.exercise.category;
@@ -341,121 +412,131 @@ export function WorkoutSessionScreen() {
   }
   const defaultTitle = defaultSessionTitle(setsByCategory, session.started_at);
 
+  const groups = slots.map((s) => s.group);
+  const layout = supersetLayout(groups);
+
+  const renderBlock = (slot: (typeof slots)[number], i: number) => {
+    const id = slot.exercise.id;
+    return (
+      <ExerciseBlock
+        key={id}
+        name={slot.exercise.name}
+        meta={[slot.exercise.category, ...(slot.exercise.secondary_muscles ? [`+ ${slot.exercise.secondary_muscles.split(',').join(', ')}`] : []), slot.exercise.equipment]
+          .filter(Boolean)
+          .join(' · ')}
+        exerciseType={slot.exercise.exercise_type}
+        note={slot.note}
+        rows={rowsFor(id)}
+        supersetLabel={layout[i].label}
+        canMoveUp={i > 0}
+        canMoveDown={i < slots.length - 1}
+        canLinkNext={canLinkWithNext(groups, i)}
+        onOpenHistory={() => navigation.navigate('WorkoutExerciseHistory', { exerciseId: id, exerciseName: slot.exercise.name })}
+        onKindPress={(row) => void handleKind(id, row)}
+        onPreviousPress={(row) => void handlePrevious(id, row)}
+        onChange={(row, kg, reps) => handleChange(id, row, kg, reps)}
+        onCommit={(row, kg, reps) => void handleCommit(row, kg, reps)}
+        onToggle={(row) => void handleToggle(id, row)}
+        onDelete={(row) => void handleDelete(id, row)}
+        onAddSet={() => handleAddSet(id)}
+        onAddDrop={(item) => handleAddDrop(id, item)}
+        onMove={(d) => void handleMove(id, d)}
+        onLinkNext={() => void handleLink(id)}
+        onUnlink={() => void handleUnlink(id)}
+        onRemove={() => handleRemove(id, slot.exercise.name, slot.sets.length)}
+        onNoteCommit={(note) => {
+          void (async () => {
+            const db = await getDatabase();
+            await workoutSessionRepo.setSlotNote(db, sessionId, id, note);
+          })();
+        }}
+      />
+    );
+  };
+
+  // Adjacent slots of one superset share a rail; everything else stands alone.
+  const body: ReactNode[] = [];
+  for (let i = 0; i < slots.length; i++) {
+    if (layout[i].role === 'first') {
+      const run: number[] = [i];
+      while (i + 1 < slots.length && layout[i + 1].role !== 'first' && layout[i + 1].role !== 'none') run.push(++i);
+      body.push(
+        <View key={`group:${run[0]}`} style={styles.supersetRail} accessibilityLabel={`Superset ${layout[run[0]].letter}`}>
+          <Text style={styles.supersetLabel}>Superset {layout[run[0]].letter}</Text>
+          {run.map((k) => renderBlock(slots[k], k))}
+        </View>
+      );
+    } else {
+      body.push(renderBlock(slots[i], i));
+    }
+  }
+
   return (
     <KeyboardAvoidingView style={styles.screen} behavior={SCREEN_KEYBOARD_BEHAVIOR}>
       <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
-        <TextInput
-          style={styles.nameInput}
-          value={nameDraft}
-          onChangeText={setNameDraft}
-          onEndEditing={() => void commitName()}
-          placeholder={defaultTitle}
-          placeholderTextColor={colors.textSecondary}
-          accessibilityLabel="Workout title"
-        />
-        <Text style={styles.dateLabel}>{formatSessionDate(session.date)}</Text>
-
-        <View style={styles.statsRow}>
-          <Stat label={live ? 'Elapsed' : 'Duration'} value={formatDuration(live ? durationMinutes(session.started_at, now) : 0)} hide={!live} />
-          <Stat label="Sets" value={String(summary.workingSetCount)} />
-          <Stat label="Volume" value={`${Math.round(summary.totalVolume).toLocaleString()} kg`} />
+        <View style={styles.head}>
+          <TextInput
+            style={styles.nameInput}
+            value={nameDraft}
+            onChangeText={setNameDraft}
+            onEndEditing={() => void commitName()}
+            placeholder={defaultTitle}
+            placeholderTextColor={colors.textSecondary}
+            accessibilityLabel="Workout title"
+          />
+          <Text style={styles.dateLabel}>{formatSessionDate(session.date)}</Text>
         </View>
 
+        <Card style={styles.statsCard}>
+          <View style={styles.statsRow}>
+            {storedMinutes !== null ? (
+              <StatNumber label="Duration" value={formatDuration(storedMinutes)} size="md" style={styles.stat} />
+            ) : live ? (
+              <StatNumber label="Elapsed" value={formatDuration(durationMinutes(session.started_at, now))} size="md" style={styles.stat} />
+            ) : null}
+            <StatNumber label="Sets" value={summary.workingSetCount} size="md" style={styles.stat} />
+            <StatNumber label="Volume" value={Math.round(summary.totalVolume).toLocaleString()} unit="kg" size="md" style={styles.stat} />
+          </View>
+        </Card>
+
         {banner && (
-          <Pressable onPress={() => setBanner(null)} style={styles.banner} accessibilityRole="button">
-            <Text style={styles.bannerText}>{banner}</Text>
+          <Pressable onPress={() => setBanner(null)} accessibilityRole="button" accessibilityHint="Dismiss">
+            <Card style={styles.banner}>
+              <Text style={styles.bannerText}>{banner}</Text>
+            </Card>
           </Pressable>
         )}
         {notice && <Text style={styles.notice}>{notice}</Text>}
 
-        {slots.map((slot, i) => {
-          const id = slot.exercise.id;
-          return (
-            <ExerciseBlock
-              key={id}
-              name={slot.exercise.name}
-              meta={[slot.exercise.category, slot.exercise.equipment].filter(Boolean).join(' · ')}
-              note={slot.note}
-              rows={rowsFor(id)}
-              canMoveUp={i > 0}
-              canMoveDown={i < slots.length - 1}
-              onOpenHistory={() => navigation.navigate('WorkoutExerciseHistory', { exerciseId: id, exerciseName: slot.exercise.name })}
-              onKindPress={(row) => void handleKind(id, row)}
-              onPreviousPress={(row) => void handlePrevious(id, row)}
-              onChange={(row, kg, reps) => handleChange(id, row, kg, reps)}
-              onCommit={(row, kg, reps) => void handleCommit(row, kg, reps)}
-              onToggle={(row) => void handleToggle(id, row)}
-              onDelete={(row) => void handleDelete(id, row)}
-              onAddSet={() => handleAddSet(id)}
-              onAddDrop={(item) => handleAddDrop(id, item)}
-              onMove={(d) => void handleMove(id, d)}
-              onRemove={() => handleRemove(id, slot.exercise.name, slot.sets.length)}
-              onNoteCommit={(note) => {
-                void (async () => {
-                  const db = await getDatabase();
-                  await workoutSessionRepo.setSlotNote(db, sessionId, id, note);
-                })();
-              }}
-            />
-          );
-        })}
+        {body}
 
-        <Pressable onPress={() => navigation.navigate('WorkoutExercisePicker', { sessionId })} style={styles.addExercise} accessibilityRole="button">
-          <Text style={styles.addExerciseText}>+ Add exercise</Text>
-        </Pressable>
-
-        <Pressable onPress={handleFinish} style={styles.finish} accessibilityRole="button">
-          <Text style={styles.finishText}>Finish workout</Text>
-        </Pressable>
-
-        <Pressable onPress={handleDeleteSession} style={styles.deleteSession} accessibilityRole="button">
-          <Text style={styles.deleteSessionText}>Delete workout</Text>
-        </Pressable>
+        <Button label="Add exercise" variant="secondary" fullWidth onPress={() => navigation.navigate('WorkoutExercisePicker', { sessionId })} />
+        <Button label="Finish workout" fullWidth onPress={handleFinish} style={styles.finish} />
+        <Button label="Delete workout" variant="ghost" size="sm" fullWidth onPress={handleDeleteSession} />
       </ScrollView>
     </KeyboardAvoidingView>
   );
 }
 
-function Stat({ label, value, hide }: { label: string; value: string; hide?: boolean }) {
-  if (hide) return null;
-  return (
-    <View style={styles.stat}>
-      <Text style={styles.statLabel}>{label}</Text>
-      <Text style={styles.statValue}>{value}</Text>
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
-  scrollContent: { padding: spacing.md, gap: spacing.md, paddingBottom: spacing.xxl },
-  nameInput: { ...type.h1, color: colors.text, paddingVertical: spacing.xs },
-  dateLabel: { ...type.caption, color: colors.textSecondary },
-  statsRow: { flexDirection: 'row', gap: spacing.lg },
-  stat: { gap: 2 },
-  statLabel: { ...type.sectionLabel, color: colors.textSecondary },
-  statValue: { ...type.bodyStrong, ...numeric, color: colors.text },
-  banner: { backgroundColor: colors.surfaceAlt, borderRadius: radii.md, padding: spacing.md, borderWidth: 1, borderColor: colors.accent },
+  scrollContent: { padding: spacing.gutter, gap: spacing.md, paddingBottom: spacing.xxl },
+  head: { gap: spacing.xs },
+  nameInput: { ...type.title, color: colors.text, paddingVertical: spacing.xs, paddingHorizontal: 0 },
+  dateLabel: { ...type.bodySm, color: colors.textSecondary },
+  statsCard: { paddingVertical: spacing.cozy },
+  statsRow: { flexDirection: 'row', gap: spacing.md },
+  stat: { flex: 1 },
+  banner: { backgroundColor: colors.accentSubtle, borderColor: colors.accent },
   bannerText: { ...type.bodyStrong, color: colors.accent },
   notice: { ...type.caption, color: colors.textSecondary },
-  addExercise: {
-    minHeight: minTouchTarget + 4,
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: colors.accent,
-    alignItems: 'center',
-    justifyContent: 'center',
+  supersetRail: {
+    gap: spacing.sm,
+    borderLeftWidth: 3,
+    borderLeftColor: colors.accent,
+    paddingLeft: spacing.sm,
+    borderRadius: radii.sm,
   },
-  addExerciseText: { ...type.bodyStrong, color: colors.accent },
-  finish: {
-    minHeight: minTouchTarget + 8,
-    borderRadius: radii.md,
-    backgroundColor: colors.accent,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: spacing.sm,
-  },
-  finishText: { ...type.bodyStrong, color: colors.background },
-  deleteSession: { alignItems: 'center', paddingVertical: spacing.md },
-  deleteSessionText: { ...type.caption, color: colors.textSecondary },
+  supersetLabel: { ...type.sectionLabel, color: colors.accent },
+  finish: { marginTop: spacing.sm },
 });

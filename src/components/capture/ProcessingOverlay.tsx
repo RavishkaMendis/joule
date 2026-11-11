@@ -27,8 +27,9 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
-import { colors, minTouchTarget, radii, spacing, type } from '../../lib/theme';
+import { ActivityIndicator, Image, StyleSheet, Text, View } from 'react-native';
+import { colors, spacing, type } from '../../lib/theme';
+import { Button } from '../ui';
 import type { CapturedPhoto } from './capturePhases';
 
 type Props = {
@@ -77,19 +78,22 @@ export function ProcessingOverlay({ photo, stages = DEFAULT_STAGES, onCancel, on
           {stages[stageIndex] ?? stages[stages.length - 1]}
         </Text>
 
-        <Pressable onPress={onCancel} style={styles.cancelButton} accessibilityRole="button" accessibilityLabel="Cancel analysis and go back">
-          <Text style={styles.cancelText}>Cancel</Text>
-        </Pressable>
+        <Button
+          label="Cancel"
+          variant="secondary"
+          onPress={onCancel}
+          accessibilityHint="Cancel analysis and go back"
+          style={styles.cancelButton}
+        />
 
         {onLeaveInBackground && (
-          <Pressable
+          <Button
+            label="Leave — I'll get notified"
+            variant="ghost"
+            size="sm"
             onPress={onLeaveInBackground}
-            style={styles.backgroundButton}
-            accessibilityRole="button"
-            accessibilityLabel="Leave this screen and keep analysing in the background — you'll get notified when it's ready"
-          >
-            <Text style={styles.backgroundText}>Leave — I&apos;ll get notified</Text>
-          </Pressable>
+            accessibilityHint="Leave this screen and keep analysing in the background — you'll get notified when it's ready"
+          />
         )}
       </View>
     </View>
@@ -113,34 +117,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.xl,
   },
   stageText: {
-    ...type.body,
+    ...type.h3,
     color: colors.text,
     textAlign: 'center',
   },
   cancelButton: {
     marginTop: spacing.md,
-    minHeight: minTouchTarget,
-    minWidth: minTouchTarget * 2,
-    paddingHorizontal: spacing.lg,
-    borderRadius: radii.pill,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  cancelText: {
-    ...type.bodyStrong,
-    color: colors.text,
-  },
-  backgroundButton: {
-    marginTop: spacing.sm,
-    minHeight: minTouchTarget,
-    paddingHorizontal: spacing.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  backgroundText: {
-    ...type.body,
-    color: colors.textSecondary,
+    minWidth: 160,
   },
 });

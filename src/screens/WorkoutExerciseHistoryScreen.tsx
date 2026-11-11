@@ -1,6 +1,8 @@
 // ═══════════════════════════════════════════════════════════════════════
-// WorkoutExerciseHistoryScreen — one exercise's detail: personal records,
-// the estimated-1RM trend, and every session it was done in.
+// WorkoutExerciseHistoryScreen — one exercise's detail: personal records
+// (including the best weight at 1 / 3 / 5 / 8 / 10 / 12 reps — tap one to open
+// the workout it came from), the estimated-1RM trend, and every session it
+// was done in.
 //
 // Records come from lib/training/records.ts (warm-ups never count; a drop
 // set's segments count as lifts). The 1RM trend and its confidence labelling
@@ -14,15 +16,17 @@ import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/nativ
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
-import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
+import { colors, numeric, spacing, type } from '../lib/theme';
+import { Button, Card, ListRow, ScreenHeader, SectionHeader } from '../components/ui';
 import { getDatabase } from '../lib/db';
 import * as workoutRepo from '../db/repositories/workoutRepo';
 import * as workoutExerciseRepo from '../db/repositories/workoutExerciseRepo';
 import * as workoutSessionRepo from '../db/repositories/workoutSessionRepo';
 import { computeExerciseProgression, type ExerciseProgression } from '../lib/training/progression';
-import { computeExerciseRecords, type ExerciseRecords } from '../lib/training/records';
+import { computeExerciseRecords, computeRepRecords, type ExerciseRecords, type RepRecord } from '../lib/training/records';
 import { kindOfSet } from '../lib/training/setKind';
 import { formatKg } from '../lib/training/finishSummary';
+import { formatPerformance, parseSecondaryMuscles } from '../lib/training/exerciseType';
 import { formatSessionDate } from '../lib/training/sessionTitle';
 import { OneRepMaxTrendChart } from '../components/training/OneRepMaxTrendChart';
 import { TrendBadge } from '../components/training/TrendBadge';
@@ -39,11 +43,14 @@ export function WorkoutExerciseHistoryScreen() {
   const [exercise, setExercise] = useState<ExerciseRow | null>(null);
   const [progression, setProgression] = useState<ExerciseProgression | null>(null);
   const [records, setRecords] = useState<ExerciseRecords | null>(null);
+  const [repRecords, setRepRecords] = useState<RepRecord[]>([]);
   const [sessions, setSessions] = useState<SessionBlock[]>([]);
 
   const load = useCallback(async () => {
     const db = await getDatabase();
-    setExercise(await workoutExerciseRepo.getExercise(db, exerciseId));
+    const ex = await workoutExerciseRepo.getExercise(db, exerciseId);
+    setExercise(ex);
+    const exType = ex?.exercise_type ?? 'weight_reps';
     const [sets, segments, perfs] = await Promise.all([
       workoutRepo.getSetsForExercise(db, exerciseId),
       workoutRepo.getSegmentsForExercise(db, exerciseId),
@@ -55,6 +62,7 @@ export function WorkoutExerciseHistoryScreen() {
       )
     );
     setRecords(computeExerciseRecords(perfs));
+    setRepRecords(computeRepRecords(perfs));
 
     const startedBySession = new Map(perfs.map((p) => [p.sessionId, p.sessionStartedAt]));
     const bySession = new Map<string, SessionBlock>();
@@ -67,7 +75,7 @@ export function WorkoutExerciseHistoryScreen() {
       const kind = kindOfSet(s);
       const tag = kind === 'warmup' ? 'W ' : kind === 'drop' ? 'D ' : kind === 'failure' ? 'F ' : '';
       const segs = segments.filter((g) => g.workout_set_id === s.id).sort((a, b) => a.segment_index - b.segment_index);
-      const text = [`${tag}${formatKg(s.weight_kg)} × ${s.reps}`, ...segs.map((g) => `${formatKg(g.weight_kg)} × ${g.reps}`)].join(' → ');
+      const text = [`${tag}${formatPerformance(exType, s.weight_kg, s.reps)}`, ...segs.map((g) => formatPerformance(exType, g.weight_kg, g.reps))].join(' → ');
       block.lines.push(text);
       if (kind !== 'warmup') block.volume += s.weight_kg * s.reps + segs.reduce((a, g) => a + g.weight_kg * g.reps, 0);
     }
@@ -81,97 +89,152 @@ export function WorkoutExerciseHistoryScreen() {
   );
 
   const empty = sessions.length === 0;
+  const exType = exercise?.exercise_type ?? 'weight_reps';
+  const loaded = exType === 'weight_reps' || exType === 'weighted_bodyweight';
+  const secondary = parseSecondaryMuscles(exercise?.secondary_muscles ?? null);
+  const open = (sessionId: string) => navigation.navigate('WorkoutSession', { sessionId });
+
+  // For reps-only / timed exercises the record is the best single effort.
+  const bestEffort = records?.repsAtWeight.find((r) => r.weightKg === 0) ?? null;
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <View style={styles.titleRow}>
-        <Text style={styles.title}>{exercise?.name ?? exerciseName}</Text>
-        {exercise?.is_custom === 1 && (
-          <Pressable onPress={() => navigation.navigate('WorkoutExerciseForm', { exerciseId })} style={styles.editTap} accessibilityRole="button">
-            <Text style={styles.editText}>Edit</Text>
-          </Pressable>
-        )}
-      </View>
-      {exercise && <Text style={styles.meta}>{[exercise.category, exercise.equipment].filter(Boolean).join(' · ')}</Text>}
+      <ScreenHeader
+        title={exercise?.name ?? exerciseName}
+        subtitle={
+          exercise
+            ? [exercise.category, secondary.length > 0 ? `+ ${secondary.join(', ')}` : null, exercise.equipment].filter(Boolean).join(' · ')
+            : undefined
+        }
+        right={
+          exercise ? (
+            <Button
+              label={exercise.is_custom === 1 ? 'Edit' : 'Duplicate'}
+              variant="ghost"
+              size="sm"
+              onPress={() => navigation.navigate('WorkoutExerciseForm', { exerciseId })}
+            />
+          ) : undefined
+        }
+        style={styles.header}
+      />
 
       {empty ? (
         <Text style={styles.muted}>No sets logged for this exercise yet.</Text>
       ) : (
         <>
           {records && (
-            <View style={styles.card}>
-              <Text style={styles.section}>Records</Text>
-              <Record label="Heaviest weight" value={records.heaviest ? `${formatKg(records.heaviest.weightKg)} kg × ${records.heaviest.reps}` : '—'} />
-              <Record label="Best estimated 1RM" value={records.bestE1rm ? `${formatKg(Math.round(records.bestE1rm.value * 10) / 10)} kg` : '—'} />
-              <Record label="Best session volume" value={records.bestSessionVolume ? `${Math.round(records.bestSessionVolume.value).toLocaleString()} kg` : '—'} />
-              {records.repsAtWeight.length > 0 && (
+            <Card padded={false}>
+              <SectionHeader title="Records" style={styles.inCardHeader} />
+              {loaded ? (
                 <>
-                  <Text style={[styles.section, styles.sectionSpaced]}>Most reps at a weight</Text>
-                  {records.repsAtWeight.slice(0, 6).map((r) => (
-                    <Record key={r.weightKg} label={r.weightKg === 0 ? 'Bodyweight' : `${formatKg(r.weightKg)} kg`} value={`${r.reps} reps`} />
-                  ))}
+                  <Record label="Heaviest weight" value={records.heaviest ? `${formatKg(records.heaviest.weightKg)} kg × ${records.heaviest.reps}` : '—'} onPress={records.heaviest ? () => open(records.heaviest!.sessionId) : undefined} />
+                  <Record label="Best estimated 1RM" value={records.bestE1rm ? `${formatKg(Math.round(records.bestE1rm.value * 10) / 10)} kg` : '—'} onPress={records.bestE1rm ? () => open(records.bestE1rm!.sessionId) : undefined} />
+                  <Record label="Best session volume" value={records.bestSessionVolume ? `${Math.round(records.bestSessionVolume.value).toLocaleString()} kg` : '—'} onPress={records.bestSessionVolume ? () => open(records.bestSessionVolume!.sessionId) : undefined} last />
                 </>
+              ) : (
+                <Record
+                  label={exType === 'duration' ? 'Longest effort' : 'Most reps in a set'}
+                  value={bestEffort ? formatPerformance(exType, 0, bestEffort.reps) : '—'}
+                  onPress={bestEffort ? () => open(bestEffort.sessionId) : undefined}
+                  last
+                />
               )}
-            </View>
+            </Card>
           )}
 
-          {progression && progression.history.length > 0 && (
-            <View style={styles.card}>
-              <Text style={styles.section}>Estimated 1RM</Text>
-              <TrendBadge progression={progression} />
-              <OneRepMaxTrendChart history={progression.history} />
-              <Text style={styles.footnote}>Epley estimate from your best working set each session. Sets of more than 12 reps are shown faded and never count as a record.</Text>
-            </View>
+          {loaded && repRecords.length > 0 && (
+            <>
+              <SectionHeader title="Best weight at a rep count" />
+              <Card padded={false}>
+                {repRecords.map((r, i) => (
+                  <ListRow
+                    key={r.reps}
+                    title={`${r.reps} ${r.reps === 1 ? 'rep' : 'reps'}`}
+                    subtitle={`${formatSessionDate(r.date)}${r.actualReps > r.reps ? ` · did ${r.actualReps}` : ''}`}
+                    value={`${formatKg(r.weightKg)} kg`}
+                    divider={i < repRecords.length - 1}
+                    onPress={() => open(r.sessionId)}
+                    accessibilityHint="Opens the workout this record came from"
+                  />
+                ))}
+              </Card>
+              <Text style={styles.footnote}>The heaviest weight lifted for at least that many reps. Warm-ups never count.</Text>
+            </>
           )}
 
-          <Text style={[styles.section, styles.sectionSpaced]}>History</Text>
-          {sessions.map((s) => (
-            <Pressable key={s.sessionId} onPress={() => navigation.navigate('WorkoutSession', { sessionId: s.sessionId })} style={styles.session} accessibilityRole="button">
-              <View style={styles.sessionHead}>
-                <Text style={styles.sessionDate}>{formatSessionDate(s.date)}</Text>
-                <Text style={styles.sessionVol}>{Math.round(s.volume).toLocaleString()} kg</Text>
-              </View>
-              {s.lines.map((l, i) => (
-                <Text key={i} style={styles.line}>
-                  {l}
-                </Text>
-              ))}
-            </Pressable>
-          ))}
+          {loaded && records && records.repsAtWeight.length > 0 && (
+            <>
+              <SectionHeader title="Most reps at a weight" />
+              <Card padded={false}>
+                {records.repsAtWeight.slice(0, 6).map((r, i, arr) => (
+                  <ListRow
+                    key={r.weightKg}
+                    title={r.weightKg === 0 ? 'Bodyweight' : `${formatKg(r.weightKg)} kg`}
+                    value={`${r.reps} reps`}
+                    divider={i < arr.length - 1}
+                    onPress={() => open(r.sessionId)}
+                  />
+                ))}
+              </Card>
+            </>
+          )}
+
+          {loaded && progression && progression.history.length > 0 && (
+            <>
+              <SectionHeader title="Estimated 1RM" />
+              <Card>
+                <TrendBadge progression={progression} />
+                <OneRepMaxTrendChart history={progression.history} />
+                <Text style={styles.footnote}>Epley estimate from your best working set each session. Sets of more than 12 reps are shown faded and never count as a record.</Text>
+              </Card>
+            </>
+          )}
+
+          <SectionHeader title="History" />
+          <Card padded={false}>
+            {sessions.map((s, i) => (
+              <Pressable
+                key={s.sessionId}
+                onPress={() => open(s.sessionId)}
+                accessibilityRole="button"
+                accessibilityLabel={`${formatSessionDate(s.date)}, ${s.lines.join(', ')}`}
+                style={({ pressed }) => [styles.session, i < sessions.length - 1 && styles.sessionDivider, pressed && styles.sessionPressed]}
+              >
+                <View style={styles.sessionHead}>
+                  <Text style={styles.sessionDate}>{formatSessionDate(s.date)}</Text>
+                  {loaded ? <Text style={styles.sessionVol}>{Math.round(s.volume).toLocaleString()} kg</Text> : null}
+                </View>
+                {s.lines.map((l, k) => (
+                  <Text key={k} style={styles.line}>
+                    {l}
+                  </Text>
+                ))}
+              </Pressable>
+            ))}
+          </Card>
         </>
       )}
     </ScrollView>
   );
 }
 
-function Record({ label, value }: { label: string; value: string }) {
-  return (
-    <View style={styles.recordRow}>
-      <Text style={styles.recordLabel}>{label}</Text>
-      <Text style={styles.recordValue}>{value}</Text>
-    </View>
-  );
+function Record({ label, value, onPress, last = false }: { label: string; value: string; onPress?: () => void; last?: boolean }) {
+  return <ListRow title={label} value={value} divider={!last} onPress={onPress} chevron={onPress !== undefined} />;
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
-  content: { padding: spacing.md, gap: spacing.sm, paddingBottom: spacing.xxl },
-  titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  title: { ...type.h1, color: colors.text, flex: 1 },
-  editTap: { minHeight: minTouchTarget, minWidth: minTouchTarget, justifyContent: 'center', alignItems: 'center' },
-  editText: { ...type.body, color: colors.accent },
-  meta: { ...type.caption, color: colors.textSecondary },
+  content: { paddingHorizontal: spacing.gutter, paddingBottom: spacing.xxl },
+  header: { paddingHorizontal: 0 },
+  inCardHeader: { paddingHorizontal: spacing.md, paddingTop: spacing.md },
   muted: { ...type.body, color: colors.textSecondary, marginTop: spacing.md },
-  card: { backgroundColor: colors.surface, borderRadius: radii.md, padding: spacing.md, gap: spacing.xs },
-  section: { ...type.sectionLabel, color: colors.textSecondary },
-  sectionSpaced: { marginTop: spacing.md },
-  recordRow: { flexDirection: 'row', justifyContent: 'space-between', minHeight: 28, alignItems: 'center' },
-  recordLabel: { ...type.body, color: colors.textSecondary },
-  recordValue: { ...type.bodyStrong, ...numeric, color: colors.text },
-  footnote: { ...type.small, color: colors.textSecondary },
-  session: { paddingVertical: spacing.md, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border, gap: 2, minHeight: minTouchTarget },
-  sessionHead: { flexDirection: 'row', justifyContent: 'space-between' },
-  sessionDate: { ...type.caption, color: colors.textSecondary },
+  session: { padding: spacing.md, gap: 2, minHeight: 56 },
+  sessionDivider: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  sessionPressed: { backgroundColor: colors.surfaceAlt },
+  sessionHead: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 2 },
+  sessionDate: { ...type.label, color: colors.text },
   sessionVol: { ...type.caption, ...numeric, color: colors.textSecondary },
-  line: { ...type.body, ...numeric, color: colors.text },
+  line: { ...type.body, ...numeric, color: colors.textSecondary },
+  footnote: { ...type.small, color: colors.textSecondary, marginTop: spacing.xs },
 });

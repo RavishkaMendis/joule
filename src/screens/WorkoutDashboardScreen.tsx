@@ -45,13 +45,27 @@
 // naturally a whole-history question, and windowing them would make
 // exercise cards inconsistently appear/disappear as the user flips the
 // selector. A closing footnote states this split explicitly.
+//
+// Overall stats (added with the logger overhaul): working sets per muscle
+// group for each of the last 8 weeks, and a month calendar of the days
+// trained. They live HERE rather than on a new screen so there is exactly one
+// place for "how is my training going", reached from the Train tab's
+// Progress button and its "This week" card. Neither is windowed: the grid is
+// always the last 8 weeks and the calendar pages month by month.
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useFocusEffect } from '@react-navigation/native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import type { RootStackParamList } from '../lib/navigation';
 import { colors, spacing, type } from '../lib/theme';
+import { ScreenHeader } from '../components/ui';
+import * as workoutSessionRepo from '../db/repositories/workoutSessionRepo';
+import { computeWeeklyMuscleSets, weeklyWindowStart } from '../lib/training/weeklyMuscleSets';
+import type { WeekSet } from '../lib/training/weekSummary';
+import { WeeklyMuscleSetsGrid } from '../components/training/WeeklyMuscleSetsGrid';
+import { TrainingCalendar } from '../components/training/TrainingCalendar';
 import { getDatabase } from '../lib/db';
 import * as workoutRepo from '../db/repositories/workoutRepo';
 import * as workoutExerciseRepo from '../db/repositories/workoutExerciseRepo';
@@ -79,12 +93,14 @@ type DashboardData = {
   exercisesById: Map<string, ExerciseRow>;
   /** Drop/myo-rep/partials segments (schema v7), keyed by parent workout_set.id — see file header. */
   segmentsBySetId: Record<string, SetSegmentForVolume[]>;
+  /** Sets from the last 8 weeks joined to their muscle group, for the weekly grid. */
+  weekSets: WeekSet[];
 };
 
-const EMPTY_DATA: DashboardData = { sessions: [], sets: [], exercisesById: new Map(), segmentsBySetId: {} };
+const EMPTY_DATA: DashboardData = { sessions: [], sets: [], exercisesById: new Map(), segmentsBySetId: {}, weekSets: [] };
 
 export function WorkoutDashboardScreen() {
-  const insets = useSafeAreaInsets();
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const [selectedWindow, setSelectedWindow] = useState<DashboardWindow>('12w');
   const [data, setData] = useState<DashboardData>(EMPTY_DATA);
   const [loaded, setLoaded] = useState(false);
@@ -110,7 +126,9 @@ export function WorkoutDashboardScreen() {
       (segmentsBySetId[segment.workout_set_id] ??= []).push({ weight_kg: segment.weight_kg, reps: segment.reps });
     }
 
-    setData({ sessions, sets, exercisesById, segmentsBySetId });
+    const weekSets = await workoutSessionRepo.getWeekSets(db, weeklyWindowStart(todayLocalISO()));
+
+    setData({ sessions, sets, exercisesById, segmentsBySetId, weekSets });
     setLoaded(true);
   }, []);
 
@@ -181,15 +199,28 @@ export function WorkoutDashboardScreen() {
       progression: computeExerciseProgression(setsByExerciseId.get(exerciseId) ?? []),
     }));
 
-    return { headlineStats, volumeSeries, muscleBalance, progressionItems };
+    const weeklyGrid = computeWeeklyMuscleSets(data.weekSets, todayISO);
+
+    // Days with at least one logged set, and the latest workout on each (a calendar tap opens it).
+    const setSessionIds = new Set(data.sets.map((x) => x.session_id));
+    const trainedDays = new Set<string>();
+    const latestOnDay = new Map<string, WorkoutSessionRow>();
+    for (const sess of data.sessions) {
+      if (!setSessionIds.has(sess.id)) continue;
+      trainedDays.add(sess.date);
+      const cur = latestOnDay.get(sess.date);
+      if (!cur || sess.started_at > cur.started_at) latestOnDay.set(sess.date, sess);
+    }
+
+    return { headlineStats, volumeSeries, muscleBalance, progressionItems, weeklyGrid, trainedDays, latestOnDay };
   }, [data, selectedWindow]);
 
   const windowLabel = DASHBOARD_WINDOW_OPTIONS.find((o) => o.value === selectedWindow)?.label ?? '';
 
   return (
-    <View style={[styles.screen, { paddingTop: insets.top + spacing.md }]}>
+    <View style={styles.screen}>
       <ScrollView contentContainerStyle={styles.scrollContent}>
-        <Text style={styles.header}>Progress</Text>
+        <ScreenHeader title="Training stats" subtitle="Volume, sets per muscle and the days you trained" />
 
         {!loaded ? (
           <Text style={styles.loading}>Loading…</Text>
@@ -202,12 +233,26 @@ export function WorkoutDashboardScreen() {
               style={styles.windowSelector}
             />
             <DashboardHeadlineStats stats={derived.headlineStats} windowLabel={windowLabel} />
+            <View style={styles.block}>
+              <WeeklyMuscleSetsGrid grid={derived.weeklyGrid} />
+            </View>
+            <View style={styles.block}>
+              <TrainingCalendar
+                trained={derived.trainedDays}
+                todayISO={todayLocalISO()}
+                onDayPress={(date) => {
+                  const sess = derived.latestOnDay.get(date);
+                  if (sess) navigation.navigate('WorkoutSession', { sessionId: sess.id });
+                }}
+              />
+            </View>
             <SessionVolumeChart series={derived.volumeSeries} />
             <ExerciseProgressionPanel items={derived.progressionItems} />
             <MuscleGroupBalanceChart balance={derived.muscleBalance} />
 
             <Text style={styles.footnote}>
-              The window above (4 wks / 12 wks / all time) scopes headline stats and volume-over-time only. Exercise
+              The window above (4 wks / 12 wks / all time) scopes headline stats and volume-over-time only. The weekly
+              grid is always the last 8 weeks and the calendar pages month by month. Exercise
               progression and muscle-group balance always reflect your full training history — a "first vs latest"
               comparison and "what's neglected" read are whole-history questions, not windowed ones. A missed week
               is neutral here, same as everywhere else in this app — nothing on this screen tracks a streak.
@@ -228,12 +273,9 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     flexGrow: 1,
-    paddingTop: spacing.lg,
   },
-  header: {
-    ...type.h1,
-    color: colors.text,
-    paddingHorizontal: spacing.lg,
+  block: {
+    paddingHorizontal: spacing.gutter,
     marginBottom: spacing.md,
   },
   // The control's own layout was `marginHorizontal: lg, marginBottom: md`
@@ -242,18 +284,18 @@ const styles = StyleSheet.create({
   // the old pill was `minTouchTarget * 0.6` (26.4dp) with no hitSlop, under
   // the 44dp floor theme.ts documents. It is 44 now.
   windowSelector: {
-    marginHorizontal: spacing.lg,
+    marginHorizontal: spacing.gutter,
     marginBottom: spacing.md,
   },
   loading: {
     ...type.body,
-    color: colors.textTertiary,
-    paddingHorizontal: spacing.lg,
+    color: colors.textSecondary,
+    paddingHorizontal: spacing.gutter,
   },
   footnote: {
     ...type.caption,
-    color: colors.textTertiary,
-    paddingHorizontal: spacing.lg,
+    color: colors.textSecondary,
+    paddingHorizontal: spacing.gutter,
     marginTop: spacing.sm,
     lineHeight: 18,
   },

@@ -27,7 +27,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useState } from 'react';
-import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../lib/navigation';
@@ -45,6 +45,7 @@ import {
 } from '../lib/potActions';
 import { decodePotCode, type DecodedPot } from '../lib/potShare';
 import type { PotRow } from '../db/types';
+import { Button, Card } from '../components/ui';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'PotImport'>;
 type Route = RouteProp<RootStackParamList, 'PotImport'>;
@@ -160,19 +161,19 @@ export function PotImportScreen() {
           accessibilityLabel="Pot code"
         />
 
-        <Pressable
+        <Button
+          label="Read code"
+          variant="secondary"
           onPress={() => void handleReadCode()}
           disabled={codeText.trim().length === 0}
-          style={[styles.readButton, codeText.trim().length === 0 && styles.buttonDisabled]}
-          accessibilityRole="button"
-        >
-          <Text style={styles.readButtonText}>Read code</Text>
-        </Pressable>
+          fullWidth
+          style={styles.readButton}
+        />
 
         {error && <Text style={styles.errorText}>{error}</Text>}
 
         {decoded && totals && confidence && (
-          <View style={styles.preview}>
+          <Card raised style={styles.preview}>
             <Text style={styles.previewSectionLabel}>This would add</Text>
             <Text style={styles.potName}>{decoded.name}</Text>
 
@@ -193,9 +194,7 @@ export function PotImportScreen() {
               </Text>
             )}
 
-            {confidence.totalKcal > 0 && (
-              <Text style={styles.previewLine}>{formatPotConfidence(confidence)}</Text>
-            )}
+            {confidence.totalKcal > 0 && <Text style={styles.previewLine}>{formatPotConfidence(confidence)}</Text>}
 
             {existing && (
               <Text style={styles.collisionNote}>
@@ -204,39 +203,31 @@ export function PotImportScreen() {
             )}
 
             <View style={styles.actions}>
-              <Pressable
+              <Button
+                label={existing ? 'Add as a separate pot' : 'Add to my pots'}
                 onPress={() => void handleImport('new')}
-                disabled={busy}
-                style={[styles.primaryButton, busy && styles.buttonDisabled]}
-                accessibilityRole="button"
-              >
-                <Text style={styles.primaryButtonText}>
-                  {busy ? 'Adding…' : existing ? 'Add as a separate pot' : 'Add to my pots'}
-                </Text>
-              </Pressable>
-
+                loading={busy}
+                fullWidth
+              />
               {existing && (
-                <Pressable
+                <Button
+                  label={`Update “${existing.name}”`}
+                  variant="secondary"
                   onPress={() => void handleImport('update')}
                   disabled={busy}
-                  style={[styles.secondaryButton, busy && styles.buttonDisabled]}
-                  accessibilityRole="button"
-                >
-                  <Text style={styles.secondaryButtonText}>Update “{existing.name}”</Text>
-                </Pressable>
+                  fullWidth
+                />
               )}
-
-              <Pressable
+              <Button
+                label="Cancel"
+                variant="ghost"
                 onPress={() => {
                   setDecoded(null);
                   setExisting(null);
                 }}
                 disabled={busy}
-                style={styles.secondaryButton}
-                accessibilityRole="button"
-              >
-                <Text style={styles.secondaryButtonText}>Cancel</Text>
-              </Pressable>
+                fullWidth
+              />
             </View>
 
             {existing && (
@@ -245,7 +236,7 @@ export function PotImportScreen() {
                 already logged — only servings from here on use the new numbers.
               </Text>
             )}
-          </View>
+          </Card>
         )}
       </ScrollView>
     </KeyboardAvoidingView>
@@ -253,104 +244,28 @@ export function PotImportScreen() {
 }
 
 const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
-    backgroundColor: colors.background,
-  },
-  content: {
-    padding: spacing.lg,
-    paddingBottom: spacing.xxl,
-  },
-  intro: {
-    ...type.body,
-    color: colors.text,
-    marginBottom: spacing.lg,
-  },
+  screen: { flex: 1, backgroundColor: colors.background },
+  content: { padding: spacing.gutter, paddingBottom: spacing.xxl },
+  intro: { ...type.body, color: colors.textSecondary, marginBottom: spacing.lg },
   codeInput: {
     ...type.caption,
     color: colors.text,
     backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderStrong,
     borderRadius: radii.md,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    minHeight: 96,
+    paddingVertical: spacing.cozy,
+    minHeight: 112,
     textAlignVertical: 'top',
   },
-  readButton: {
-    marginTop: spacing.md,
-    backgroundColor: colors.surfaceAlt,
-    borderRadius: radii.md,
-    paddingVertical: spacing.md,
-    alignItems: 'center',
-  },
-  readButtonText: {
-    ...type.bodyStrong,
-    color: colors.text,
-  },
-  buttonDisabled: {
-    opacity: 0.5,
-  },
-  errorText: {
-    ...type.caption,
-    color: colors.textSecondary,
-    marginTop: spacing.md,
-  },
-  preview: {
-    marginTop: spacing.xl,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
-    paddingTop: spacing.lg,
-  },
-  previewSectionLabel: {
-    ...type.sectionLabel,
-    color: colors.textTertiary,
-    marginBottom: spacing.sm,
-  },
-  potName: {
-    ...type.h2,
-    color: colors.text,
-    marginBottom: spacing.sm,
-  },
-  previewLine: {
-    ...type.caption,
-    color: colors.textSecondary,
-    marginBottom: spacing.xs,
-  },
-  collisionNote: {
-    ...type.caption,
-    color: colors.text,
-    marginTop: spacing.md,
-  },
-  actions: {
-    marginTop: spacing.lg,
-    gap: spacing.sm,
-  },
-  primaryButton: {
-    backgroundColor: colors.accent,
-    borderRadius: radii.md,
-    paddingVertical: spacing.md,
-    alignItems: 'center',
-  },
-  primaryButtonText: {
-    ...type.bodyStrong,
-    color: colors.background,
-  },
-  secondaryButton: {
-    borderRadius: radii.md,
-    paddingVertical: spacing.md,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  secondaryButtonText: {
-    ...type.body,
-    color: colors.text,
-  },
-  footnote: {
-    ...type.small,
-    color: colors.textTertiary,
-    marginTop: spacing.md,
-  },
+  readButton: { marginTop: spacing.md },
+  errorText: { ...type.bodySm, color: colors.textSecondary, marginTop: spacing.md },
+  preview: { marginTop: spacing.xl },
+  previewSectionLabel: { ...type.sectionLabel, color: colors.textTertiary, marginBottom: spacing.sm },
+  potName: { ...type.h2, color: colors.text, marginBottom: spacing.sm },
+  previewLine: { ...type.bodySm, color: colors.textSecondary, marginBottom: spacing.xs },
+  collisionNote: { ...type.bodySm, color: colors.text, marginTop: spacing.md },
+  actions: { marginTop: spacing.lg, gap: spacing.sm },
+  footnote: { ...type.caption, color: colors.textSecondary, marginTop: spacing.md },
 });

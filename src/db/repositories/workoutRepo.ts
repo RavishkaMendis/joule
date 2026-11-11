@@ -65,7 +65,7 @@ export async function listSessions(db: Database, limit?: number): Promise<Workou
 export async function updateSession(
   db: Database,
   id: string,
-  patch: Partial<Pick<WorkoutSessionRow, 'date' | 'name' | 'notes'>>
+  patch: Partial<Pick<WorkoutSessionRow, 'date' | 'name' | 'notes' | 'started_at' | 'ended_at'>>
 ): Promise<WorkoutSessionRow> {
   const existing = await getSession(db, id);
   if (!existing) throw new Error(`updateSession: no workout_session with id ${id}`);
@@ -75,12 +75,15 @@ export async function updateSession(
     ...patch,
     name: patch.name !== undefined ? patch.name : existing.name,
     notes: patch.notes !== undefined ? patch.notes : existing.notes,
+    ended_at: patch.ended_at !== undefined ? patch.ended_at : existing.ended_at,
   };
 
-  await db.runAsync('UPDATE workout_session SET date = ?, name = ?, notes = ? WHERE id = ?', [
+  await db.runAsync('UPDATE workout_session SET date = ?, name = ?, notes = ?, started_at = ?, ended_at = ? WHERE id = ?', [
     merged.date,
     merged.name,
     merged.notes,
+    merged.started_at,
+    merged.ended_at,
     id,
   ]);
 

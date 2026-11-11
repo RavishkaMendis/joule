@@ -33,10 +33,12 @@ import type {
   ProgramExerciseRow,
   ProgramSubstitutionRow,
   UserProfileRow,
+  WorkoutSessionExerciseRow,
   MealTemplateRow,
   TemplateItemRow,
 } from './types';
 import type { FoodNutrientRow } from './repositories/nutrientRepo';
+import type { CoachMessageRow, CoachMemoryRow } from './repositories/coachRepo';
 
 export type FullExport = {
   exported_at: string; // ISO timestamp
@@ -82,6 +84,19 @@ export type FullExport = {
   // amounts keyed to a food_entry or saved_food; never read by src/engine.
   // Included so a restore doesn't silently drop every nutrient value.
   food_nutrient: FoodNutrientRow[];
+  // Schema v12 (workout logger) — one slot per exercise in a session (order
+  // + note). Never read by src/engine. Without it a restored session keeps
+  // its sets but loses its exercise order, notes and empty planned slots.
+  workout_session_exercise: WorkoutSessionExerciseRow[];
+  // Schema v11 (AI coach) — the transcript and the durable memory list.
+  // Never read by src/engine. `progress_photo` rows are deliberately NOT
+  // here and neither are the image files: a row without its file is a
+  // broken thumbnail, so a restored coach_message.photo_ids entry simply
+  // resolves to "photo is gone" (the coach UI already renders that).
+  // `coach_setting` (the one-time AI-service acknowledgement) is also left
+  // out on purpose: consent is per install, not something a backup grants.
+  coach_message: CoachMessageRow[];
+  coach_memory: CoachMemoryRow[];
 };
 
 const TABLE_COLUMNS = {
@@ -135,7 +150,7 @@ const TABLE_COLUMNS = {
     'is_active',
   ],
   pot_container: ['id', 'name', 'tare_g', 'use_count', 'last_used'],
-  exercise: ['id', 'name', 'category', 'equipment', 'is_custom'],
+  exercise: ['id', 'name', 'category', 'equipment', 'is_custom', 'is_archived'],
   workout_session: ['id', 'date', 'name', 'started_at', 'notes', 'program_day_id'],
   workout_set: [
     'id',
@@ -195,6 +210,9 @@ const TABLE_COLUMNS = {
     'source',
   ],
   food_nutrient: ['food_entry_id', 'saved_food_id', 'nutrient_id', 'amount_per_100g', 'source'],
+  workout_session_exercise: ['id', 'session_id', 'exercise_id', 'position', 'note'],
+  coach_message: ['id', 'role', 'text', 'created_at', 'photo_ids'],
+  coach_memory: ['id', 'text', 'created_at'],
 } as const satisfies Record<keyof Omit<FullExport, 'exported_at' | 'schema_version'>, readonly string[]>;
 
 type TableName = keyof typeof TABLE_COLUMNS;
@@ -227,6 +245,9 @@ export async function exportFullJson(db: Database, schemaVersion: number): Promi
     meal_template,
     template_item,
     food_nutrient,
+    workout_session_exercise,
+    coach_message,
+    coach_memory,
   ] = await Promise.all([
     fetchAll<DayIntakeRow>(db, 'day_intake'),
     fetchAll<WeightLogRow>(db, 'weight_log'),
@@ -249,6 +270,9 @@ export async function exportFullJson(db: Database, schemaVersion: number): Promi
     fetchAll<MealTemplateRow>(db, 'meal_template'),
     fetchAll<TemplateItemRow>(db, 'template_item'),
     fetchAll<FoodNutrientRow>(db, 'food_nutrient'),
+    fetchAll<WorkoutSessionExerciseRow>(db, 'workout_session_exercise'),
+    fetchAll<CoachMessageRow>(db, 'coach_message'),
+    fetchAll<CoachMemoryRow>(db, 'coach_memory'),
   ]);
 
   return {
@@ -275,6 +299,9 @@ export async function exportFullJson(db: Database, schemaVersion: number): Promi
     meal_template,
     template_item,
     food_nutrient,
+    workout_session_exercise,
+    coach_message,
+    coach_memory,
   };
 }
 

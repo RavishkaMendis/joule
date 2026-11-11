@@ -198,6 +198,7 @@ describe('workoutExerciseRepo — editing custom exercises', () => {
       sets: 1,
       programSlots: 1,
       sessionSlots: 0,
+      routineSlots: 0,
     });
   });
 });

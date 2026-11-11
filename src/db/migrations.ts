@@ -29,6 +29,7 @@ import {
   SCHEMA_V10_SQL,
   SCHEMA_V11_SQL,
   SCHEMA_V12_SQL,
+  SCHEMA_V13_SQL,
 } from './schema';
 
 export type Migration = {
@@ -102,6 +103,11 @@ export const MIGRATIONS: Migration[] = [
     version: 12,
     name: 'workout logger: exercise.is_archived + workout_session_exercise (slots, order, notes) — additive; training tables only, never read by src/engine/**',
     sql: SCHEMA_V12_SQL,
+  },
+  {
+    version: 13,
+    name: 'workout logger extras: session.ended_at, slot superset_group, exercise secondary_muscles/exercise_type, routine + routine_exercise, workout_session_draft — additive; training tables only, never read by src/engine/**',
+    sql: SCHEMA_V13_SQL,
   },
 ];
 

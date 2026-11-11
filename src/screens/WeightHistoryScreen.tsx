@@ -31,9 +31,9 @@ import { useCallback, useState } from 'react';
 import { Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { RootStackParamList } from '../lib/navigation';
-import { colors, numeric, radii, spacing, minTouchTarget, type } from '../lib/theme';
+import { colors, radii, spacing, minTouchTarget, type } from '../lib/theme';
+import { Button, ScreenHeader } from '../components/ui';
 import { getDatabase } from '../lib/db';
 import { relativeDayLabel, todayLocalISO } from '../lib/localDate';
 import * as weightRepo from '../db/repositories/weightRepo';
@@ -44,7 +44,6 @@ type Nav = NativeStackNavigationProp<RootStackParamList>;
 
 export function WeightHistoryScreen() {
   const navigation = useNavigation<Nav>();
-  const insets = useSafeAreaInsets();
   const today = todayLocalISO();
 
   const [readings, setReadings] = useState<WeightLogRow[]>([]);
@@ -91,26 +90,26 @@ export function WeightHistoryScreen() {
   );
 
   return (
-    <View style={[styles.screen, { paddingTop: insets.top + spacing.md }]}>
+    <View style={styles.screen}>
       <FlatList
         data={readings}
         keyExtractor={(item) => item.date}
         contentContainerStyle={styles.listContent}
         ListHeaderComponent={
           <>
-            <Text style={styles.header}>Weight</Text>
-            <Text style={styles.intro}>
-              Every weigh-in, newest first. Tap one to change it, or add a reading you missed.
-            </Text>
-
-            <Pressable
-              onPress={() => navigation.navigate('WeightEntry', { date: today })}
-              style={({ pressed }) => [styles.addButton, pressed && styles.rowPressed]}
-              accessibilityRole="button"
-              accessibilityLabel="Add a weight reading"
-            >
-              <Text style={styles.addButtonText}>+ Add weight</Text>
-            </Pressable>
+            <ScreenHeader
+              title="Weight"
+              subtitle="Every weigh-in, newest first. Tap one to change it, or add one you missed."
+              style={styles.header}
+              right={
+                <Button
+                  label="Add weight"
+                  size="sm"
+                  onPress={() => navigation.navigate('WeightEntry', { date: today })}
+                  accessibilityHint="Opens weight entry"
+                />
+              }
+            />
           </>
         }
         renderItem={({ item }) => (
@@ -188,35 +187,20 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
   },
   listContent: {
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.gutter,
     paddingBottom: spacing.xxl,
   },
+  // The subtitle explains the screen; it is not a warning about what
+  // deleting does (see the file header: deletion is engine-neutral and
+  // must not be dressed as risky).
   header: {
-    ...type.h1,
-    color: colors.text,
+    paddingHorizontal: 0,
     marginBottom: spacing.sm,
-  },
-  // Caption/tertiary, not a banner: this explains the screen, it is not a
-  // warning about what deleting does (see the file header — deletion is
-  // engine-neutral and must not be dressed as risky).
-  intro: {
-    ...type.caption,
-    color: colors.textSecondary,
-    lineHeight: 19,
-    marginBottom: spacing.md,
-  },
-  addButton: {
-    paddingVertical: spacing.sm,
-    marginBottom: spacing.sm,
-  },
-  addButtonText: {
-    ...type.body,
-    color: colors.accent,
   },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: spacing.xs,
+    marginBottom: spacing.sm,
   },
   rowMain: {
     flex: 1,
@@ -224,11 +208,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     backgroundColor: colors.surface,
-    borderRadius: radii.md,
-    padding: spacing.md,
-    minHeight: minTouchTarget,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderRadius: radii.lg,
+    paddingVertical: spacing.cozy,
+    paddingHorizontal: spacing.md,
+    minHeight: 56,
   },
   rowPressed: {
     backgroundColor: colors.surfaceAlt,
@@ -246,8 +229,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   rowValue: {
-    ...type.body,
-    ...numeric,
+    ...type.figureSm,
     color: colors.text,
   },
   rowUnit: {
@@ -264,7 +246,7 @@ const styles = StyleSheet.create({
   // textSecondary, never a red/alarm tone — the row is already behind a
   // destructive-style Alert confirmation, and CLAUDE.md bans red outright.
   deleteButtonText: {
-    ...type.caption,
+    ...type.label,
     color: colors.textSecondary,
   },
   emptyText: {

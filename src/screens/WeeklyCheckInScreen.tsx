@@ -55,14 +55,14 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useEffect, useState } from 'react';
-import { KeyboardAvoidingView, ScrollView, StyleSheet, Text, TextInput, View, Pressable } from 'react-native';
+import { KeyboardAvoidingView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, numeric, radii, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
 import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
-import { StatCard } from '../components/StatCard';
+import { Button, Card, HeroCard, StatNumber } from '../components/ui';
 import { todayLocalISO } from '../lib/localDate';
 import { addDaysISO } from '../engine/date';
 import * as intakeRepo from '../db/repositories/intakeRepo';
@@ -290,9 +290,13 @@ export function WeeklyCheckInScreen() {
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
       >
-        <View style={styles.card}>
-          <Text style={styles.weekLabel}>{weekLabelFromDaysOfData(tdee.daysOfData)}</Text>
+        <View>
+          <Text style={styles.weekLabel} accessibilityRole="header">
+            {weekLabelFromDaysOfData(tdee.daysOfData)}
+          </Text>
+          <Text style={styles.weekSub}>Your weekly check-in</Text>
 
+          <Card style={styles.statsCard}>
           <Row
             label="Measured TDEE"
             value={`${Math.round(tdee.tdee).toLocaleString()} ±${Math.round((tdee.confidenceHigh - tdee.confidenceLow) / 2)}`}
@@ -303,9 +307,8 @@ export function WeeklyCheckInScreen() {
             value={`${tdee.trendKgPerWeek >= 0 ? '+' : '−'}${Math.abs(tdee.trendKgPerWeek).toFixed(2)} kg/wk`}
             sub={`target −${profile.rate_kg_per_week.toFixed(2)}`}
           />
-          <Row label="Logged" value={adherenceLabel(loggedDaysInLast7, ADHERENCE_WINDOW_DAYS)} />
-
-          <View style={styles.divider} />
+          <Row label="Logged" value={adherenceLabel(loggedDaysInLast7, ADHERENCE_WINDOW_DAYS)} last />
+          </Card>
 
           {/* The app's highest-trust moment — when the target moves and the
               owner decides whether to believe it — so it is the app's other
@@ -323,25 +326,19 @@ export function WeeklyCheckInScreen() {
               this sits inside rather than `surfaceCard`'s `radii.md` — the
               check-in is a moment, not an inline panel. A later
               "consistency" pass must not flatten it. */}
-          <StatCard
-            inverted
-            prominent
-            label="New target"
-            labelPosition="above"
-            value={Math.round(newTargets.targetKcal).toLocaleString()}
-            unit="kcal"
-            scale="display"
-            supports={
-              targetDelta !== null
-                ? [
-                    {
-                      value: `${targetDelta >= 0 ? '+' : '−'}${Math.round(Math.abs(targetDelta))}`,
-                      label: 'kcal change',
-                    },
-                  ]
-                : undefined
-            }
-          />
+          <HeroCard style={styles.hero}>
+            <StatNumber
+              label="New target"
+              value={Math.round(newTargets.targetKcal).toLocaleString()}
+              unit="kcal"
+              size="hero"
+            />
+            {targetDelta !== null ? (
+              <Text style={styles.heroDelta}>
+                {`${targetDelta >= 0 ? '+' : '−'}${Math.round(Math.abs(targetDelta))} kcal change`}
+              </Text>
+            ) : null}
+          </HeroCard>
 
           {/* "Always explain why the target moved, in one sentence"
               (PRD §9.3) — directly beneath the number it explains, and
@@ -369,49 +366,25 @@ export function WeeklyCheckInScreen() {
 
           {override ? (
             <View style={styles.actions}>
-              <Pressable
+              <Button
+                label={overrideChoiceLabels(override, newTargets).useMeasured}
                 onPress={() => void handleAccept('use_measured')}
                 disabled={saving}
-                style={[styles.primaryButton, saving && styles.buttonDisabled]}
-                accessibilityRole="button"
-              >
-                <Text style={styles.primaryButtonText}>{overrideChoiceLabels(override, newTargets).useMeasured}</Text>
-              </Pressable>
-              <Pressable
+                fullWidth
+              />
+              <Button
+                label={overrideChoiceLabels(override, newTargets).keepManual}
+                variant="secondary"
                 onPress={() => void handleAccept('keep_manual')}
                 disabled={saving}
-                style={[styles.secondaryButton, saving && styles.buttonDisabled]}
-                accessibilityRole="button"
-              >
-                <Text style={styles.secondaryButtonText}>{overrideChoiceLabels(override, newTargets).keepManual}</Text>
-              </Pressable>
+                fullWidth
+              />
             </View>
           ) : !adjusting ? (
             <View style={styles.actions}>
-              <Pressable
-                onPress={() => void handleAccept()}
-                disabled={saving}
-                style={[styles.primaryButton, saving && styles.buttonDisabled]}
-                accessibilityRole="button"
-              >
-                <Text style={styles.primaryButtonText}>Accept</Text>
-              </Pressable>
-              <Pressable
-                onPress={() => void handleKeepCurrent()}
-                disabled={saving}
-                style={[styles.secondaryButton, saving && styles.buttonDisabled]}
-                accessibilityRole="button"
-              >
-                <Text style={styles.secondaryButtonText}>Keep current</Text>
-              </Pressable>
-              <Pressable
-                onPress={() => setAdjusting(true)}
-                disabled={saving}
-                style={[styles.secondaryButton, saving && styles.buttonDisabled]}
-                accessibilityRole="button"
-              >
-                <Text style={styles.secondaryButtonText}>Adjust rate</Text>
-              </Pressable>
+              <Button label="Accept" onPress={() => void handleAccept()} disabled={saving} fullWidth />
+              <Button label="Keep current" variant="secondary" onPress={() => void handleKeepCurrent()} disabled={saving} fullWidth />
+              <Button label="Adjust rate" variant="ghost" onPress={() => setAdjusting(true)} disabled={saving} fullWidth />
             </View>
           ) : (
             <View style={styles.adjustSection}>
@@ -429,18 +402,8 @@ export function WeeklyCheckInScreen() {
                 autoFocus
               />
               <View style={styles.actions}>
-                <Pressable
-                  onPress={() => void handleAdjustRate()}
-                  disabled={saving || !canAdjustRate}
-                  style={[styles.primaryButton, (saving || !canAdjustRate) && styles.buttonDisabled]}
-                  accessibilityRole="button"
-                  accessibilityState={{ disabled: saving || !canAdjustRate, busy: saving }}
-                >
-                  <Text style={styles.primaryButtonText}>Save new rate</Text>
-                </Pressable>
-                <Pressable onPress={() => setAdjusting(false)} disabled={saving} style={styles.secondaryButton} accessibilityRole="button">
-                  <Text style={styles.secondaryButtonText}>Cancel</Text>
-                </Pressable>
+                <Button label="Save new rate" onPress={() => void handleAdjustRate()} loading={saving} disabled={!canAdjustRate} fullWidth />
+                <Button label="Cancel" variant="ghost" onPress={() => setAdjusting(false)} disabled={saving} fullWidth />
               </View>
             </View>
           )}
@@ -457,9 +420,9 @@ export function WeeklyCheckInScreen() {
   );
 }
 
-function Row({ label, value, sub }: { label: string; value: string; sub?: string }) {
+function Row({ label, value, sub, last }: { label: string; value: string; sub?: string; last?: boolean }) {
   return (
-    <View style={styles.row}>
+    <View style={[styles.row, last && styles.rowLast]}>
       <Text style={styles.rowLabel}>{label}</Text>
       <View style={styles.rowValueGroup}>
         <Text style={styles.rowValue}>{value}</Text>
@@ -482,25 +445,38 @@ const styles = StyleSheet.create({
   scrollContent: {
     flexGrow: 1,
     justifyContent: 'center',
-    padding: spacing.lg,
-  },
-  card: {
-    backgroundColor: colors.surface,
-    borderRadius: radii.lg,
-    padding: spacing.xl,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    paddingHorizontal: spacing.gutter,
+    paddingVertical: spacing.xl,
   },
   weekLabel: {
-    ...type.h1,
+    ...type.title,
     color: colors.text,
-    marginBottom: spacing.xl,
+  },
+  weekSub: {
+    ...type.bodySm,
+    color: colors.textSecondary,
+    marginTop: spacing.xs,
+    marginBottom: spacing.lg,
+  },
+  statsCard: {
+    paddingBottom: spacing.xs,
+  },
+  hero: {
+    marginTop: spacing.md,
+  },
+  heroDelta: {
+    ...type.statUnit,
+    color: colors.textSecondary,
+    marginTop: spacing.sm,
   },
   row: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'baseline',
     marginBottom: spacing.md,
+  },
+  rowLast: {
+    marginBottom: spacing.sm,
   },
   rowLabel: {
     ...type.sectionLabel,
@@ -519,11 +495,6 @@ const styles = StyleSheet.create({
     ...type.caption,
     ...numeric,
     color: colors.textTertiary,
-  },
-  divider: {
-    height: StyleSheet.hairlineWidth,
-    backgroundColor: colors.border,
-    marginVertical: spacing.xl,
   },
   explanation: {
     ...type.body,
@@ -549,31 +520,6 @@ const styles = StyleSheet.create({
     marginTop: spacing.xl,
     gap: spacing.sm,
   },
-  primaryButton: {
-    backgroundColor: colors.accent,
-    borderRadius: radii.md,
-    paddingVertical: spacing.md,
-    alignItems: 'center',
-  },
-  primaryButtonText: {
-    ...type.bodyStrong,
-    color: colors.background,
-  },
-  secondaryButton: {
-    backgroundColor: colors.surfaceAlt,
-    borderRadius: radii.md,
-    paddingVertical: spacing.md,
-    alignItems: 'center',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  secondaryButtonText: {
-    ...type.body,
-    color: colors.text,
-  },
-  buttonDisabled: {
-    opacity: 0.5,
-  },
   adjustSection: {
     marginTop: spacing.lg,
   },
@@ -583,12 +529,12 @@ const styles = StyleSheet.create({
     marginBottom: spacing.xs,
   },
   rateInput: {
-    ...type.h2,
-    ...numeric,
+    ...type.figure,
     color: colors.text,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-    paddingVertical: spacing.xs,
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radii.btn,
+    paddingHorizontal: spacing.md,
+    minHeight: 56,
   },
   footnote: {
     ...type.small,

@@ -15,14 +15,14 @@
 // check-in, which Today already renders correctly ("No targets set yet").
 // ═══════════════════════════════════════════════════════════════════════
 
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../lib/navigation';
 import { SCREEN_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
-import { colors, numeric, radii, spacing, type, minTouchTarget } from '../lib/theme';
-import { surfaceCard } from '../lib/cardStyle';
+import { colors, radii, spacing, type, minTouchTarget } from '../lib/theme';
+import { Button, Card } from '../components/ui';
 import { getDatabase } from '../lib/db';
 import { todayLocalISO } from '../lib/localDate';
 import { completeOnboarding, WHO_COOKS_OPTIONS, type WhoCooks } from '../lib/onboardingActions';
@@ -135,9 +135,13 @@ export function OnboardingScreen() {
       setShowValidation(true);
       return;
     }
-    goToStep((s) => Math.min(s + 1, TOTAL_STEPS - 1));
+    // Maintain fixes the rate at 0, so the rate step is skipped in BOTH
+    // directions. It used to auto-advance on arrival, which meant Back from
+    // the activity step landed on it and bounced forward again — the user
+    // could never go back past step 6.
+    goToStep((s) => (s === 4 && goal === 'maintain' ? 6 : Math.min(s + 1, TOTAL_STEPS - 1)));
   };
-  const back = () => goToStep((s) => Math.max(s - 1, 0));
+  const back = () => goToStep((s) => (s === 6 && goal === 'maintain' ? 4 : Math.max(s - 1, 0)));
 
   const handleFinish = async () => {
     if (stepValidation.blocked) {
@@ -199,9 +203,14 @@ export function OnboardingScreen() {
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
       >
-        <Text style={styles.stepIndicator}>
-          {step + 1} / {TOTAL_STEPS}
-        </Text>
+        <View
+          style={styles.progressTrack}
+          accessible
+          accessibilityRole="progressbar"
+          accessibilityLabel={`Step ${step + 1} of ${TOTAL_STEPS}`}
+        >
+          <View style={[styles.progressFill, { width: `${((step + 1) / TOTAL_STEPS) * 100}%` }]} />
+        </View>
 
         {step === 0 && (
           <StepShell title="Height">
@@ -213,6 +222,8 @@ export function OnboardingScreen() {
               placeholder="170"
               placeholderTextColor={colors.textTertiary}
               autoFocus
+              returnKeyType="next"
+              onSubmitEditing={next}
             />
             <Text style={styles.unitLabel}>cm</Text>
             <ValidationMessage show={showValidation} message={stepValidation.message} />
@@ -229,6 +240,8 @@ export function OnboardingScreen() {
               placeholder="1995"
               placeholderTextColor={colors.textTertiary}
               autoFocus
+              returnKeyType="next"
+              onSubmitEditing={next}
             />
             <ValidationMessage show={showValidation} message={stepValidation.message} />
           </StepShell>
@@ -236,7 +249,7 @@ export function OnboardingScreen() {
 
         {step === 2 && (
           <StepShell title="Sex">
-            <Text style={styles.hint}>Used for the Mifflin-St Jeor BMR formula during cold start.</Text>
+            <Text style={styles.hint}>Only used for your starting estimate. After about three weeks Joule goes by your own data instead.</Text>
             <ChoiceRow options={SEX_OPTIONS} selected={sex} onSelect={setSex} />
           </StepShell>
         )}
@@ -251,6 +264,8 @@ export function OnboardingScreen() {
               placeholder="70.0"
               placeholderTextColor={colors.textTertiary}
               autoFocus
+              returnKeyType="next"
+              onSubmitEditing={next}
             />
             <Text style={styles.unitLabel}>kg</Text>
             <ValidationMessage show={showValidation} message={stepValidation.message} />
@@ -278,6 +293,8 @@ export function OnboardingScreen() {
                 placeholderTextColor={colors.textTertiary}
                 selectTextOnFocus
                 autoFocus
+                returnKeyType="next"
+                onSubmitEditing={next}
               />
               <Text style={styles.unitLabel}>kg/wk</Text>
             </View>
@@ -285,7 +302,6 @@ export function OnboardingScreen() {
             <ValidationMessage show={showValidation} message={stepValidation.message} />
           </StepShell>
         )}
-        {step === 5 && goal === 'maintain' && <AutoAdvance onReady={next} />}
 
         {step === 6 && (
           <StepShell title="Activity level">
@@ -304,6 +320,8 @@ export function OnboardingScreen() {
               placeholderTextColor={colors.textTertiary}
               selectTextOnFocus
               autoFocus
+              returnKeyType="next"
+              onSubmitEditing={next}
             />
             <ValidationMessage show={showValidation} message={stepValidation.message} />
           </StepShell>
@@ -314,55 +332,29 @@ export function OnboardingScreen() {
             <Text style={styles.hint}>Used to frame pot-logging prompts — either person can log a pot regardless.</Text>
             <ChoiceColumn options={WHO_COOKS_OPTIONS} selected={whoCooks} onSelect={setWhoCooks} />
 
-            <View style={styles.expectationBox}>
+            <Card style={styles.expectationBox}>
               <Text style={styles.expectationText}>
                 For the first couple of weeks I&apos;ll show a wide range rather than a single number — that range is
                 honest, not a placeholder. It tightens as you log. Expect a number you can lean on after about six
                 weeks of daily weigh-ins.
               </Text>
               <Text style={styles.expectationSubtext}>The band is the feature. No apology needed.</Text>
-            </View>
+            </Card>
           </StepShell>
         )}
 
         <View style={styles.navRow}>
-          {step > 0 && (
-            <Pressable onPress={back} style={styles.backButton} accessibilityRole="button">
-              <Text style={styles.backText}>Back</Text>
-            </Pressable>
-          )}
+          {step > 0 ? <Button label="Back" variant="ghost" onPress={back} /> : null}
           <View style={styles.navSpacer} />
           {step < TOTAL_STEPS - 1 ? (
-            <Pressable onPress={next} style={styles.nextButton} accessibilityRole="button">
-              <Text style={styles.nextText}>Next</Text>
-            </Pressable>
+            <Button label="Next" onPress={next} style={styles.nextButton} />
           ) : (
-            <Pressable onPress={() => void handleFinish()} disabled={saving} style={[styles.nextButton, saving && styles.buttonDisabled]} accessibilityRole="button">
-              <Text style={styles.nextText}>{saving ? 'Saving…' : 'Start using Joule'}</Text>
-            </Pressable>
+            <Button label="Start using Joule" onPress={() => void handleFinish()} loading={saving} style={styles.nextButton} />
           )}
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
   );
-}
-
-/**
- * Skips the "target rate" step automatically when goal is maintain (rate
- * is fixed at 0). `onReady` is intentionally not in the dependency array:
- * this component is only ever mounted for the single render where
- * step===5 && goal==='maintain', and unmounts as soon as onReady advances
- * the step, so there is no meaningful re-run to guard against by widening
- * the dependency list.
- */
-function AutoAdvance({ onReady }: { onReady: () => void }) {
-  const onReadyRef = useRef(onReady);
-  onReadyRef.current = onReady;
-
-  useEffect(() => {
-    onReadyRef.current();
-  }, []);
-  return null;
 }
 
 /**
@@ -450,20 +442,27 @@ const styles = StyleSheet.create({
   },
   content: {
     flexGrow: 1,
-    padding: spacing.lg,
+    paddingHorizontal: spacing.gutter,
+    paddingVertical: spacing.lg,
     justifyContent: 'center',
   },
-  stepIndicator: {
-    ...type.small,
-    ...numeric,
-    color: colors.textTertiary,
-    marginBottom: spacing.md,
+  progressTrack: {
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.surfaceAlt,
+    overflow: 'hidden',
+    marginBottom: spacing.xl,
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: 2,
+    backgroundColor: colors.accent,
   },
   stepShell: {
     marginBottom: spacing.xl,
   },
   stepTitle: {
-    ...type.h1,
+    ...type.title,
     color: colors.text,
     marginBottom: spacing.md,
   },
@@ -484,12 +483,12 @@ const styles = StyleSheet.create({
   },
   bigInput: {
     ...type.display,
-    ...numeric,
     color: colors.text,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-    paddingVertical: spacing.xs,
-    minWidth: 140,
+    backgroundColor: colors.surface,
+    borderRadius: radii.lg,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    minWidth: 160,
   },
   unitLabel: {
     ...type.h2,
@@ -512,11 +511,12 @@ const styles = StyleSheet.create({
     minHeight: minTouchTarget,
     justifyContent: 'center',
     borderRadius: radii.pill,
+    backgroundColor: colors.surface,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
   },
   choiceChipActive: {
-    backgroundColor: colors.surfaceAlt,
+    backgroundColor: colors.accentSubtle,
     borderColor: colors.accent,
   },
   choiceChipText: {
@@ -534,12 +534,13 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.md,
     minHeight: minTouchTarget,
     justifyContent: 'center',
-    borderRadius: radii.md,
+    borderRadius: radii.lg,
+    backgroundColor: colors.surface,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
   },
   choiceRowItemActive: {
-    backgroundColor: colors.surfaceAlt,
+    backgroundColor: colors.accentSubtle,
     borderColor: colors.accent,
   },
   choiceRowItemText: {
@@ -547,7 +548,6 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
   },
   expectationBox: {
-    ...surfaceCard,
     marginTop: spacing.xl,
   },
   expectationText: {
@@ -567,30 +567,7 @@ const styles = StyleSheet.create({
   navSpacer: {
     flex: 1,
   },
-  backButton: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
-  },
-  backText: {
-    ...type.body,
-    color: colors.textSecondary,
-  },
   nextButton: {
-    backgroundColor: colors.accent,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.sm,
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderRadius: radii.sm,
-  },
-  buttonDisabled: {
-    opacity: 0.5,
-  },
-  nextText: {
-    ...type.bodyStrong,
-    color: colors.background,
+    minWidth: 140,
   },
 });

@@ -13,7 +13,7 @@ import { useCallback, useState } from 'react';
 import { Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
-import { colors, minTouchTarget, spacing, type } from '../lib/theme';
+import { colors, minTouchTarget, radii, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
 import { formatDayLabel } from '../lib/localDate';
 import * as coachRepo from '../db/repositories/coachRepo';
@@ -88,7 +88,7 @@ export function CoachMemoryScreen() {
               accessibilityRole="button"
               accessibilityLabel={`Delete: ${item.text}`}
               hitSlop={4}
-              style={styles.delete}
+              style={({ pressed }) => [styles.delete, pressed && styles.pressed]}
             >
               <Ionicons name="trash-outline" size={20} color={colors.textSecondary} />
             </Pressable>
@@ -119,5 +119,6 @@ const styles = StyleSheet.create({
   item: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   itemText: { flex: 1, gap: spacing.xs },
   delete: { width: minTouchTarget, height: minTouchTarget, alignItems: 'center', justifyContent: 'center' },
+  pressed: { backgroundColor: colors.surfaceAlt, borderRadius: radii.pill },
   forgetAll: { marginTop: spacing.md },
 });

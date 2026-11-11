@@ -42,7 +42,8 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../lib/navigation';
-import { colors, radii, spacing, type } from '../lib/theme';
+import { colors, spacing, type } from '../lib/theme';
+import { Card, ScreenHeader } from '../components/ui';
 import { useTrendsData } from '../lib/useTrendsData';
 import { TDEEChart } from '../components/charts/TDEEChart';
 import { WeightChart } from '../components/charts/WeightChart';
@@ -87,20 +88,18 @@ export function TrendsScreen() {
         contentContainerStyle={[styles.scrollContent, { paddingTop: insets.top + spacing.md }]}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} tintColor={colors.textSecondary} />}
       >
-        <Text style={styles.header}>Trends</Text>
+        <ScreenHeader title="Trends" subtitle="What your logging says about you" style={styles.header} />
 
         {trends.error && <Text style={styles.errorText}>{trends.error}</Text>}
 
         {!hasAnyData ? (
-          <View style={styles.emptyState}>
+          <Card style={styles.emptyState}>
             <Text style={styles.emptyTitle}>Nothing to chart yet</Text>
             <Text style={styles.emptyBody}>
-              This dashboard fills in as you log — TDEE needs a couple of weeks of weigh-ins to narrow, energy
-              balance needs both food and weight logged on overlapping days, and weekly/day-of-week patterns need a
-              week or more. Nothing here is broken; there just isn&apos;t data yet. Check back after your first few
-              days of food and morning weigh-ins.
+              This fills in as you log. Your TDEE needs a couple of weeks of weigh-ins to narrow; the rest needs a few
+              days of food and morning weights. Nothing here is broken, there just isn&apos;t data yet.
             </Text>
-          </View>
+          </Card>
         ) : (
           <>
             {/* The explainer link now lives INSIDE this card, under the
@@ -151,17 +150,12 @@ const styles = StyleSheet.create({
     paddingTop: spacing.lg,
   },
   header: {
-    ...type.h1,
-    color: colors.text,
-    paddingHorizontal: spacing.lg,
-    // design/Trends.dc.html: 28px of air between the title and the first
-    // panel, against 32px between the panels themselves.
-    marginBottom: spacing.lg,
+    marginBottom: spacing.sm,
   },
   errorText: {
     ...type.caption,
     color: colors.textSecondary,
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.gutter,
     marginBottom: spacing.md,
   },
   // Matches the card treatment TodayScreen's own zero-data state
@@ -169,13 +163,9 @@ const styles = StyleSheet.create({
   // empty space, so a fresh install reads as "deliberately waiting for
   // data" rather than "broken".
   emptyState: {
-    marginHorizontal: spacing.lg,
+    marginHorizontal: spacing.gutter,
     marginTop: spacing.md,
-    backgroundColor: colors.surface,
-    borderRadius: radii.md,
     padding: spacing.lg,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
   },
   emptyTitle: {
     ...type.h2,
@@ -185,12 +175,11 @@ const styles = StyleSheet.create({
   emptyBody: {
     ...type.body,
     color: colors.textSecondary,
-    lineHeight: 22,
   },
   footnote: {
     ...type.caption,
     color: colors.textTertiary,
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.gutter,
     marginTop: spacing.sm,
   },
   bottomPadding: {

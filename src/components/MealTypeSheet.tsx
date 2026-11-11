@@ -13,7 +13,9 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
-import { colors, minTouchTarget, radii, spacing, type } from '../lib/theme';
+import { Ionicons } from '@expo/vector-icons';
+import { colors, fonts, radii, spacing, type } from '../lib/theme';
+import * as haptics from '../lib/haptics';
 import { MEAL_TYPES, MEAL_TYPE_LABEL } from '../lib/mealType';
 import type { MealType } from '../db/types';
 
@@ -43,7 +45,10 @@ export function MealTypeSheet({ visible, subjectLabel, currentMealType, onSelect
             return (
               <Pressable
                 key={mealType}
-                onPress={() => onSelect(mealType)}
+                onPress={() => {
+                  haptics.selection();
+                  onSelect(mealType);
+                }}
                 style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
                 accessibilityRole="button"
                 accessibilityState={{ selected }}
@@ -52,7 +57,7 @@ export function MealTypeSheet({ visible, subjectLabel, currentMealType, onSelect
                 <Text style={[styles.rowLabel, selected && styles.rowLabelSelected]}>
                   {MEAL_TYPE_LABEL[mealType]}
                 </Text>
-                {selected && <Text style={styles.check}>✓</Text>}
+                {selected && <Ionicons name="checkmark" size={20} color={colors.accent} />}
               </Pressable>
             );
           })}
@@ -69,36 +74,36 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   sheet: {
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: radii.lg,
-    borderTopRightRadius: radii.lg,
+    backgroundColor: colors.surfaceRaised,
+    borderTopLeftRadius: radii.xl,
+    borderTopRightRadius: radii.xl,
     paddingTop: spacing.sm,
     paddingBottom: spacing.xl,
-    paddingHorizontal: spacing.md,
+    paddingHorizontal: spacing.gutter,
   },
   grabber: {
     alignSelf: 'center',
     width: 36,
     height: 4,
     borderRadius: radii.pill,
-    backgroundColor: colors.border,
+    backgroundColor: colors.borderStrong,
     marginBottom: spacing.md,
   },
   title: {
-    ...type.bodyStrong,
+    ...type.h2,
     color: colors.text,
     marginBottom: spacing.xs,
   },
   subtitle: {
     ...type.caption,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
     marginBottom: spacing.sm,
   },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    minHeight: minTouchTarget,
+    minHeight: 52,
     paddingHorizontal: spacing.sm,
     borderRadius: radii.md,
   },
@@ -111,9 +116,6 @@ const styles = StyleSheet.create({
   },
   rowLabelSelected: {
     color: colors.accent,
-  },
-  check: {
-    ...type.bodyStrong,
-    color: colors.accent,
+    fontFamily: fonts.semibold,
   },
 });

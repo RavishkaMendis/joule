@@ -16,7 +16,10 @@
 
 import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { colors, minTouchTarget, radii, spacing, type } from '../../lib/theme';
+import * as haptics from '../../lib/haptics';
+import { Button } from '../ui';
 
 type Props = {
   /** Fires the primary capture action (shutter tap or barcode scan is passive so this is often just the shutter). */
@@ -45,7 +48,10 @@ export function CaptureControlBar({
 
         {showShutter && (
           <Pressable
-            onPress={onShutterPress}
+            onPress={() => {
+              haptics.tap();
+              onShutterPress?.();
+            }}
             disabled={disabled}
             style={({ pressed }) => [styles.shutterButton, pressed && styles.shutterButtonPressed, disabled && styles.disabled]}
             accessibilityRole="button"
@@ -64,15 +70,13 @@ export function CaptureControlBar({
             accessibilityLabel="Choose photo from gallery"
             hitSlop={8}
           >
-            <Text style={styles.galleryIcon}>🖼️</Text>
+            <Ionicons name="images-outline" size={24} color={colors.text} />
             <Text style={styles.galleryLabel}>Gallery</Text>
           </Pressable>
         </View>
       </View>
 
-      <Pressable onPress={onManualEntryPress} style={styles.manualEntryButton} accessibilityRole="button" hitSlop={8}>
-        <Text style={styles.manualEntryText}>Enter manually instead</Text>
-      </Pressable>
+      <Button label="Enter manually instead" variant="ghost" size="sm" onPress={onManualEntryPress} />
     </View>
   );
 }
@@ -124,24 +128,11 @@ const styles = StyleSheet.create({
   galleryButtonPressed: {
     opacity: 0.6,
   },
-  galleryIcon: {
-    fontSize: 22,
-  },
   galleryLabel: {
     ...type.small,
-    color: colors.textSecondary,
+    color: colors.text,
   },
   disabled: {
     opacity: 0.35,
-  },
-  manualEntryButton: {
-    minHeight: minTouchTarget,
-    paddingHorizontal: spacing.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  manualEntryText: {
-    ...type.body,
-    color: colors.accent,
   },
 });

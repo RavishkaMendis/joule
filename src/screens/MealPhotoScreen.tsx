@@ -71,6 +71,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { CameraView, useCameraPermissions, type CameraCapturedPicture } from 'expo-camera';
+import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -78,6 +79,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, radii, spacing, type } from '../lib/theme';
+import * as haptics from '../lib/haptics';
 import { resolveCaptureDate } from '../lib/dateNav';
 import { getDatabase } from '../lib/db';
 import { ConfirmSheet } from '../components/ConfirmSheet';
@@ -441,13 +443,16 @@ export function MealPhotoScreen() {
 
         {showPotNudge && (
           <Pressable
-            onPress={goToPotFromNudge}
+            onPress={() => {
+              haptics.tap();
+              goToPotFromNudge();
+            }}
             style={({ pressed }) => [styles.potNudge, pressed && styles.potNudgePressed]}
             accessibilityRole="button"
           >
             <Text style={styles.potNudgeText}>Log from your pot instead — it&apos;s more accurate</Text>
-            <Pressable onPress={dismissPotNudgeBanner} hitSlop={8} accessibilityRole="button" accessibilityLabel="Dismiss">
-              <Text style={styles.potNudgeDismiss}>{'✕'}</Text>
+            <Pressable onPress={dismissPotNudgeBanner} hitSlop={12} accessibilityRole="button" accessibilityLabel="Dismiss">
+              <Ionicons name="close" size={18} color={colors.textSecondary} />
             </Pressable>
           </Pressable>
         )}
@@ -472,7 +477,7 @@ const styles = StyleSheet.create({
   overlay: {
     flex: 1,
     alignItems: 'center',
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.gutter,
   },
   spacer: {
     flex: 1,
@@ -483,21 +488,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: spacing.sm,
     backgroundColor: colors.overlay,
-    borderRadius: radii.sm,
+    borderRadius: radii.md,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
+    paddingVertical: spacing.cozy,
     maxWidth: '100%',
   },
   potNudgePressed: {
-    opacity: 0.85,
+    backgroundColor: colors.cameraScrim,
   },
   potNudgeText: {
-    ...type.caption,
+    ...type.label,
     color: colors.accent,
     flexShrink: 1,
-  },
-  potNudgeDismiss: {
-    ...type.caption,
-    color: colors.textSecondary,
   },
 });

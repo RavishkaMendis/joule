@@ -22,7 +22,7 @@ type Props = {
 const CONFIDENCE_LABELS: Record<string, string> = {
   exact: 'Exact (barcode/label)',
   high: 'High (recognised match)',
-  medium: 'Medium (voice/estimate)',
+  medium: 'Medium (estimate)',
   low: 'Low (photo estimate)',
 };
 
@@ -33,7 +33,7 @@ export function DataQualityChart({ summary }: Props) {
         <Text style={chartCard.title}>Data quality</Text>
         <Text style={[chartCard.empty, styles.empty]}>
           Once you&apos;ve logged some food, this shows how much of it was exact (barcode/label) vs. estimated
-          (photo/voice) — so you know how much to trust the numbers above.
+          (photo) — so you know how much to trust the numbers above.
         </Text>
       </View>
     );

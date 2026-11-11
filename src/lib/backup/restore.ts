@@ -270,8 +270,21 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
     // deleteAll call, child before parent).
     await deleteAll(db, 'workout_set_segment');
     await deleteAll(db, 'workout_set');
+    // workout_session_exercise (schema v12): exercise_id is a plain FK like
+    // workout_set's, so it must go before `exercise` or the delete throws.
+    await deleteAll(db, 'workout_session_exercise');
     await deleteAll(db, 'workout_session');
     await deleteAll(db, 'exercise');
+
+    // ─── AI coach (schema v11). No FKs in either table. progress_photo and
+    // coach_setting are NOT touched: the photo FILES are not in the backup,
+    // so deleting the local rows would orphan files that are still on this
+    // device, and the acknowledgement is per-install consent.
+    // Replaced only when the snapshot actually carries the key: a pre-v11
+    // backup says nothing about the coach, so wiping would destroy data it
+    // never had a chance to back up (migrations.v11.test pins this).
+    if (snapshot.coach_message !== undefined) await deleteAll(db, 'coach_message');
+    if (snapshot.coach_memory !== undefined) await deleteAll(db, 'coach_memory');
 
     // ─── Supplements (schema v5). supplement_log.supplement_id has no
     // REFERENCES clause at all (deliberately — see schema.ts's v5 header:
@@ -518,8 +531,10 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
     // the child (workout_set), matching the delete order above in reverse.
     for (const row of snapshot.exercise ?? []) {
       await db.runAsync(
-        `INSERT INTO exercise (id, name, category, equipment, is_custom) VALUES (?, ?, ?, ?, ?)`,
-        [row.id, row.name, row.category, row.equipment, row.is_custom]
+        `INSERT INTO exercise (id, name, category, equipment, is_custom, is_archived) VALUES (?, ?, ?, ?, ?, ?)`,
+        // Schema v12 addition: is_archived. Absent in any older backup ->
+        // 0, i.e. visible, which is what every pre-v12 exercise was.
+        [row.id, row.name, row.category, row.equipment, row.is_custom, row.is_archived ?? 0]
       );
     }
     rowCounts.exercise = (snapshot.exercise ?? []).length;
@@ -537,6 +552,25 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
       );
     }
     rowCounts.workout_session = (snapshot.workout_session ?? []).length;
+
+    // workout_session_exercise (schema v12) — absent from any older backup
+    // -> []. Rows whose session or exercise did not make it into this
+    // restore are dropped rather than allowed to abort the transaction on
+    // the FK; the sets themselves are unaffected.
+    {
+      const sessionIds = new Set((snapshot.workout_session ?? []).map((r) => r.id));
+      const exerciseIds = new Set((snapshot.exercise ?? []).map((r) => r.id));
+      let slots = 0;
+      for (const row of snapshot.workout_session_exercise ?? []) {
+        if (!sessionIds.has(row.session_id) || !exerciseIds.has(row.exercise_id)) continue;
+        await db.runAsync(
+          `INSERT INTO workout_session_exercise (id, session_id, exercise_id, position, note) VALUES (?, ?, ?, ?, ?)`,
+          [row.id, row.session_id, row.exercise_id, row.position, row.note ?? null]
+        );
+        slots += 1;
+      }
+      rowCounts.workout_session_exercise = slots;
+    }
 
     for (const row of snapshot.workout_set ?? []) {
       // Schema v7 addition: set_type. A pre-v7 snapshot's workout_set
@@ -729,6 +763,27 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
     }
     rowCounts.template_item = (snapshot.template_item ?? []).length;
 
+    // ─── AI coach (schema v11). A pre-v11 backup has neither key -> [].
+    for (const row of snapshot.coach_message ?? []) {
+      await db.runAsync(`INSERT INTO coach_message (id, role, text, created_at, photo_ids) VALUES (?, ?, ?, ?, ?)`, [
+        row.id,
+        row.role,
+        row.text,
+        row.created_at,
+        row.photo_ids ?? null,
+      ]);
+    }
+    rowCounts.coach_message = (snapshot.coach_message ?? []).length;
+
+    for (const row of snapshot.coach_memory ?? []) {
+      await db.runAsync(`INSERT INTO coach_memory (id, text, created_at) VALUES (?, ?, ?)`, [
+        row.id,
+        row.text,
+        row.created_at,
+      ]);
+    }
+    rowCounts.coach_memory = (snapshot.coach_memory ?? []).length;
+
     // ─── day_intake: recompute from food_entry rather than trust the
     // snapshot's rollup verbatim (see file header), EXCEPT where there is
     // nothing to recompute from.
@@ -853,6 +908,9 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
       'workout_session',
       'workout_set',
       'workout_set_segment',
+      'workout_session_exercise',
+      'coach_message',
+      'coach_memory',
       'program',
       'program_day',
       'program_exercise',

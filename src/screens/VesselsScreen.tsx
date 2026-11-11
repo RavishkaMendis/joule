@@ -31,6 +31,7 @@ import { getDatabase } from '../lib/db';
 import type { PotContainerRow } from '../db/types';
 import { deleteContainer, getContainers, renameContainer, saveContainer } from '../lib/potActions';
 import { parseRequiredNumber } from '../lib/numericInput';
+import { Button, Card } from '../components/ui';
 
 /** A tare weight outside this range is a typo, not a vessel (see `handleSave`). */
 const MIN_TARE_G = 5;
@@ -118,7 +119,6 @@ export function VesselsScreen() {
           { text: 'Cancel', style: 'cancel' },
           {
             text: 'Remove',
-            style: 'destructive',
             onPress: () => {
               void (async () => {
                 setBusy(true);
@@ -142,16 +142,12 @@ export function VesselsScreen() {
     !busy && newName.trim().length > 0 && parseRequiredNumber(newTare).valid;
 
   return (
-    // A non-modal screen (App.tsx leaves it on the main stack), so it takes
-    // SCREEN_KEYBOARD_BEHAVIOR — undefined on Android, where edge-to-edge
-    // plus the app-level resize setting already lifts the content. See
-    // src/lib/keyboardBehavior.ts for why the two constants are not
-    // interchangeable.
+    // Non-modal screen -> SCREEN_KEYBOARD_BEHAVIOR (see src/lib/keyboardBehavior.ts).
     <KeyboardAvoidingView style={styles.screen} behavior={SCREEN_KEYBOARD_BEHAVIOR}>
       <FlatList
         data={vessels}
         keyExtractor={(item) => item.id}
-        contentContainerStyle={[styles.list, { paddingBottom: insets.bottom + spacing.xxl }]}
+        contentContainerStyle={[styles.list, { paddingBottom: spacing.xl }]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         ListHeaderComponent={
@@ -160,61 +156,49 @@ export function VesselsScreen() {
               Weigh a dish or bowl empty, once. When you weigh a finished pot in it, Joule subtracts this number for
               you — so the scale reading does not have to be a sum you do in your head at the counter.
             </Text>
-            {/* ⚠️ The one thing a saved tare must NOT be confused with: the
-                pot's own cooked weight is the NET food weight. Stating the
-                subtraction explicitly here is the whole feature. */}
-            <View style={styles.exampleCard}>
-              <Text style={styles.exampleText}>
-                Scale reads 2,530 g − Vessel 680 g = Cooked food 1,850 g
-              </Text>
-            </View>
+            {/* The pot's own cooked weight is the NET food weight; stating the subtraction is the whole feature. */}
+            <Card raised style={styles.exampleCard}>
+              <Text style={styles.exampleText}>Scale reads 2,530 g − Vessel 680 g = Cooked food 1,850 g</Text>
+            </Card>
           </View>
         }
         renderItem={({ item }) => {
           const renaming = renamingId === item.id;
           return (
-            <View style={styles.row}>
-              {renaming ? (
-                <TextInput
-                  style={[styles.input, styles.rowNameInput]}
-                  value={renameDraft}
-                  onChangeText={setRenameDraft}
-                  autoFocus
-                  returnKeyType="done"
-                  onSubmitEditing={() => void handleRenameCommit(item.id)}
-                  onBlur={() => void handleRenameCommit(item.id)}
-                  accessibilityLabel={`Rename ${item.name}`}
-                />
-              ) : (
-                <Pressable
-                  style={styles.rowNamePress}
-                  onPress={() => {
-                    setRenamingId(item.id);
-                    setRenameDraft(item.name);
-                  }}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Rename ${item.name}`}
-                >
-                  <Text style={styles.rowName}>{item.name}</Text>
-                </Pressable>
-              )}
-              <Text style={styles.rowTare}>{item.tare_g.toFixed(0)} g</Text>
-              <Pressable
-                onPress={() => handleDelete(item)}
-                disabled={busy}
-                style={({ pressed }) => [styles.rowDelete, pressed && styles.pressed]}
-                accessibilityRole="button"
-                accessibilityLabel={`Remove ${item.name}`}
-              >
-                <Text style={styles.rowDeleteText}>Remove</Text>
-              </Pressable>
-            </View>
+            <Card padded={false} style={styles.rowCard}>
+              <View style={styles.row}>
+                {renaming ? (
+                  <TextInput
+                    style={[styles.input, styles.rowNameInput]}
+                    value={renameDraft}
+                    onChangeText={setRenameDraft}
+                    autoFocus
+                    returnKeyType="done"
+                    onSubmitEditing={() => void handleRenameCommit(item.id)}
+                    onBlur={() => void handleRenameCommit(item.id)}
+                    accessibilityLabel={`Rename ${item.name}`}
+                  />
+                ) : (
+                  <Pressable
+                    style={({ pressed }) => [styles.rowNamePress, pressed && styles.pressed]}
+                    onPress={() => {
+                      setRenamingId(item.id);
+                      setRenameDraft(item.name);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Rename ${item.name}`}
+                  >
+                    <Text style={styles.rowName}>{item.name}</Text>
+                  </Pressable>
+                )}
+                <Text style={styles.rowTare}>{item.tare_g.toFixed(0)} g</Text>
+                <Button label="Remove" variant="ghost" size="sm" disabled={busy} onPress={() => handleDelete(item)} accessibilityHint={`Remove ${item.name}`} />
+              </View>
+            </Card>
           );
         }}
         ListEmptyComponent={
-          // Only after the first load — otherwise the empty state flashes
-          // during the initial query, which reads as "you have none" when
-          // the answer is not in yet.
+          // Only after the first load, so "you have none" never flashes before the answer is in.
           loaded ? (
             <Text style={styles.emptyText}>
               No saved vessels yet. Add the bowl or tub you usually weigh a finished pot in.
@@ -245,19 +229,7 @@ export function VesselsScreen() {
             accessibilityLabel="Empty vessel weight in grams"
           />
           <Text style={styles.unit}>g</Text>
-          <Pressable
-            onPress={() => void handleSave()}
-            disabled={!canSave}
-            style={({ pressed }) => [
-              styles.saveButton,
-              !canSave && styles.saveButtonDisabled,
-              pressed && canSave && styles.pressed,
-            ]}
-            accessibilityRole="button"
-            accessibilityState={{ disabled: !canSave }}
-          >
-            <Text style={styles.saveButtonText}>Save vessel</Text>
-          </Pressable>
+          <Button label="Save vessel" onPress={() => void handleSave()} disabled={!canSave} />
         </View>
       </View>
     </KeyboardAvoidingView>
@@ -265,124 +237,46 @@ export function VesselsScreen() {
 }
 
 const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
-    backgroundColor: colors.background,
-  },
-  list: {
-    paddingHorizontal: spacing.lg,
-  },
-  subtitle: {
-    ...type.body,
-    color: colors.textSecondary,
-    marginTop: spacing.md,
-    marginBottom: spacing.md,
-  },
-  // A surface step plus a hairline border — this codebase's elevation idiom
-  // (src/lib/cardStyle.ts: separation by surface step, never a drop shadow).
-  exampleCard: {
-    backgroundColor: colors.surfaceAlt,
-    borderRadius: radii.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    padding: spacing.md,
-    marginBottom: spacing.md,
-  },
-  exampleText: {
-    ...type.body,
-    ...numeric,
-    color: colors.text,
-    textAlign: 'center',
-  },
+  screen: { flex: 1, backgroundColor: colors.background },
+  list: { paddingHorizontal: spacing.gutter },
+  subtitle: { ...type.body, color: colors.textSecondary, marginTop: spacing.md, marginBottom: spacing.md },
+  exampleCard: { marginBottom: spacing.md },
+  exampleText: { ...type.body, ...numeric, color: colors.text, textAlign: 'center' },
+  rowCard: { marginBottom: spacing.sm },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: minTouchTarget,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
-  },
-  rowNamePress: {
-    flex: 1,
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
-  },
-  rowName: {
-    ...type.body,
-    color: colors.text,
-  },
-  rowNameInput: {
-    flex: 1,
-  },
-  rowTare: {
-    ...type.bodyStrong,
-    ...numeric,
-    color: colors.textSecondary,
-    marginRight: spacing.md,
-  },
-  rowDelete: {
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
+    minHeight: 56,
     paddingLeft: spacing.md,
+    paddingRight: spacing.xs,
+    gap: spacing.sm,
   },
-  rowDeleteText: {
-    ...type.body,
-    color: colors.accent,
-  },
-  emptyText: {
-    ...type.small,
-    color: colors.textTertiary,
-    marginTop: spacing.sm,
-  },
+  rowNamePress: { flex: 1, minHeight: minTouchTarget, justifyContent: 'center' },
+  rowName: { ...type.label, color: colors.text },
+  rowNameInput: { flex: 1, marginBottom: 0 },
+  rowTare: { ...type.figureSm, color: colors.textSecondary },
+  emptyText: { ...type.bodySm, color: colors.textSecondary, marginTop: spacing.sm },
   addCard: {
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.gutter,
     paddingTop: spacing.md,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
+    backgroundColor: colors.surface,
   },
-  addTitle: {
-    ...type.sectionLabel,
-    color: colors.textTertiary,
-    marginBottom: spacing.sm,
-  },
+  addTitle: { ...type.sectionLabel, color: colors.textTertiary, marginBottom: spacing.sm },
   input: {
     minHeight: minTouchTarget,
-    backgroundColor: colors.surface,
-    borderRadius: radii.sm,
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radii.btn,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderColor: colors.borderStrong,
     paddingHorizontal: spacing.md,
     ...type.body,
     color: colors.text,
     marginBottom: spacing.sm,
   },
-  addRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-  },
-  tareInput: {
-    flex: 1,
-    marginBottom: 0,
-  },
-  unit: {
-    ...type.body,
-    color: colors.textSecondary,
-  },
-  saveButton: {
-    minHeight: minTouchTarget,
-    backgroundColor: colors.accent,
-    borderRadius: radii.sm,
-    paddingHorizontal: spacing.lg,
-    justifyContent: 'center',
-  },
-  saveButtonDisabled: {
-    opacity: 0.4,
-  },
-  saveButtonText: {
-    ...type.bodyStrong,
-    color: colors.background,
-  },
-  pressed: {
-    opacity: 0.6,
-  },
+  addRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  tareInput: { flex: 1, marginBottom: 0 },
+  unit: { ...type.body, color: colors.textSecondary },
+  pressed: { opacity: 0.6 },
 });

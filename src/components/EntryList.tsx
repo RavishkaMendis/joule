@@ -46,6 +46,7 @@ import { Pressable, Text, View, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import Swipeable from 'react-native-gesture-handler/Swipeable';
 import { colors, numeric, radii, spacing, type } from '../lib/theme';
+import * as haptics from '../lib/haptics';
 import { confidenceStripe } from '../lib/cardStyle';
 import { confidenceRank, formatPhotoScale } from '../lib/confidenceLabels';
 import type { EntryConfidence, FoodEntryRow, MealType } from '../db/types';
@@ -53,6 +54,7 @@ import { type MealGroup } from '../lib/mealGrouping';
 import { groupEntriesBySection, type MealSection } from '../lib/mealSections';
 import { groupDisplayLabel } from '../lib/mealGroupActions';
 import { SourceIcon } from './SourceIcon';
+import { Button, Card } from './ui';
 import { MealTypeSheet } from './MealTypeSheet';
 
 // Worst-case (least confident) tier wins for a collapsed group's stripe —
@@ -145,7 +147,7 @@ export function EntryList({
 
   if (entries.length === 0) {
     return (
-      <View style={styles.emptyContainer}>
+      <Card style={styles.emptyCard}>
         <Text style={styles.emptyText}>Nothing logged yet today.</Text>
         {/* Named as a second option rather than a hint to hunt for a chip
             row above — there is no longer one there (saved foods moved
@@ -155,7 +157,7 @@ export function EntryList({
             happened to be rendering, which was the only reason it could
             ever mention a control that wasn't on screen. */}
         <Text style={styles.emptySubtext}>Tap + to log a meal, or pick one you saved under Saved.</Text>
-      </View>
+      </Card>
     );
   }
 
@@ -213,44 +215,47 @@ function SectionBlock({
   return (
     <View style={styles.section}>
       <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>{section.label}</Text>
-        <Text style={styles.sectionKcal}>{Math.round(section.totals.kcal)}</Text>
+        <Text style={styles.sectionTitle} accessibilityRole="header">
+          {section.label}
+        </Text>
+        <Text style={styles.sectionKcal}>{Math.round(section.totals.kcal)} kcal</Text>
       </View>
-
-      {section.groups.map((group) =>
-        group.mealGroupId === null ? (
-          <StandaloneRow
-            key={group.key}
-            entry={group.members[0]}
-            onEdit={onEdit}
-            onDelete={onDelete}
-            onSaveToFoods={onSaveEntryToFoods ? () => onSaveEntryToFoods(group.members[0]) : undefined}
-            onLongPress={() =>
-              onRequestReassign({
-                entryIds: [group.members[0].id],
-                subjectLabel: group.members[0].name,
-                currentMealType: group.members[0].meal_type,
-              })
-            }
-          />
-        ) : (
-          <GroupedRow
-            key={group.key}
-            group={group}
-            onEdit={onEdit}
-            onDeleteGroup={() => onDeleteGroup(group.mealGroupId as string)}
-            onLongPress={() =>
-              onRequestReassign({
-                entryIds: group.members.map((m) => m.id),
-                subjectLabel: groupDisplayLabel(group),
-                currentMealType: group.members[0].meal_type,
-              })
-            }
-            onSaveAsTemplate={onSaveGroupAsTemplate ? () => onSaveGroupAsTemplate(group) : undefined}
-            onRename={onRenameGroup ? () => onRenameGroup(group) : undefined}
-          />
-        )
-      )}
+      <Card padded={false}>
+        {section.groups.map((group, index) => (
+        <View key={group.key} style={index > 0 ? styles.rowDivider : undefined}>
+          {group.mealGroupId === null ? (
+            <StandaloneRow
+              entry={group.members[0]}
+              onEdit={onEdit}
+              onDelete={onDelete}
+              onSaveToFoods={onSaveEntryToFoods ? () => onSaveEntryToFoods(group.members[0]) : undefined}
+              onLongPress={() =>
+                onRequestReassign({
+                  entryIds: [group.members[0].id],
+                  subjectLabel: group.members[0].name,
+                  currentMealType: group.members[0].meal_type,
+                })
+              }
+            />
+          ) : (
+            <GroupedRow
+              group={group}
+              onEdit={onEdit}
+              onDeleteGroup={() => onDeleteGroup(group.mealGroupId as string)}
+              onLongPress={() =>
+                onRequestReassign({
+                  entryIds: group.members.map((m) => m.id),
+                  subjectLabel: groupDisplayLabel(group),
+                  currentMealType: group.members[0].meal_type,
+                })
+              }
+              onSaveAsTemplate={onSaveGroupAsTemplate ? () => onSaveGroupAsTemplate(group) : undefined}
+              onRename={onRenameGroup ? () => onRenameGroup(group) : undefined}
+            />
+          )}
+        </View>
+      ))}
+      </Card>
     </View>
   );
 }
@@ -380,7 +385,10 @@ function GroupedRow({
         )}
       >
         <Pressable
-          onPress={() => setExpanded((v) => !v)}
+          onPress={() => {
+            haptics.selection();
+            setExpanded((v) => !v);
+          }}
           onLongPress={onLongPress}
           style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
           accessibilityRole="button"
@@ -389,7 +397,7 @@ function GroupedRow({
         >
           <ConfidenceStripe confidence={worstConfidence(group.members)} />
           <View style={styles.groupIconStack}>
-            <Text style={styles.groupChevron}>{expanded ? '⌄' : '›'}</Text>
+            <Ionicons name={expanded ? 'chevron-down' : 'chevron-forward'} size={18} color={colors.textTertiary} />
           </View>
           <View style={styles.rowMiddle}>
             <Text style={styles.rowName} numberOfLines={1}>
@@ -442,16 +450,8 @@ function GroupedRow({
           ))}
           {(onSaveAsTemplate || onRename) && (
             <View style={styles.groupActions}>
-              {onSaveAsTemplate && (
-                <Pressable onPress={onSaveAsTemplate} accessibilityRole="button" hitSlop={8}>
-                  <Text style={styles.groupActionText}>Save as meal</Text>
-                </Pressable>
-              )}
-              {onRename && (
-                <Pressable onPress={onRename} accessibilityRole="button" hitSlop={8}>
-                  <Text style={styles.groupActionText}>Rename</Text>
-                </Pressable>
-              )}
+              {onSaveAsTemplate && <Button label="Save as meal" variant="ghost" size="sm" onPress={onSaveAsTemplate} />}
+              {onRename && <Button label="Rename" variant="ghost" size="sm" onPress={onRename} />}
             </View>
           )}
         </View>
@@ -462,7 +462,7 @@ function GroupedRow({
 
 const styles = StyleSheet.create({
   container: {
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.gutter,
   },
   // Sections read as quiet grouping, not a checklist — same neutral tone
   // whether the subtotal is over or under any target (PRD §10: no red,
@@ -470,45 +470,51 @@ const styles = StyleSheet.create({
   // mealSections.ts), so there is never an empty header to word this
   // defensively for.
   section: {
-    marginBottom: spacing.md,
+    marginBottom: spacing.lg,
   },
   sectionHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'baseline',
-    paddingVertical: spacing.xs,
+    paddingHorizontal: spacing.xs,
+    paddingBottom: spacing.sm,
   },
   sectionTitle: {
     ...type.sectionLabel,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
   },
   sectionKcal: {
     ...type.caption,
     ...numeric,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
   },
-  emptyContainer: {
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.lg,
+  emptyCard: {
+    marginHorizontal: spacing.gutter,
   },
   emptyText: {
-    ...type.body,
-    color: colors.textTertiary,
+    ...type.bodyStrong,
+    color: colors.text,
   },
   emptySubtext: {
     ...type.caption,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
     marginTop: spacing.xs,
   },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: spacing.sm,
-    gap: spacing.sm,
-    backgroundColor: colors.background,
+    minHeight: 60,
+    paddingVertical: spacing.cozy,
+    paddingHorizontal: spacing.md,
+    gap: spacing.cozy,
+    backgroundColor: colors.surface,
+  },
+  rowDivider: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
   },
   rowPressed: {
-    backgroundColor: colors.surface,
+    backgroundColor: colors.surfaceAlt,
   },
   rowMiddle: {
     flex: 1,
@@ -522,7 +528,8 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   rowName: {
-    ...type.body,
+    ...type.label,
+    fontSize: 15,
     color: colors.text,
     flexShrink: 1,
   },
@@ -531,20 +538,19 @@ const styles = StyleSheet.create({
     ...numeric,
     color: colors.textSecondary,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderColor: colors.borderStrong,
     borderRadius: radii.sm,
     paddingHorizontal: spacing.xs,
     paddingVertical: 1,
   },
   rowMacros: {
-    ...type.small,
+    ...type.caption,
     ...numeric,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
     marginTop: 2,
   },
   rowKcal: {
-    ...type.bodyStrong,
-    ...numeric,
+    ...type.figureSm,
     color: colors.text,
   },
   rowKcalSmall: {
@@ -557,10 +563,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     paddingHorizontal: spacing.lg,
-    borderRadius: radii.sm,
   },
   deleteText: {
-    ...type.body,
+    ...type.label,
     color: colors.text,
   },
   // Same neutral chrome as deleteAction — this is a save, not a warning,
@@ -571,43 +576,33 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     paddingHorizontal: spacing.lg,
-    borderRadius: radii.sm,
     marginRight: spacing.xs,
   },
   saveTemplateText: {
-    ...type.body,
+    ...type.label,
     color: colors.textSecondary,
   },
   groupActions: {
     flexDirection: 'row',
-    gap: spacing.lg,
-    paddingVertical: spacing.sm,
-    paddingLeft: spacing.sm,
-  },
-  groupActionText: {
-    ...type.caption,
-    color: colors.accent,
+    gap: spacing.sm,
+    paddingBottom: spacing.sm,
+    paddingHorizontal: spacing.sm,
   },
   groupIconStack: {
     alignItems: 'center',
     minWidth: 28,
   },
-  groupChevron: {
-    ...type.bodyStrong,
-    color: colors.textTertiary,
-  },
   componentsContainer: {
-    paddingLeft: spacing.lg,
-    borderLeftWidth: StyleSheet.hairlineWidth,
-    borderLeftColor: colors.border,
-    marginLeft: 13,
+    backgroundColor: colors.surfaceAlt,
+    paddingLeft: spacing.md,
   },
   componentRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: spacing.xs,
+    minHeight: 52,
+    paddingVertical: spacing.sm,
+    paddingRight: spacing.md,
     paddingLeft: spacing.sm,
-    gap: spacing.sm,
-    backgroundColor: colors.background,
+    gap: spacing.cozy,
   },
 });

@@ -89,6 +89,8 @@ export type SlotSet = { row: WorkoutSetRow; segments: WorkoutSetSegmentRow[] };
 export type SlotData = {
   exercise: ExerciseRow;
   note: string | null;
+  /** Schema v13 superset group (adjacent slots sharing a value are one superset), or null. */
+  group: number | null;
   sets: SlotSet[];
   /** Last time's sets for this exercise, shaped for the Previous column. */
   previous: PreviousSet[];
@@ -122,6 +124,7 @@ export async function loadSessionView(db: Database, sessionId: string): Promise<
     out.push({
       exercise,
       note: slot.note,
+      group: slot.superset_group,
       sets: mine.map((row) => ({ row, segments: segmentsBySet.get(row.id) ?? [] })),
       previous: shapePreviousSets(previousRows),
     });

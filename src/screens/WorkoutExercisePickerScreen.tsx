@@ -6,8 +6,9 @@
 // Picking adds the exercise to the session itself (workoutSessionRepo.addSlot)
 // and goes back; nothing travels back through route params.
 //
-// Custom rows carry an Edit link (name, muscle, equipment, hide/delete —
-// see WorkoutExerciseFormScreen). Hidden exercises sit behind a quiet
+// Custom rows carry an Edit link (name, muscle, type, hide/delete — see
+// WorkoutExerciseFormScreen); built-in rows carry Duplicate, which copies the
+// exercise into an editable custom one. Hidden exercises sit behind a quiet
 // "Hidden" toggle so they can be brought back.
 //
 // Registered `presentation: 'modal'`, hence MODAL_KEYBOARD_BEHAVIOR.
@@ -20,8 +21,11 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
 import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
-import { colors, minTouchTarget, radii, spacing, type } from '../lib/theme';
+import { colors, fonts, minTouchTarget, radii, spacing, type } from '../lib/theme';
+import { Button, Pill, SectionHeader } from '../components/ui';
+import * as haptics from '../lib/haptics';
 import { getDatabase } from '../lib/db';
+import { generateId } from '../lib/ids';
 import * as exerciseRepo from '../db/repositories/workoutExerciseRepo';
 import * as workoutRepo from '../db/repositories/workoutRepo';
 import * as workoutSessionRepo from '../db/repositories/workoutSessionRepo';
@@ -59,22 +63,34 @@ export function WorkoutExercisePickerScreen() {
   const pick = async (exerciseId: string) => {
     const db = await getDatabase();
     await workoutSessionRepo.addSlot(db, sessionId, exerciseId);
+    haptics.tap();
     navigation.goBack();
+  };
+
+  const duplicate = async (exerciseId: string) => {
+    const db = await getDatabase();
+    const copy = await exerciseRepo.duplicateExercise(db, exerciseId, generateId('exercise'));
+    haptics.success();
+    navigation.navigate('WorkoutExerciseForm', { exerciseId: copy.id, sessionId });
   };
 
   const q = query.trim().toLowerCase();
   const filtered = all.filter((e) => (!q || e.name.toLowerCase().includes(q)) && (!muscle || e.category === muscle));
   const recents = q || muscle ? [] : recentIds.map((id) => all.find((e) => e.id === id)).filter((e): e is ExerciseRow => !!e);
 
+  const rowFor = (e: ExerciseRow, key: string) => (
+    <Row
+      key={key}
+      exercise={e}
+      onPick={() => void pick(e.id)}
+      onEdit={() => navigation.navigate('WorkoutExerciseForm', { exerciseId: e.id, sessionId })}
+      onDuplicate={() => void duplicate(e.id)}
+    />
+  );
+
   return (
     <KeyboardAvoidingView style={styles.screen} behavior={MODAL_KEYBOARD_BEHAVIOR}>
-      <Pressable
-        onPress={() => navigation.navigate('WorkoutExerciseForm', { sessionId })}
-        style={styles.create}
-        accessibilityRole="button"
-      >
-        <Text style={styles.createText}>+ Create exercise</Text>
-      </Pressable>
+      <Button label="Create exercise" fullWidth onPress={() => navigation.navigate('WorkoutExerciseForm', { sessionId })} />
 
       <TextInput
         style={styles.search}
@@ -82,18 +98,14 @@ export function WorkoutExercisePickerScreen() {
         onChangeText={setQuery}
         placeholder="Search exercises"
         placeholderTextColor={colors.textTertiary}
+        accessibilityLabel="Search exercises"
       />
 
       <View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips} keyboardShouldPersistTaps="handled">
-          {MUSCLES.map((m) => {
-            const on = muscle === m;
-            return (
-              <Pressable key={m} onPress={() => setMuscle(on ? null : m)} style={[styles.chip, on && styles.chipOn]} accessibilityRole="button" accessibilityState={{ selected: on }}>
-                <Text style={[styles.chipText, on && styles.chipTextOn]}>{m.charAt(0).toUpperCase() + m.slice(1)}</Text>
-              </Pressable>
-            );
-          })}
+          {MUSCLES.map((m) => (
+            <Pill key={m} label={m.charAt(0).toUpperCase() + m.slice(1)} selected={muscle === m} onPress={() => setMuscle(muscle === m ? null : m)} />
+          ))}
         </ScrollView>
       </View>
 
@@ -106,26 +118,24 @@ export function WorkoutExercisePickerScreen() {
         ListHeaderComponent={
           recents.length > 0 ? (
             <View>
-              <Text style={styles.section}>Recent</Text>
-              {recents.map((e) => (
-                <Row key={`r-${e.id}`} exercise={e} onPick={() => void pick(e.id)} onEdit={() => navigation.navigate('WorkoutExerciseForm', { exerciseId: e.id })} />
-              ))}
-              <Text style={styles.section}>All exercises</Text>
+              <SectionHeader title="Recent" style={styles.sectionTight} />
+              {recents.map((e) => rowFor(e, `r-${e.id}`))}
+              <SectionHeader title="All exercises" style={styles.sectionTight} />
             </View>
           ) : null
         }
-        renderItem={({ item }) => (
-          <Row exercise={item} onPick={() => void pick(item.id)} onEdit={() => navigation.navigate('WorkoutExerciseForm', { exerciseId: item.id })} />
-        )}
-        ListEmptyComponent={
-          <Text style={styles.empty}>No matches. Use "Create exercise" above to add it.</Text>
-        }
+        renderItem={({ item }) => rowFor(item, item.id)}
+        ListEmptyComponent={<Text style={styles.empty}>No matches. Use "Create exercise" above to add it.</Text>}
         ListFooterComponent={
           hidden.length > 0 ? (
             <View>
-              <Pressable onPress={() => setShowHidden((v) => !v)} style={styles.hiddenToggle} accessibilityRole="button">
-                <Text style={styles.hiddenToggleText}>{showHidden ? 'Hide the hidden list' : `Hidden exercises (${hidden.length})`}</Text>
-              </Pressable>
+              <Button
+                label={showHidden ? 'Hide the hidden list' : `Hidden exercises (${hidden.length})`}
+                variant="ghost"
+                size="sm"
+                onPress={() => setShowHidden((v) => !v)}
+                style={styles.hiddenToggle}
+              />
               {showHidden &&
                 hidden.map((e) => (
                   <View key={e.id} style={styles.row}>
@@ -153,18 +163,21 @@ export function WorkoutExercisePickerScreen() {
   );
 }
 
-function Row({ exercise, onPick, onEdit }: { exercise: ExerciseRow; onPick: () => void; onEdit: () => void }) {
+function Row({ exercise, onPick, onEdit, onDuplicate }: { exercise: ExerciseRow; onPick: () => void; onEdit: () => void; onDuplicate: () => void }) {
+  const custom = exercise.is_custom === 1;
   return (
     <View style={styles.row}>
       <Pressable onPress={onPick} style={styles.rowMain} accessibilityRole="button">
         <Text style={styles.rowName}>{exercise.name}</Text>
-        <Text style={styles.rowMeta}>
-          {[exercise.category, exercise.equipment, exercise.is_custom === 1 ? 'custom' : null].filter(Boolean).join(' · ')}
-        </Text>
+        <Text style={styles.rowMeta}>{[exercise.category, exercise.equipment, custom ? 'custom' : null].filter(Boolean).join(' · ')}</Text>
       </Pressable>
-      {exercise.is_custom === 1 && (
+      {custom ? (
         <Pressable onPress={onEdit} style={styles.edit} accessibilityRole="button" accessibilityLabel={`Edit ${exercise.name}`}>
           <Text style={styles.editText}>Edit</Text>
+        </Pressable>
+      ) : (
+        <Pressable onPress={onDuplicate} style={styles.edit} accessibilityRole="button" accessibilityLabel={`Duplicate ${exercise.name} as a custom exercise`}>
+          <Text style={styles.editText}>Duplicate</Text>
         </Pressable>
       )}
     </View>
@@ -172,44 +185,31 @@ function Row({ exercise, onPick, onEdit }: { exercise: ExerciseRow; onPick: () =
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.background, padding: spacing.md, gap: spacing.sm },
-  create: {
-    minHeight: minTouchTarget + 4,
-    borderRadius: radii.md,
-    backgroundColor: colors.accent,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  createText: { ...type.bodyStrong, color: colors.background },
+  screen: { flex: 1, backgroundColor: colors.background, padding: spacing.gutter, gap: spacing.sm },
   search: {
     ...type.body,
     color: colors.text,
-    backgroundColor: colors.surface,
-    borderRadius: radii.md,
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radii.btn,
     paddingHorizontal: spacing.md,
-    minHeight: minTouchTarget,
+    minHeight: 48,
   },
   chips: { gap: spacing.sm, paddingVertical: spacing.xs },
-  chip: { minHeight: minTouchTarget - 8, paddingHorizontal: spacing.md, borderRadius: radii.pill, backgroundColor: colors.surface, justifyContent: 'center' },
-  chipOn: { backgroundColor: colors.accent },
-  chipText: { ...type.caption, color: colors.text },
-  chipTextOn: { color: colors.background, fontWeight: '600' },
   list: { paddingBottom: spacing.xxl },
-  section: { ...type.sectionLabel, color: colors.textSecondary, marginTop: spacing.md, marginBottom: spacing.xs },
+  sectionTight: { paddingHorizontal: 0 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,
-    minHeight: minTouchTarget + 8,
+    minHeight: 60,
   },
-  rowMain: { flex: 1, justifyContent: 'center', minHeight: minTouchTarget + 8 },
-  rowName: { ...type.body, color: colors.text },
+  rowMain: { flex: 1, justifyContent: 'center', minHeight: 60 },
+  rowName: { ...type.label, fontSize: 16, color: colors.text },
   rowHiddenName: { flex: 1, color: colors.textSecondary },
   rowMeta: { ...type.caption, color: colors.textSecondary },
-  edit: { minHeight: minTouchTarget, minWidth: minTouchTarget, justifyContent: 'center', alignItems: 'center' },
-  editText: { ...type.caption, color: colors.accent },
+  edit: { minHeight: minTouchTarget, minWidth: minTouchTarget, justifyContent: 'center', alignItems: 'center', paddingLeft: spacing.sm },
+  editText: { ...type.label, fontFamily: fonts.medium, color: colors.accent },
   empty: { ...type.body, color: colors.textSecondary, paddingVertical: spacing.md },
-  hiddenToggle: { minHeight: minTouchTarget, justifyContent: 'center', marginTop: spacing.md },
-  hiddenToggleText: { ...type.caption, color: colors.textSecondary },
+  hiddenToggle: { marginTop: spacing.md },
 });

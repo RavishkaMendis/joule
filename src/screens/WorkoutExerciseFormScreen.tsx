@@ -1,6 +1,8 @@
 // ═══════════════════════════════════════════════════════════════════════
-// WorkoutExerciseFormScreen — create or edit a custom exercise: name, muscle
-// group, equipment. Reached from "Create exercise" at the top of the picker
+// WorkoutExerciseFormScreen — create or edit a custom exercise: name, primary
+// and secondary muscles, equipment and how a set is logged (weight & reps /
+// bodyweight reps / bodyweight + weight / duration). A built-in exercise is
+// read-only here but can be DUPLICATED into an editable custom copy. Reached from "Create exercise" at the top of the picker
 // (this used to exist only as a button that appeared after typing a search
 // that matched nothing, which is why it looked like the feature was not
 // there).
@@ -15,19 +17,22 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useEffect, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
 import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
-import { colors, minTouchTarget, radii, spacing, type } from '../lib/theme';
+import { colors, radii, spacing, type } from '../lib/theme';
+import { Button, Pill, ScreenHeader, SectionHeader } from '../components/ui';
+import * as haptics from '../lib/haptics';
 import { getDatabase } from '../lib/db';
 import { generateId } from '../lib/ids';
 import * as exerciseRepo from '../db/repositories/workoutExerciseRepo';
 import * as workoutSessionRepo from '../db/repositories/workoutSessionRepo';
 import { decideExerciseRemoval, validateExerciseName, type RemovalDecision } from '../lib/training/exerciseRules';
-import type { ExerciseCategory, ExerciseEquipment, ExerciseRow } from '../db/types';
+import { EXERCISE_TYPES, parseSecondaryMuscles, serializeSecondaryMuscles } from '../lib/training/exerciseType';
+import type { ExerciseCategory, ExerciseEquipment, ExerciseRow, ExerciseType } from '../db/types';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'WorkoutExerciseForm'>;
 type Route = RouteProp<RootStackParamList, 'WorkoutExerciseForm'>;
@@ -48,7 +53,9 @@ export function WorkoutExerciseFormScreen() {
   const [existing, setExisting] = useState<ExerciseRow | null>(null);
   const [name, setName] = useState('');
   const [category, setCategory] = useState<ExerciseCategory | null>(null);
+  const [secondary, setSecondary] = useState<string[]>([]);
   const [equipment, setEquipment] = useState<ExerciseEquipment | null>(null);
+  const [exerciseType, setExerciseType] = useState<ExerciseType>('weight_reps');
   const [error, setError] = useState<string | null>(null);
   const [removal, setRemoval] = useState<RemovalDecision | null>(null);
   const [busy, setBusy] = useState(false);
@@ -62,12 +69,18 @@ export function WorkoutExerciseFormScreen() {
       setExisting(row);
       setName(row.name);
       setCategory(row.category);
+      setSecondary(parseSecondaryMuscles(row.secondary_muscles));
       setEquipment(row.equipment);
+      setExerciseType(row.exercise_type);
       setRemoval(decideExerciseRemoval(row.is_custom === 1, await exerciseRepo.countExerciseUsage(db, row.id)));
     })();
   }, [exerciseId]);
 
   const readOnly = existing !== null && existing.is_custom !== 1;
+
+  const toggleSecondary = (m: ExerciseCategory) => {
+    setSecondary((cur) => (cur.includes(m) ? cur.filter((x) => x !== m) : [...cur, m]));
+  };
 
   const save = async () => {
     setBusy(true);
@@ -79,18 +92,50 @@ export function WorkoutExerciseFormScreen() {
         setError(check.message);
         return;
       }
+      // A muscle cannot be both primary and secondary.
+      const secondaryTags = serializeSecondaryMuscles(secondary.filter((m) => m !== category));
       if (exerciseId) {
-        await exerciseRepo.updateCustomExercise(db, exerciseId, { name: check.name, category, equipment });
+        await exerciseRepo.updateCustomExercise(db, exerciseId, {
+          name: check.name,
+          category,
+          equipment,
+          secondary_muscles: secondaryTags,
+          exercise_type: exerciseType,
+        });
+        haptics.success();
         navigation.goBack();
         return;
       }
-      const created = await exerciseRepo.addCustomExercise(db, { id: generateId('exercise'), name: check.name, category, equipment });
+      const created = await exerciseRepo.addCustomExercise(db, {
+        id: generateId('exercise'),
+        name: check.name,
+        category,
+        equipment,
+        secondary_muscles: secondaryTags,
+        exercise_type: exerciseType,
+      });
+      haptics.success();
       if (sessionId) {
         await workoutSessionRepo.addSlot(db, sessionId, created.id);
         navigation.navigate('WorkoutSession', { sessionId });
       } else {
         navigation.goBack();
       }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const duplicate = async () => {
+    if (!existing) return;
+    setBusy(true);
+    try {
+      const db = await getDatabase();
+      const copy = await exerciseRepo.duplicateExercise(db, existing.id, generateId('exercise'));
+      haptics.success();
+      navigation.replace('WorkoutExerciseForm', { exerciseId: copy.id, sessionId });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -125,10 +170,10 @@ export function WorkoutExerciseFormScreen() {
   return (
     <KeyboardAvoidingView style={styles.screen} behavior={MODAL_KEYBOARD_BEHAVIOR}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <Text style={styles.heading}>{exerciseId ? 'Edit exercise' : 'Create exercise'}</Text>
-        {readOnly && <Text style={styles.muted}>This is part of the built-in library, so it cannot be changed.</Text>}
+        <ScreenHeader title={exerciseId ? (readOnly ? 'Exercise' : 'Edit exercise') : 'Create exercise'} style={styles.header} />
+        {readOnly && <Text style={styles.muted}>This is part of the built-in library, so it cannot be changed. Duplicate it to get a copy you can edit.</Text>}
 
-        <Text style={styles.label}>Name</Text>
+        <SectionHeader title="Name" style={styles.section} />
         <TextInput
           style={styles.input}
           value={name}
@@ -137,28 +182,59 @@ export function WorkoutExerciseFormScreen() {
           placeholder="e.g. Hammer-grip preacher curl"
           placeholderTextColor={colors.textTertiary}
           autoFocus={!exerciseId}
+          accessibilityLabel="Exercise name"
         />
 
-        <Text style={styles.label}>Primary muscle</Text>
-        <Chips options={MUSCLES} value={category} onChange={setCategory} disabled={readOnly} />
+        <SectionHeader title="Primary muscle" style={styles.section} />
+        <View style={styles.chips}>
+          {MUSCLES.map((m) => (
+            <Pill key={m} label={label(m)} selected={category === m} disabled={readOnly} onPress={() => setCategory(category === m ? null : m)} />
+          ))}
+        </View>
 
-        <Text style={styles.label}>Equipment</Text>
-        <Chips options={EQUIPMENT} value={equipment} onChange={setEquipment} disabled={readOnly} />
+        <SectionHeader title="Secondary muscles" style={styles.section} />
+        <View style={styles.chips}>
+          {MUSCLES.filter((m) => m !== category).map((m) => (
+            <Pill key={m} label={label(m)} selected={secondary.includes(m)} disabled={readOnly} onPress={() => toggleSecondary(m)} />
+          ))}
+        </View>
+        <Text style={styles.hint}>Shown on the exercise. Set counts stay with the primary muscle.</Text>
 
-        {error && <Text style={styles.error}>{error}</Text>}
+        <SectionHeader title="Equipment" style={styles.section} />
+        <View style={styles.chips}>
+          {EQUIPMENT.map((m) => (
+            <Pill key={m} label={label(m)} selected={equipment === m} disabled={readOnly} onPress={() => setEquipment(equipment === m ? null : m)} />
+          ))}
+        </View>
+
+        <SectionHeader title="How you log it" style={styles.section} />
+        <View style={styles.chips}>
+          {EXERCISE_TYPES.map((t) => (
+            <Pill key={t.value} label={t.label} selected={exerciseType === t.value} disabled={readOnly} onPress={() => setExerciseType(t.value)} />
+          ))}
+        </View>
+        <Text style={styles.hint}>{EXERCISE_TYPES.find((t) => t.value === exerciseType)?.hint}</Text>
+
+        {error && <Text style={styles.muted}>{error}</Text>}
 
         {!readOnly && (
-          <Pressable onPress={() => void save()} disabled={busy} style={styles.save} accessibilityRole="button">
-            <Text style={styles.saveText}>{busy ? 'Saving…' : exerciseId ? 'Save' : sessionId ? 'Create and add to workout' : 'Create'}</Text>
-          </Pressable>
+          <Button
+            label={busy ? 'Saving…' : exerciseId ? 'Save' : sessionId ? 'Create and add to workout' : 'Create'}
+            fullWidth
+            disabled={busy}
+            onPress={() => void save()}
+            style={styles.save}
+          />
+        )}
+
+        {existing && (
+          <Button label="Duplicate as a custom exercise" variant="secondary" fullWidth disabled={busy} onPress={() => void duplicate()} style={styles.secondary} />
         )}
 
         {existing && removal && removal.action !== 'none' && (
           <View style={styles.removeBlock}>
             {removal.action === 'hide' && <Text style={styles.muted}>{removal.reason}</Text>}
-            <Pressable onPress={remove} style={styles.removeButton} accessibilityRole="button">
-              <Text style={styles.removeText}>{removal.action === 'hide' ? 'Hide this exercise' : 'Delete this exercise'}</Text>
-            </Pressable>
+            <Button label={removal.action === 'hide' ? 'Hide this exercise' : 'Delete this exercise'} variant="ghost" fullWidth onPress={remove} />
           </View>
         )}
       </ScrollView>
@@ -166,76 +242,25 @@ export function WorkoutExerciseFormScreen() {
   );
 }
 
-function Chips<T extends string>({
-  options,
-  value,
-  onChange,
-  disabled,
-}: {
-  options: T[];
-  value: T | null;
-  onChange: (v: T | null) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <View style={styles.chips}>
-      {options.map((o) => {
-        const on = value === o;
-        return (
-          <Pressable
-            key={o}
-            disabled={disabled}
-            onPress={() => onChange(on ? null : o)}
-            style={[styles.chip, on && styles.chipOn]}
-            accessibilityRole="button"
-            accessibilityState={{ selected: on }}
-          >
-            <Text style={[styles.chipText, on && styles.chipTextOn]}>{label(o)}</Text>
-          </Pressable>
-        );
-      })}
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
-  content: { padding: spacing.lg, gap: spacing.sm, paddingBottom: spacing.xxl },
-  heading: { ...type.h1, color: colors.text, marginBottom: spacing.sm },
-  label: { ...type.sectionLabel, color: colors.textSecondary, marginTop: spacing.md },
+  content: { padding: spacing.gutter, gap: spacing.sm, paddingBottom: spacing.xxl },
+  header: { paddingHorizontal: 0 },
+  section: { paddingHorizontal: 0, paddingTop: spacing.md },
   muted: { ...type.caption, color: colors.textSecondary },
+  hint: { ...type.caption, color: colors.textSecondary },
   input: {
     ...type.body,
     color: colors.text,
-    backgroundColor: colors.surface,
-    borderRadius: radii.md,
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radii.btn,
     paddingHorizontal: spacing.md,
-    minHeight: minTouchTarget + 4,
+    minHeight: 52,
   },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  chip: {
-    minHeight: minTouchTarget - 4,
-    paddingHorizontal: spacing.md,
-    borderRadius: radii.pill,
-    backgroundColor: colors.surface,
-    justifyContent: 'center',
-  },
-  chipOn: { backgroundColor: colors.accent },
-  chipText: { ...type.body, color: colors.text },
-  chipTextOn: { color: colors.background, fontWeight: '600' },
-  error: { ...type.caption, color: colors.textSecondary },
-  save: {
-    minHeight: minTouchTarget + 8,
-    borderRadius: radii.md,
-    backgroundColor: colors.accent,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: spacing.lg,
-  },
-  saveText: { ...type.bodyStrong, color: colors.background },
-  removeBlock: { marginTop: spacing.xl, gap: spacing.sm },
-  removeButton: { minHeight: minTouchTarget, justifyContent: 'center', alignItems: 'center' },
+  save: { marginTop: spacing.lg },
+  secondary: { marginTop: spacing.sm },
   // Not red: removing your own exercise is a legitimate choice, the confirm
   // dialog is the safeguard (no red, no guilt).
-  removeText: { ...type.body, color: colors.textSecondary },
+  removeBlock: { marginTop: spacing.xl, gap: spacing.sm },
 });

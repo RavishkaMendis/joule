@@ -50,7 +50,7 @@ import {
   Geist_700Bold,
 } from '@expo-google-fonts/geist';
 import type { RootStackParamList, TabParamList } from './src/lib/navigation';
-import { colors } from './src/lib/theme';
+import { colors, fonts } from './src/lib/theme';
 import { getDatabase } from './src/lib/db';
 import * as profileRepo from './src/db/repositories/profileRepo';
 import { runAutoBackupIfDue } from './src/lib/backup/autoBackup';
@@ -73,6 +73,7 @@ import { WeeklyCheckInScreen } from './src/screens/WeeklyCheckInScreen';
 import { OnboardingScreen } from './src/screens/OnboardingScreen';
 import { RestoreOfferScreen } from './src/screens/RestoreOfferScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
+import { BackupScreen } from './src/screens/BackupScreen';
 import { ProfileScreen } from './src/screens/ProfileScreen';
 import { DataHealthScreen } from './src/screens/DataHealthScreen';
 import { NutrientsScreen } from './src/screens/NutrientsScreen';
@@ -131,7 +132,29 @@ const NAV_THEME = {
     text: colors.text,
     primary: colors.accent,
   },
+  // react-navigation v7 reads fonts from the theme (header titles, tab
+  // labels). Geist families, one per weight — Android ignores fontWeight.
+  fonts: {
+    regular: { fontFamily: fonts.regular, fontWeight: '400' as const },
+    medium: { fontFamily: fonts.medium, fontWeight: '500' as const },
+    bold: { fontFamily: fonts.semibold, fontWeight: '600' as const },
+    heavy: { fontFamily: fonts.bold, fontWeight: '700' as const },
+  },
 };
+
+// Stack header: same ground as the screen so the title floats on it, a
+// Geist semibold title, and a bare back chevron (no "Back" caption).
+const STACK_HEADER_OPTIONS = {
+  headerStyle: { backgroundColor: colors.background },
+  headerTintColor: colors.text,
+  headerShadowVisible: false,
+  headerTitleStyle: { fontFamily: fonts.semibold, fontSize: 17 },
+  headerBackButtonDisplayMode: 'minimal' as const,
+};
+
+// Screens that draw their own large in-content title (ScreenHeader) keep the
+// native header only for its back button, so the native title is blanked.
+const LARGE_TITLE = { title: '', headerTitle: '' } as const;
 
 // Icon glyphs per tab. Ionicons ships every name referenced below (verified
 // against its bundled glyph map) — outline variant when inactive, filled
@@ -155,7 +178,15 @@ function TabNavigator() {
         headerStyle: { backgroundColor: colors.background },
         headerTintColor: colors.text,
         headerShadowVisible: false,
-        tabBarStyle: { backgroundColor: colors.background, borderTopColor: colors.border },
+        // Surface ground (one tonal step above the screens), no hairline on
+        // top — the step in tone is the separator.
+        tabBarStyle: {
+          backgroundColor: colors.surface,
+          borderTopWidth: 0,
+          elevation: 0,
+          shadowOpacity: 0,
+        },
+        tabBarLabelStyle: { fontFamily: fonts.medium, fontSize: 11, letterSpacing: 0.1 },
         tabBarActiveTintColor: colors.accent,
         tabBarInactiveTintColor: colors.textTertiary,
         headerShown: false,
@@ -290,21 +321,17 @@ export default function App() {
         >
           <Stack.Navigator
             initialRouteName={hasProfile ? 'Tabs' : 'RestoreOffer'}
-            screenOptions={{
-              headerStyle: { backgroundColor: colors.background },
-              headerTintColor: colors.text,
-              headerShadowVisible: false,
-            }}
+            screenOptions={STACK_HEADER_OPTIONS}
           >
             <Stack.Screen name="Tabs" component={TabNavigator} options={{ headerShown: false }} />
             <Stack.Screen name="WeightEntry" component={WeightEntryScreen} options={{ presentation: 'modal', title: 'Weight' }} />
             {/* The weight history/manage list — and, since weight moved off
                 Today, the app's only door to WeightEntryScreen. See
                 WeightHistoryScreen's header before moving or removing it. */}
-            <Stack.Screen name="WeightHistory" component={WeightHistoryScreen} options={{ title: 'Weight history' }} />
+            <Stack.Screen name="WeightHistory" component={WeightHistoryScreen} options={LARGE_TITLE} />
             {/* Saved foods and pots — moved off the tab bar (see
                 navigation.ts's Foods doc). Reached from the `+` menu. */}
-            <Stack.Screen name="Foods" component={FoodsScreen} options={{ title: 'Saved' }} />
+            <Stack.Screen name="Foods" component={FoodsScreen} options={LARGE_TITLE} />
             {/* Plain pushed routes (NOT modal) — SCREEN_KEYBOARD_BEHAVIOR. */}
             <Stack.Screen name="SavedFoodEdit" component={SavedFoodEditScreen} options={{ title: 'Edit food' }} />
             <Stack.Screen name="MealTemplateEdit" component={MealTemplateEditScreen} options={{ title: 'Edit meal' }} />
@@ -312,13 +339,14 @@ export default function App() {
             <Stack.Screen name="WeeklyCheckIn" component={WeeklyCheckInScreen} options={{ presentation: 'fullScreenModal', headerShown: false }} />
             <Stack.Screen name="Onboarding" component={OnboardingScreen} options={{ headerShown: false, gestureEnabled: false }} />
             <Stack.Screen name="RestoreOffer" component={RestoreOfferScreen} options={{ headerShown: false, gestureEnabled: false }} />
-            <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings' }} />
-            <Stack.Screen name="Profile" component={ProfileScreen} options={{ title: 'Your details' }} />
-            <Stack.Screen name="DataHealth" component={DataHealthScreen} options={{ title: 'Data health' }} />
-            <Stack.Screen name="Nutrients" component={NutrientsScreen} options={{ title: 'Nutrients' }} />
-            <Stack.Screen name="TdeeExplainer" component={TdeeExplainerScreen} options={{ title: 'How TDEE works' }} />
+            <Stack.Screen name="Settings" component={SettingsScreen} options={LARGE_TITLE} />
+            <Stack.Screen name="Backup" component={BackupScreen} options={LARGE_TITLE} />
+            <Stack.Screen name="Profile" component={ProfileScreen} options={LARGE_TITLE} />
+            <Stack.Screen name="DataHealth" component={DataHealthScreen} options={LARGE_TITLE} />
+            <Stack.Screen name="Nutrients" component={NutrientsScreen} options={LARGE_TITLE} />
+            <Stack.Screen name="TdeeExplainer" component={TdeeExplainerScreen} options={LARGE_TITLE} />
             {/* The user's own hand-set targets (src/lib/targetOverrideStore.ts) — separate from WeeklyCheckIn, which reviews the app's measured one. */}
-            <Stack.Screen name="Targets" component={TargetsScreen} options={{ title: 'Daily targets' }} />
+            <Stack.Screen name="Targets" component={TargetsScreen} options={LARGE_TITLE} />
             <Stack.Screen
               name="PotCreate"
               component={PotCreateScreen}
@@ -332,14 +360,14 @@ export default function App() {
             <Stack.Screen name="PotBarcodeAdd" component={PotBarcodeAddScreen} options={{ presentation: 'modal', headerShown: false }} />
             <Stack.Screen name="PotQuickAccess" component={PotQuickAccessScreen} options={{ presentation: 'modal', headerShown: false }} />
             <Stack.Screen name="PotImport" component={PotImportScreen} options={{ presentation: 'modal', title: 'Import pot' }} />
-            <Stack.Screen name="Supplements" component={SupplementsScreen} options={{ title: 'Supplements' }} />
+            <Stack.Screen name="Supplements" component={SupplementsScreen} options={LARGE_TITLE} />
             {/* Saved dish/bowl tare weights (the `pot_container` rows the
                 serving-weigh flow already offers). A normal stack screen, not
                 a modal: it's a settings-style list, nothing is raised that
                 needs dismissing. */}
             <Stack.Screen name="Vessels" component={VesselsScreen} options={{ title: 'Dish & vessel weights' }} />
             <Stack.Screen name="SupplementForm" component={SupplementFormScreen} options={{ presentation: 'modal', title: 'Supplement' }} />
-            <Stack.Screen name="ZeppImport" component={ZeppImportScreen} options={{ title: 'Import Zepp data' }} />
+            <Stack.Screen name="ZeppImport" component={ZeppImportScreen} options={LARGE_TITLE} />
             {/* Strength training (Train tab) — WorkoutSession doubles as both
                 "log live" and "edit a past session" (see navigation.ts). */}
             <Stack.Screen name="WorkoutSession" component={WorkoutSessionScreen} options={{ title: 'Workout' }} />

@@ -53,11 +53,14 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
-import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
+import { colors, macroColors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
+import * as haptics from '../lib/haptics';
+import { Button, Card, ScreenHeader } from '../components/ui';
 import { getDatabase } from '../lib/db';
 import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
 import { relativeDayLabel } from '../lib/localDate';
@@ -76,7 +79,13 @@ import {
   type FoodFormValues,
 } from '../lib/foodFormRecalc';
 import { checkAtwaterConsistency, formatAtwaterNote } from '../lib/atwaterCheck';
-import { checkEnergyDensity, formatEnergyDensityProblem, type PendingEntry } from '../lib/pendingEntry';
+import {
+  checkEnergyDensity,
+  formatEnergyDensityProblem,
+  type EnergyBasis,
+  type PendingEntry,
+} from '../lib/pendingEntry';
+import type { MicrosPer100g, MicrosSource } from '../lib/nutrients';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'FoodEntry'>;
 type Route = RouteProp<RootStackParamList, 'FoodEntry'>;
@@ -92,6 +101,7 @@ type RemoteStatus = 'idle' | 'loading' | 'ok' | 'error';
 export function FoodEntryScreen() {
   const navigation = useNavigation<Nav>();
   const route = useRoute<Route>();
+  const insets = useSafeAreaInsets();
   // See dateNav.resolveCaptureDate — same route-param guard as
   // WeightEntryScreen. Editing a past entry threads its own stored date
   // through here, so this also covers the edit path, not just logging.
@@ -120,6 +130,16 @@ export function FoodEntryScreen() {
     fat_g: '',
   });
   const [saveToMyFoods, setSaveToMyFoods] = useState(false);
+  // What a tapped search result knew beyond its four macros. Both are SPARSE:
+  // absent means "the source did not say", never zero.
+  //   - `energyBasis` carries the macros the source never supplied
+  //     (`unknownMacros`) plus alcohol / polyols / fibre, so the Atwater check
+  //     below can treat a missing macro as unknown instead of 0 — the same
+  //     handling ConfirmSheet gives these entries via `atwaterInputForRow`.
+  //   - `micros` is the result's per-100 g micronutrient panel, written
+  //     against the logged entry so Open Food Facts hits reach Nutrients.
+  const [energyBasis, setEnergyBasis] = useState<EnergyBasis | null>(null);
+  const [micros, setMicros] = useState<{ per100g: MicrosPer100g; source: MicrosSource } | null>(null);
   const [saving, setSaving] = useState(false);
   const [loaded, setLoaded] = useState(!isEditing);
 
@@ -226,11 +246,20 @@ export function FoodEntryScreen() {
   const setField = (field: NumField, value: string) => {
     setSelectedFood(null);
     setEntrySource('manual');
+    // Typing into a macro the source never supplied makes it known.
+    if (energyBasis?.unknownMacros?.includes(field as 'protein_g' | 'carbs_g' | 'fat_g')) {
+      setEnergyBasis({
+        ...energyBasis,
+        unknownMacros: energyBasis.unknownMacros.filter((m) => m !== field),
+      });
+    }
     setFields((prev) => (field === 'grams' ? applyFormGramsEdit(prev, value) : applyFormMacroEdit(prev, field, value)));
   };
 
   const applySavedFood = (food: SavedFoodRow) => {
     setSelectedFood(food);
+    setEnergyBasis(null);
+    setMicros(null);
     setEntrySource('manual'); // saved_food entries always log via logQuickAdd/manual, never re-tagged afcd/barcode
     setName(food.name);
     const grams = food.default_grams;
@@ -255,6 +284,8 @@ export function FoodEntryScreen() {
     setSelectedFood(null);
     setEntrySource(source);
     setName(entry.name);
+    setEnergyBasis(entry.energyBasis ?? null);
+    setMicros(entry.microsPer100g ? { per100g: entry.microsPer100g, source: entry.microsSource ?? 'label' } : null);
     // AFCD/OFF hits carry their own `per100g` — use it verbatim. The
     // fallback derives a basis from the entry's own numbers rather than
     // inventing a zero basis, which would silently zero every macro the
@@ -320,15 +351,25 @@ export function FoodEntryScreen() {
   // fields directly, and manual entry never used the sheet at all), so
   // it needs its own copy of the same human-beat check, not a shared
   // component — this screen owns its own field state and Save button.
+  const gramsField = num('grams');
   const kcalField = num('kcal');
   const proteinField = num('protein_g');
   const carbsField = num('carbs_g');
   const fatField = num('fat_g');
+  // Mirrors ConfirmSheet's `atwaterInputForRow`: a macro the picked result
+  // never supplied is unknown (null), not 0, and the optional energy terms
+  // (alcohol / polyols / fibre, per 100 g) scale to the grams being logged.
+  const unknownMacros = new Set(energyBasis?.unknownMacros ?? []);
+  const atwaterScale = gramsField.valid && (gramsField.value as number) > 0 ? (gramsField.value as number) / 100 : 0;
+  const scaledTerm = (per100: number | undefined) => (per100 === undefined ? undefined : per100 * atwaterScale);
   const atwater = checkAtwaterConsistency({
     kcal: kcalField.valid ? kcalField.value : null,
-    protein_g: proteinField.valid ? proteinField.value : null,
-    carbs_g: carbsField.valid ? carbsField.value : null,
-    fat_g: fatField.valid ? fatField.value : null,
+    protein_g: unknownMacros.has('protein_g') ? null : proteinField.valid ? proteinField.value : null,
+    carbs_g: unknownMacros.has('carbs_g') ? null : carbsField.valid ? carbsField.value : null,
+    fat_g: unknownMacros.has('fat_g') ? null : fatField.valid ? fatField.value : null,
+    alcohol_g: scaledTerm(energyBasis?.alcohol_g),
+    polyols_g: scaledTerm(energyBasis?.polyols_g),
+    fiber_g: scaledTerm(energyBasis?.fiber_g),
   });
 
   // PRD §6's energy rail, applied to the ABSOLUTE kcal this form collects.
@@ -339,7 +380,6 @@ export function FoodEntryScreen() {
   // written. A kJ panel typed into the kcal field (1,500 kcal for 100 g)
   // saved clean before this, with the grams sitting right beside it and
   // nothing comparing the two.
-  const gramsField = num('grams');
   const densityProblem =
     kcalField.valid && gramsField.valid && (gramsField.value as number) > 0
       ? checkEnergyDensity(kcalField.value as number, gramsField.value as number)
@@ -399,6 +439,8 @@ export function FoodEntryScreen() {
           confidence: 'exact',
           source: entrySource,
           saveToMyFoods,
+          microsPer100g: micros?.per100g,
+          microsSource: micros?.source,
         });
       }
       navigation.goBack();
@@ -421,16 +463,20 @@ export function FoodEntryScreen() {
 
   if (!loaded) return <View style={styles.screen} />;
 
+  const saveDisabled = !canSave;
+
   return (
     <KeyboardAvoidingView style={styles.screen} behavior={MODAL_KEYBOARD_BEHAVIOR}>
       <ScrollView
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + spacing.xl }]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
       >
-        <Text style={styles.title}>
-          {isEditing ? 'Edit entry' : 'Add food'} — {relativeDayLabel(date)}
-        </Text>
+        <ScreenHeader
+          title={isEditing ? 'Edit entry' : 'Add food'}
+          subtitle={relativeDayLabel(date)}
+          style={styles.header}
+        />
 
         {!isEditing && (
           <>
@@ -444,11 +490,14 @@ export function FoodEntryScreen() {
                 // up empty, the field the user needs next is already
                 // filled in rather than making them retype it.
                 setSelectedFood(null);
+                setEnergyBasis(null);
+                setMicros(null);
                 setEntrySource('manual');
                 setName(text);
               }}
               placeholder="Search foods… e.g. sushi, rice, chicken breast"
               placeholderTextColor={colors.textTertiary}
+              accessibilityLabel="Search foods"
             />
 
             {savedResults.length > 0 && (
@@ -497,40 +546,59 @@ export function FoodEntryScreen() {
           </>
         )}
 
-        <Text style={styles.label}>Name</Text>
-        <TextInput
-          style={styles.textInput}
-          value={name}
-          onChangeText={(v) => {
-            setSelectedFood(null);
-            setEntrySource('manual');
-            setName(v);
-          }}
-          placeholder="e.g. Chicken breast"
-          placeholderTextColor={colors.textTertiary}
-        />
+        <Card style={styles.formCard}>
+          <View style={[styles.labelRow, styles.firstLabelRow]}>
+            <Text style={styles.label}>Name</Text>
+          </View>
+          <TextInput
+            style={styles.textInput}
+            value={name}
+            onChangeText={(v) => {
+              setSelectedFood(null);
+              setEntrySource('manual');
+              setName(v);
+            }}
+            placeholder="e.g. Chicken breast"
+            placeholderTextColor={colors.textTertiary}
+          />
 
-        <View style={styles.row}>
-          <NumericField label="Grams" value={fields.grams} onChange={(v) => setField('grams', v)} />
-          <NumericField label="kcal" value={fields.kcal} onChange={(v) => setField('kcal', v)} />
-        </View>
-        <View style={styles.row}>
-          <NumericField label="Protein g" value={fields.protein_g} onChange={(v) => setField('protein_g', v)} />
-          <NumericField label="Carbs g" value={fields.carbs_g} onChange={(v) => setField('carbs_g', v)} />
-          <NumericField label="Fat g" value={fields.fat_g} onChange={(v) => setField('fat_g', v)} />
-        </View>
+          <View style={styles.row}>
+            <NumericField label="Grams" value={fields.grams} onChange={(v) => setField('grams', v)} />
+            <NumericField label="kcal" value={fields.kcal} onChange={(v) => setField('kcal', v)} />
+          </View>
+          <View style={styles.row}>
+            <NumericField
+              label="Protein g"
+              dot={macroColors.protein}
+              value={fields.protein_g}
+              onChange={(v) => setField('protein_g', v)}
+            />
+            <NumericField
+              label="Carbs g"
+              dot={macroColors.carbs}
+              value={fields.carbs_g}
+              onChange={(v) => setField('carbs_g', v)}
+            />
+            <NumericField
+              label="Fat g"
+              dot={macroColors.fat}
+              value={fields.fat_g}
+              onChange={(v) => setField('fat_g', v)}
+            />
+          </View>
 
-        {/* Says out loud what the form is doing: with a per-100g rate known,
-            changing the grams field rewrites the calories and macros below
-            it (foodFormRecalc.ts). The owner's report was that the
-            recalculation "doesn't calculate at all" — showing the rate it
-            calculates FROM is the honest, checkable version of that claim.
-            Quiet and factual, not an alert (PRD §10). */}
-        {fields.per100g && (
-          <Text style={styles.basisNote}>
-            {Math.round(fields.per100g.kcal)} kcal/100 g — change the grams and the calories and macros recalculate.
-          </Text>
-        )}
+          {/* Says out loud what the form is doing: with a per-100g rate known,
+              changing the grams field rewrites the calories and macros below
+              it (foodFormRecalc.ts). The owner's report was that the
+              recalculation "doesn't calculate at all" — showing the rate it
+              calculates FROM is the honest, checkable version of that claim.
+              Quiet and factual, not an alert (PRD §10). */}
+          {fields.per100g && (
+            <Text style={styles.basisNote}>
+              {Math.round(fields.per100g.kcal)} kcal/100 g — change the grams and the calories and macros recalculate.
+            </Text>
+          )}
+        </Card>
 
         {/* Blocking, unlike the Atwater note below it, and the difference
             is deliberate. Atwater compares two of the user's own numbers
@@ -542,85 +610,77 @@ export function FoodEntryScreen() {
             trap). Same shape as the rail the barcode and OCR paths
             already enforce. */}
         {densityProblem !== null && (
-          <View style={styles.atwaterNote}>
-            <Text style={styles.atwaterNoteText} accessibilityLiveRegion="polite">
+          <View style={styles.note}>
+            <Text style={styles.noteText} accessibilityLiveRegion="polite">
               {formatEnergyDensityProblem(densityProblem, num('grams').value as number, num('kcal').value as number)}
             </Text>
           </View>
         )}
 
         {atwater.status === 'mismatch' && (
-          <View style={styles.atwaterNote}>
-            <Text style={styles.atwaterNoteText}>{formatAtwaterNote(atwater)}</Text>
-            <Pressable
+          <View style={styles.note}>
+            <Text style={styles.noteText}>{formatAtwaterNote(atwater)}</Text>
+            <Button
+              label={`Use ${Math.round(atwater.expectedKcal)} kcal instead`}
+              variant="ghost"
+              size="sm"
               onPress={() => setField('kcal', String(Math.round(atwater.expectedKcal)))}
-              accessibilityRole="button"
-              accessibilityLabel={`Use the macro-derived ${Math.round(atwater.expectedKcal)} kcal instead of the stated ${Math.round(atwater.statedKcal)} kcal`}
-              style={({ pressed }) => [styles.atwaterButton, pressed && styles.atwaterButtonPressed]}
-            >
-              <Text style={styles.atwaterButtonText}>Use {Math.round(atwater.expectedKcal)} kcal instead</Text>
-            </Pressable>
+              accessibilityHint={`Replaces the stated ${Math.round(atwater.statedKcal)} kcal with the macro-derived figure`}
+              style={styles.noteButton}
+            />
           </View>
         )}
 
         {!isEditing && (
-          <View style={styles.saveToggleRow}>
+          <Card style={styles.saveToggleCard}>
             {/* Same words as ConfirmSheet's identical control — one action,
                 one vocabulary. It names the destination because Foods
                 stopped being a tab on 2026-09-26 (see navigation.ts), so
                 "Saved" is otherwise a place the user has never been. */}
             <View style={styles.saveToggleText}>
-              <Text style={styles.label}>Save for next time</Text>
+              <Text style={styles.saveLabel}>Save for next time</Text>
               <Text style={styles.saveToggleHint}>Log it in one tap from ＋ → Saved</Text>
             </View>
             <Switch
               value={saveToMyFoods}
-              onValueChange={setSaveToMyFoods}
-              trackColor={{ false: colors.border, true: colors.accent }}
+              onValueChange={(v) => {
+                haptics.selection();
+                setSaveToMyFoods(v);
+              }}
+              trackColor={{ false: colors.borderStrong, true: colors.accent }}
             />
-          </View>
+          </Card>
         )}
 
         <View style={styles.actions}>
+          <View style={styles.actionsRow}>
+            <Button
+              label="Cancel"
+              variant="secondary"
+              onPress={() => navigation.goBack()}
+              style={styles.cancelButton}
+            />
+            <Button
+              label={saving ? 'Saving…' : 'Save'}
+              onPress={() => {
+                haptics.success();
+                void handleSave();
+              }}
+              disabled={saveDisabled && !saving}
+              loading={saving}
+              style={styles.saveButton}
+            />
+          </View>
           {isEditing && (
-            <Pressable
+            <Button
+              label="Delete entry"
+              variant="ghost"
               onPress={() => void handleDelete()}
               disabled={saving}
-              style={({ pressed }) => [styles.deleteButton, pressed && styles.deleteButtonPressed]}
-              accessibilityRole="button"
-            >
-              <Text style={styles.deleteText}>Delete</Text>
-            </Pressable>
+              fullWidth
+              style={styles.deleteButton}
+            />
           )}
-          <View style={styles.actionsRight}>
-            <Pressable
-              onPress={() => navigation.goBack()}
-              style={({ pressed }) => [styles.cancelButton, pressed && styles.cancelButtonPressed]}
-              accessibilityRole="button"
-            >
-              <Text style={styles.cancelText}>Cancel</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => void handleSave()}
-              disabled={!canSave || saving}
-              style={({ pressed }) => [
-                styles.saveButton,
-                pressed && !(!canSave || saving) && styles.saveButtonPressed,
-                (!canSave || saving) && styles.saveButtonDisabled,
-              ]}
-              accessibilityRole="button"
-              accessibilityState={{ disabled: !canSave || saving, busy: saving }}
-            >
-              {saving ? (
-                <View style={styles.saveLoadingRow}>
-                  <ActivityIndicator size="small" color={colors.background} />
-                  <Text style={styles.saveText}>Saving…</Text>
-                </View>
-              ) : (
-                <Text style={styles.saveText}>Save</Text>
-              )}
-            </Pressable>
-          </View>
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -652,22 +712,30 @@ function ResultGroup({
     <View style={styles.resultsGroup}>
       <View style={styles.resultsGroupHeader}>
         <Text style={styles.resultsGroupLabel}>{label}</Text>
-        {loading && <ActivityIndicator size="small" color={colors.textTertiary} />}
+        {loading && <ActivityIndicator size="small" color={colors.textSecondary} />}
       </View>
       {errorText && <Text style={styles.resultsError}>{errorText}</Text>}
       {rows.length > 0 && (
-        <View style={styles.resultsBox}>
-          {rows.slice(0, 6).map((row) => (
+        <Card padded={false} style={styles.resultsBox}>
+          {rows.slice(0, 6).map((row, index) => (
             <Pressable
               key={row.key}
               onPress={row.onPress}
-              style={({ pressed }) => [styles.resultRow, pressed && styles.resultRowPressed]}
+              style={({ pressed }) => [
+                styles.resultRow,
+                index > 0 && styles.resultDivider,
+                pressed && styles.resultRowPressed,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel={`${row.name}, ${row.meta}`}
             >
-              <Text style={styles.resultName}>{row.name}</Text>
+              <Text style={styles.resultName} numberOfLines={2}>
+                {row.name}
+              </Text>
               <Text style={styles.resultMeta}>{row.meta}</Text>
             </Pressable>
           ))}
-        </View>
+        </Card>
       )}
     </View>
   );
@@ -677,14 +745,20 @@ function NumericField({
   label,
   value,
   onChange,
+  dot,
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
+  /** A macro's data hue as a legend dot beside the label. Decoration only. */
+  dot?: string;
 }) {
   return (
     <View style={styles.numericField}>
-      <Text style={styles.label}>{label}</Text>
+      <View style={styles.labelRow}>
+        {dot !== undefined && <View style={[styles.dot, { backgroundColor: dot }]} />}
+        <Text style={styles.label}>{label}</Text>
+      </View>
       <TextInput
         style={[styles.textInput, styles.numericTextInput]}
         value={value}
@@ -704,23 +778,23 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
   },
   content: {
-    padding: spacing.lg,
+    paddingHorizontal: spacing.gutter,
   },
-  title: {
-    ...type.h2,
-    color: colors.text,
-    marginBottom: spacing.lg,
+  // ScreenHeader brings its own gutter; this screen's content already has one.
+  header: {
+    paddingHorizontal: 0,
+    paddingBottom: spacing.md,
   },
   searchInput: {
     ...type.body,
     color: colors.text,
     backgroundColor: colors.surface,
-    borderRadius: radii.sm,
+    borderRadius: radii.btn,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    marginBottom: spacing.xs,
+    minHeight: 52,
+    marginBottom: spacing.sm,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderColor: colors.borderStrong,
   },
   resultsGroup: {
     marginBottom: spacing.xs,
@@ -729,15 +803,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: spacing.xs,
+    paddingHorizontal: spacing.xs,
+    paddingTop: spacing.sm,
+    paddingBottom: spacing.sm,
   },
   resultsGroupLabel: {
     ...type.sectionLabel,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
   },
   resultsError: {
-    ...type.small,
-    color: colors.textTertiary,
+    ...type.caption,
+    color: colors.textSecondary,
     marginBottom: spacing.sm,
   },
   emptyState: {
@@ -746,48 +822,64 @@ const styles = StyleSheet.create({
     marginBottom: spacing.md,
   },
   resultsBox: {
-    backgroundColor: colors.surface,
-    borderRadius: radii.sm,
-    marginBottom: spacing.md,
-    overflow: 'hidden',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    marginBottom: spacing.sm,
   },
   resultRow: {
+    minHeight: minTouchTarget,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
+    paddingVertical: spacing.cozy,
     flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'space-between',
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
+    gap: spacing.md,
+  },
+  resultDivider: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
   },
   resultRowPressed: {
     backgroundColor: colors.surfaceAlt,
   },
   resultName: {
-    ...type.body,
+    ...type.label,
     color: colors.text,
+    flex: 1,
   },
   resultMeta: {
-    ...type.small,
+    ...type.caption,
     ...numeric,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
+  },
+  formCard: {
+    marginTop: spacing.sm,
+    paddingTop: spacing.xs,
   },
   label: {
     ...type.caption,
     color: colors.textSecondary,
-    marginBottom: spacing.xs,
+  },
+  labelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs + 2,
     marginTop: spacing.md,
+    marginBottom: spacing.xs,
+  },
+  firstLabelRow: {
+    marginTop: spacing.cozy,
+  },
+  dot: {
+    width: 6,
+    height: 6,
+    borderRadius: radii.pill,
   },
   textInput: {
     ...type.body,
     color: colors.text,
-    backgroundColor: colors.surface,
-    borderRadius: radii.sm,
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radii.btn,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    minHeight: 48,
   },
   numericTextInput: {
     ...numeric,
@@ -800,107 +892,60 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   basisNote: {
-    ...type.small,
+    ...type.caption,
     color: colors.textSecondary,
-    marginTop: spacing.xs,
+    marginTop: spacing.cozy,
   },
-  atwaterNote: {
+  note: {
     backgroundColor: colors.surface,
-    borderRadius: radii.sm,
-    padding: spacing.sm,
-    marginTop: spacing.md,
+    borderRadius: radii.md,
+    padding: spacing.cozy,
+    marginTop: spacing.sm,
     gap: spacing.xs,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
   },
-  atwaterNoteText: {
-    ...type.small,
+  noteText: {
+    ...type.caption,
     color: colors.textSecondary,
   },
-  atwaterButton: {
+  noteButton: {
     alignSelf: 'flex-start',
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
+    paddingHorizontal: spacing.sm,
   },
-  atwaterButtonPressed: {
-    opacity: 0.6,
-  },
-  atwaterButtonText: {
-    ...type.caption,
-    color: colors.accent,
-    fontWeight: '600',
-  },
-  saveToggleRow: {
+  saveToggleCard: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     gap: spacing.sm,
-    marginTop: spacing.lg,
+    marginTop: spacing.sm,
   },
   saveToggleText: {
     flex: 1,
   },
+  saveLabel: {
+    ...type.label,
+    color: colors.text,
+  },
   saveToggleHint: {
     ...type.small,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
   },
   actions: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: spacing.xl,
+    marginTop: spacing.lg,
+    gap: spacing.sm,
   },
-  actionsRight: {
+  actionsRow: {
     flexDirection: 'row',
     gap: spacing.sm,
-    marginLeft: 'auto',
   },
   cancelButton: {
-    minHeight: minTouchTarget,
-    paddingHorizontal: spacing.md,
-    justifyContent: 'center',
-    borderRadius: radii.sm,
-  },
-  cancelButtonPressed: {
-    backgroundColor: colors.surface,
-  },
-  cancelText: {
-    ...type.body,
-    color: colors.textSecondary,
-  },
-  deleteButton: {
-    minHeight: minTouchTarget,
-    paddingHorizontal: spacing.md,
-    justifyContent: 'center',
-    borderRadius: radii.sm,
-  },
-  deleteButtonPressed: {
-    backgroundColor: colors.surface,
-  },
-  deleteText: {
-    ...type.body,
-    color: colors.textSecondary,
+    flex: 1,
   },
   saveButton: {
-    minHeight: minTouchTarget,
-    backgroundColor: colors.accent,
-    paddingHorizontal: spacing.lg,
-    justifyContent: 'center',
-    borderRadius: radii.sm,
+    flex: 2,
   },
-  saveButtonPressed: {
-    opacity: 0.85,
-  },
-  saveButtonDisabled: {
-    opacity: 0.4,
-  },
-  saveLoadingRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.xs,
-  },
-  saveText: {
-    ...type.bodyStrong,
-    color: colors.background,
+  deleteButton: {
+    marginTop: spacing.xs,
   },
 });

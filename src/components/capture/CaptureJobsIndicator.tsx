@@ -53,7 +53,9 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View, type AlertButton } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { colors, minTouchTarget, numeric, radii, spacing, type } from '../../lib/theme';
+import * as haptics from '../../lib/haptics';
 import { getDatabase } from '../../lib/db';
 import { ConfirmSheet } from '../ConfirmSheet';
 import {
@@ -153,7 +155,10 @@ export function CaptureJobsIndicator() {
           {jobs.map((job) => (
             <View key={job.id} style={styles.pill}>
               <Pressable
-                onPress={() => handlePress(job)}
+                onPress={() => {
+                  haptics.tap();
+                  handlePress(job);
+                }}
                 disabled={job.status === 'processing'}
                 style={({ pressed }) => [styles.pillMain, pressed && job.status !== 'processing' && styles.pillPressed]}
                 accessibilityRole={job.status === 'processing' ? undefined : 'button'}
@@ -170,7 +175,7 @@ export function CaptureJobsIndicator() {
                 hitSlop={8}
                 style={({ pressed }) => [styles.dismissButton, pressed && styles.dismissButtonPressed]}
               >
-                <Text style={styles.dismissText}>{'✕'}</Text>
+                <Ionicons name="close" size={18} color={colors.textSecondary} />
               </Pressable>
             </View>
           ))}
@@ -199,13 +204,14 @@ export function CaptureJobsIndicator() {
 
 const styles = StyleSheet.create({
   stack: {
-    gap: spacing.xs,
-    marginBottom: spacing.sm,
+    gap: spacing.sm,
+    marginHorizontal: spacing.gutter,
+    marginTop: spacing.sm,
   },
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: radii.md,
+    borderRadius: radii.lg,
     backgroundColor: colors.surface,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
@@ -223,10 +229,10 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.sm,
   },
   pillPressed: {
-    opacity: 0.85,
+    backgroundColor: colors.surfaceAlt,
   },
   pillText: {
-    ...type.body,
+    ...type.label,
     ...numeric,
     color: colors.text,
     flexShrink: 1,
@@ -243,9 +249,5 @@ const styles = StyleSheet.create({
   },
   dismissButtonPressed: {
     opacity: 0.6,
-  },
-  dismissText: {
-    ...type.body,
-    color: colors.textTertiary,
   },
 });

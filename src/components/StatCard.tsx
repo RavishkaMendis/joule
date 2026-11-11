@@ -29,7 +29,7 @@
 import type { ReactNode } from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { colors, radii, spacing } from '../lib/theme';
-import { statCardInverted, surfaceCard } from '../lib/cardStyle';
+import { statCardInverted } from '../lib/cardStyle';
 import { StatFigure, type StatScale } from './StatFigure';
 
 /** A secondary figure beneath the card's headline one. */
@@ -95,7 +95,7 @@ export function StatCard({
   return (
     <View
       style={[
-        inverted ? statCardInverted : variant === 'tile' ? statCardStyles.tile : surfaceCard,
+        inverted ? statCardInverted : variant === 'tile' ? statCardStyles.tile : statCardStyles.card,
         prominent && statCardStyles.prominent,
         style,
       ]}
@@ -137,6 +137,13 @@ export function StatCard({
  * screen.
  */
 export const statCardStyles = StyleSheet.create({
+  // The standalone card (2026-11 pass): tonal surface, large radius, no
+  // hairline — separated from its neighbours by space, not an outline.
+  card: {
+    backgroundColor: colors.surface,
+    borderRadius: radii.lg,
+    padding: spacing.md,
+  },
   // The nested-tile surface (see `variant`). Deliberately NOT composed from
   // `surfaceCard`: that would be `colors.surface` inside a `colors.surface`
   // parent, and the hairline border on both would double up into a seam.
@@ -146,7 +153,7 @@ export const statCardStyles = StyleSheet.create({
     padding: spacing.sm,
   },
   prominent: {
-    borderRadius: radii.lg,
+    borderRadius: radii.xl,
   },
   // `marginTop: md` is the between-blocks step of the rhythm ladder, not
   // `sm`: the support figures are a distinct reading from the headline,

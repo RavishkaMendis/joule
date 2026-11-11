@@ -35,7 +35,8 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
-import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
+import * as haptics from '../lib/haptics';
+import { colors, fonts, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
 
 export type SegmentedOption<T extends string> = {
   value: T;
@@ -64,7 +65,10 @@ export function SegmentedControl<T extends string>({
         return (
           <Pressable
             key={opt.value}
-            onPress={() => onChange(opt.value)}
+            onPress={() => {
+              if (!active) haptics.selection();
+              onChange(opt.value);
+            }}
             style={[styles.pill, active && styles.pillActive]}
             accessibilityRole="button"
             accessibilityState={{ selected: active }}
@@ -108,7 +112,7 @@ export const segmentedStyles = StyleSheet.create({
   },
   pillTextActive: {
     color: colors.text,
-    fontWeight: '600',
+    fontFamily: fonts.semibold,
   },
 });
 

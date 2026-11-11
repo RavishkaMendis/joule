@@ -33,17 +33,18 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useEffect, useState } from 'react';
-import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { FlatList, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../lib/navigation';
 import { resolveCaptureDate } from '../lib/dateNav';
-import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
+import { colors, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
 import * as potRepo from '../db/repositories/potRepo';
 import type { PotRow } from '../db/types';
 import { potRemainingStatus } from '../lib/potActions';
+import { Button, Card, ListRow, ScreenHeader } from '../components/ui';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'PotQuickAccess'>;
 type Route = RouteProp<RootStackParamList, 'PotQuickAccess'>;
@@ -89,161 +90,65 @@ export function PotQuickAccessScreen() {
   if (pots === null) return <View style={styles.screen} />;
 
   return (
-    <View style={[styles.screen, { paddingTop: insets.top + spacing.lg, paddingBottom: insets.bottom }]}>
-      <Text style={styles.title}>Meal prep</Text>
-      <Text style={styles.subtitle}>
-        {pots.length === 0
-          ? 'No active pots yet — start one the quick way or the detailed way.'
-          : 'Log a serving from an active pot, or start a new one.'}
-      </Text>
+    <View style={[styles.screen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
+      <ScreenHeader
+        title="Meal prep"
+        subtitle={
+          pots.length === 0
+            ? 'No active pots yet — start one the quick way or the detailed way.'
+            : 'Log a serving from an active pot, or start a new one.'
+        }
+      />
       <FlatList
         data={pots}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.list}
         ListEmptyComponent={<Text style={styles.emptyNote}>Nothing cooked yet. Both doors below start a pot.</Text>}
         renderItem={({ item }) => (
-          <Pressable
-            onPress={() => navigation.replace('PotLogServing', { potId: item.id, date })}
-            style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-            accessibilityRole="button"
-          >
-            <View style={styles.rowText}>
-              <Text style={styles.rowName}>{item.name}</Text>
-              {/* Task brief #1: a pot created from ingredients alone has
-                  no kcal_per_g/remaining_g yet — never show a fabricated
-                  0.00 kcal/g, say so honestly instead. */}
-              <Text style={styles.rowMeta}>{item.kcal_per_g !== null ? `${item.kcal_per_g.toFixed(2)} kcal/g` : 'Not yet weighed'}</Text>
-            </View>
-            {/* rowMeta above already says "Not yet weighed" for a null
-                remaining_g — avoid saying it twice in the same row. */}
-            <Text style={styles.rowGrams}>{item.remaining_g !== null ? potRemainingStatus(item).label : ''}</Text>
-          </Pressable>
+          <Card padded={false} style={styles.rowCard}>
+            {/* A pot created from ingredients alone has no kcal_per_g yet — say so, never a fabricated 0.00. */}
+            <ListRow
+              title={item.name}
+              subtitle={item.kcal_per_g !== null ? `${item.kcal_per_g.toFixed(2)} kcal/g` : 'Not yet weighed'}
+              value={item.remaining_g !== null ? potRemainingStatus(item).label : undefined}
+              onPress={() => navigation.replace('PotLogServing', { potId: item.id, date })}
+            />
+          </Card>
         )}
       />
-      {/* Two doors, deliberately different weights rather than two identical
-          buttons. "Quick pot" is the finished-pot photo — one photo, check
-          the rows, save. "Detailed" is the original raw-ingredient flow,
-          unchanged and still first-class. The quick one leads because it is
-          the one the household's second cook will actually use; the detailed
-          one is not hidden, only second.
+      {/* Two doors, deliberately different weights. "Quick pot" (photograph the
+          finished pot, fix the rows, save) leads because it is the one the
+          household's second cook will actually use; the detailed raw-ingredient
+          flow is first-class, only second.
 
           Both doors (and both pot rows above) use `replace`, not `push` —
-          intended. This screen is a picker whose whole job is to hand you
-          off; leaving it on the stack would put it between you and where
-          you came from, so backing out of the pot you just created would
-          land on the picker again rather than on Today. */}
-      <Pressable
-        onPress={() => navigation.replace('PotCreate', { quick: true })}
-        style={({ pressed }) => [styles.newPotButton, pressed && styles.newPotButtonPressed]}
-        accessibilityRole="button"
-        accessibilityLabel="Quick pot — photograph the finished pot"
-      >
-        <Text style={styles.newPotButtonText}>📷 Quick pot</Text>
-        <Text style={styles.newPotButtonHint}>Photograph the finished pot and fix what the model got wrong</Text>
-      </Pressable>
-      <Pressable
-        onPress={() => navigation.replace('PotCreate')}
-        style={({ pressed }) => [styles.newPotButtonSecondary, pressed && styles.newPotButtonPressed]}
-        accessibilityRole="button"
-        accessibilityLabel="New pot — log every raw ingredient in detail"
-      >
-        <Text style={styles.newPotButtonSecondaryText}>+ New pot — log every ingredient in detail</Text>
-      </Pressable>
+          load-bearing: this screen is a router, and leaving it on the stack
+          would make backing out of a new pot land on the picker again. */}
+      <View style={styles.doors}>
+        <Button
+          label="Quick pot"
+          onPress={() => navigation.replace('PotCreate', { quick: true })}
+          fullWidth
+          accessibilityHint="Photograph the finished pot and fix what the model got wrong"
+        />
+        <Text style={styles.doorHint}>Photograph the finished pot and fix what the model got wrong</Text>
+        <Button
+          label="New pot — every ingredient in detail"
+          variant="secondary"
+          onPress={() => navigation.replace('PotCreate')}
+          fullWidth
+          accessibilityHint="Log every raw ingredient in detail"
+        />
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
-    backgroundColor: colors.background,
-    paddingHorizontal: spacing.lg,
-  },
-  title: {
-    ...type.h1,
-    color: colors.text,
-  },
-  subtitle: {
-    ...type.caption,
-    color: colors.textSecondary,
-    marginTop: spacing.xs,
-    marginBottom: spacing.md,
-  },
-  list: {
-    paddingBottom: spacing.lg,
-  },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: spacing.sm,
-    minHeight: minTouchTarget,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
-  },
-  rowPressed: {
-    backgroundColor: colors.surface,
-  },
-  rowText: {
-    flex: 1,
-  },
-  rowName: {
-    ...type.body,
-    color: colors.text,
-  },
-  rowMeta: {
-    ...type.small,
-    ...numeric,
-    color: colors.textTertiary,
-    marginTop: 2,
-  },
-  rowGrams: {
-    ...type.bodyStrong,
-    ...numeric,
-    color: colors.text,
-  },
-  emptyNote: {
-    ...type.small,
-    color: colors.textTertiary,
-    marginTop: spacing.sm,
-  },
-  newPotButton: {
-    marginTop: spacing.md,
-    minHeight: minTouchTarget,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surface,
-    borderRadius: radii.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    paddingVertical: spacing.sm,
-    paddingHorizontal: spacing.md,
-  },
-  // The secondary door sits directly under the primary one, so it carries no
-  // top margin of its own — the pair reads as one unit with the primary
-  // first. The last element on screen owns the bottom inset.
-  newPotButtonSecondary: {
-    marginTop: spacing.sm,
-    marginBottom: spacing.lg,
-    minHeight: minTouchTarget,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: spacing.md,
-  },
-  newPotButtonPressed: {
-    opacity: 0.6,
-  },
-  newPotButtonText: {
-    ...type.bodyStrong,
-    color: colors.accent,
-  },
-  newPotButtonHint: {
-    ...type.small,
-    color: colors.textSecondary,
-    marginTop: 2,
-    textAlign: 'center',
-  },
-  newPotButtonSecondaryText: {
-    ...type.body,
-    color: colors.accent,
-  },
+  screen: { flex: 1, backgroundColor: colors.background },
+  list: { paddingHorizontal: spacing.gutter, paddingBottom: spacing.lg },
+  rowCard: { marginBottom: spacing.sm },
+  emptyNote: { ...type.bodySm, color: colors.textSecondary, marginTop: spacing.sm },
+  doors: { paddingHorizontal: spacing.gutter, paddingBottom: spacing.lg, gap: spacing.sm },
+  doorHint: { ...type.caption, color: colors.textSecondary, textAlign: 'center', marginBottom: spacing.xs },
 });

@@ -348,7 +348,7 @@ const styles = StyleSheet.create({
   scrimBand: {
     flex: 1,
     alignItems: 'center',
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.gutter,
     backgroundColor: SCRIM_COLOR,
   },
   guideRow: {
@@ -361,7 +361,7 @@ const styles = StyleSheet.create({
   guideBox: {
     borderWidth: 2,
     borderColor: colors.accent,
-    borderRadius: radii.lg,
+    borderRadius: radii.md,
   },
   spacer: {
     flex: 1,

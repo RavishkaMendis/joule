@@ -16,6 +16,8 @@ import { kindBadge, kindOfSet, type SetKind } from './setKind';
 import { previousLabel } from './draftRows';
 import { previousForRow, type PreviousSegment, type PreviousSet } from './previousSets';
 import { formatKg } from './finishSummary';
+import { formatPerformance } from './exerciseType';
+import type { ExerciseType } from '../../db/types';
 
 export type DraftRow = {
   key: string;
@@ -70,7 +72,7 @@ export type RowItem =
 
 type LoggedSet = { row: WorkoutSetRow; segments: WorkoutSetSegmentRow[] };
 
-export function buildRows(sets: LoggedSet[], previous: PreviousSet[], drafts: DraftRow[]): RowItem[] {
+export function buildRows(sets: LoggedSet[], previous: PreviousSet[], drafts: DraftRow[], exerciseType: ExerciseType = 'weight_reps'): RowItem[] {
   const out: RowItem[] = [];
   let workingOrdinal = 0; // 1-based display number
   let warmupSeen = 0;
@@ -94,7 +96,7 @@ export function buildRows(sets: LoggedSet[], previous: PreviousSet[], drafts: Dr
       badge: kindBadge(kind, number),
       setId: row.id,
       draftKey: null,
-      previousText: previousLabel(prev),
+      previousText: previousLabel(prev, exerciseType),
       previous: prev,
       kg: formatKg(row.weight_kg),
       reps: String(row.reps),
@@ -110,7 +112,7 @@ export function buildRows(sets: LoggedSet[], previous: PreviousSet[], drafts: Dr
         parentSetId: row.id,
         segmentId: seg.id,
         draftKey: null,
-        previousText: prevSeg ? `${formatKg(prevSeg.weightKg)} × ${prevSeg.reps}` : null,
+        previousText: prevSeg ? formatPerformance(exerciseType, prevSeg.weightKg, prevSeg.reps) : null,
         kg: formatKg(seg.weight_kg),
         reps: String(seg.reps),
         placeholderKg: null,
@@ -127,7 +129,7 @@ export function buildRows(sets: LoggedSet[], previous: PreviousSet[], drafts: Dr
         parentSetId: row.id,
         segmentId: null,
         draftKey: d.key,
-        previousText: prevSeg ? `${formatKg(prevSeg.weightKg)} × ${prevSeg.reps}` : null,
+        previousText: prevSeg ? formatPerformance(exerciseType, prevSeg.weightKg, prevSeg.reps) : null,
         kg: d.kgText,
         reps: d.repsText,
         placeholderKg: d.placeholderKg,
@@ -157,7 +159,7 @@ export function buildRows(sets: LoggedSet[], previous: PreviousSet[], drafts: Dr
       badge: kindBadge(d.kind, number),
       setId: null,
       draftKey: d.key,
-      previousText: previousLabel(prev),
+      previousText: previousLabel(prev, exerciseType),
       previous: prev,
       kg: d.kgText,
       reps: d.repsText,

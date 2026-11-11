@@ -7,7 +7,8 @@
 // that tick commits.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { formatKg } from './finishSummary';
+import { formatPerformance } from './exerciseType';
+import type { ExerciseType } from '../../db/types';
 import type { PreviousSet, PreviousSegment } from './previousSets';
 
 /** Parse a typed number ("82.5", "82,5"). Blank or junk is null — never an implicit 0. */
@@ -41,9 +42,9 @@ export function resolveDraftNumbers(input: {
 }
 
 /** "100 × 8" for the Previous column; null when there is nothing to show. */
-export function previousLabel(prev: PreviousSet | null): string | null {
+export function previousLabel(prev: PreviousSet | null, exerciseType: ExerciseType = 'weight_reps'): string | null {
   if (!prev) return null;
-  const base = prev.weightKg === 0 ? `BW × ${prev.reps}` : `${formatKg(prev.weightKg)} × ${prev.reps}`;
+  const base = formatPerformance(exerciseType, prev.weightKg, prev.reps);
   return prev.segments.length > 0 ? `${base} +${prev.segments.length}` : base;
 }
 

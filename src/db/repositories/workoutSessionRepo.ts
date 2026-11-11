@@ -14,6 +14,7 @@ import type { Performance } from '../../lib/training/records';
 import type { PreviousSetInput } from '../../lib/training/previousSets';
 import type { WeekSet } from '../../lib/training/weekSummary';
 import { generateId } from '../../lib/ids';
+import { canLinkWithNext, linkWithNext as linkGroups, normalizeSupersetGroups, unlinkSlot as unlinkGroups } from '../../lib/training/supersets';
 
 // ─── exercise slots ─────────────────────────────────────────────────────
 
@@ -66,6 +67,7 @@ export async function removeSlot(db: Database, sessionId: string, exerciseId: st
   await db.runAsync('DELETE FROM workout_set WHERE session_id = ? AND exercise_id = ?', [sessionId, exerciseId]);
   await db.runAsync('DELETE FROM workout_session_exercise WHERE session_id = ? AND exercise_id = ?', [sessionId, exerciseId]);
   await compactPositions(db, sessionId);
+  await normalizeGroups(db, sessionId);
 }
 
 async function compactPositions(db: Database, sessionId: string): Promise<void> {
@@ -88,6 +90,52 @@ export async function moveSlot(db: Database, sessionId: string, exerciseId: stri
   await db.runAsync('UPDATE workout_session_exercise SET position = ? WHERE id = ?', [-1, slots[i].id]);
   await db.runAsync('UPDATE workout_session_exercise SET position = ? WHERE id = ?', [slots[i].position, slots[j].id]);
   await db.runAsync('UPDATE workout_session_exercise SET position = ? WHERE id = ?', [slots[j].position, slots[i].id]);
+  await normalizeGroups(db, sessionId);
+}
+
+// ─── supersets ──────────────────────────────────────────────────────────
+
+/** Re-apply the "contiguous, at least two" rule to a session's superset groups (lib/training/supersets.ts). */
+export async function normalizeGroups(db: Database, sessionId: string): Promise<void> {
+  const slots = await listSlots(db, sessionId);
+  const next = normalizeSupersetGroups(slots.map((s) => s.superset_group));
+  for (let i = 0; i < slots.length; i++) {
+    if (next[i] !== slots[i].superset_group) {
+      await db.runAsync('UPDATE workout_session_exercise SET superset_group = ? WHERE id = ?', [next[i], slots[i].id]);
+    }
+  }
+}
+
+async function writeGroups(db: Database, slots: WorkoutSessionExerciseRow[], groups: (number | null)[]): Promise<void> {
+  for (let i = 0; i < slots.length; i++) {
+    if (groups[i] !== slots[i].superset_group) {
+      await db.runAsync('UPDATE workout_session_exercise SET superset_group = ? WHERE id = ?', [groups[i], slots[i].id]);
+    }
+  }
+}
+
+/** Make an exercise and the one after it a superset (joins an existing group). A no-op for the last exercise or when already together. */
+export async function linkWithNext(db: Database, sessionId: string, exerciseId: string): Promise<void> {
+  const slots = await ensureSlots(db, sessionId);
+  const groups = slots.map((s) => s.superset_group);
+  const i = slots.findIndex((s) => s.exercise_id === exerciseId);
+  if (!canLinkWithNext(groups, i)) return;
+  await writeGroups(db, slots, linkGroups(groups, i));
+}
+
+/** Take an exercise out of its superset; a group left with one member dissolves. */
+export async function unlinkSuperset(db: Database, sessionId: string, exerciseId: string): Promise<void> {
+  const slots = await ensureSlots(db, sessionId);
+  const i = slots.findIndex((s) => s.exercise_id === exerciseId);
+  if (i < 0) return;
+  await writeGroups(
+    db,
+    slots,
+    unlinkGroups(
+      slots.map((s) => s.superset_group),
+      i
+    )
+  );
 }
 
 export async function setSlotNote(db: Database, sessionId: string, exerciseId: string, note: string | null): Promise<void> {
@@ -168,8 +216,8 @@ export async function repeatSession(
   );
   for (let i = 0; i < slots.length; i++) {
     await db.runAsync(
-      'INSERT INTO workout_session_exercise (id, session_id, exercise_id, position, note) VALUES (?, ?, ?, ?, NULL)',
-      [generateId('slot'), id, slots[i].exercise_id, i]
+      'INSERT INTO workout_session_exercise (id, session_id, exercise_id, position, note, superset_group) VALUES (?, ?, ?, ?, NULL, ?)',
+      [generateId('slot'), id, slots[i].exercise_id, i, slots[i].superset_group]
     );
   }
   const row = await db.getFirstAsync<WorkoutSessionRow>('SELECT * FROM workout_session WHERE id = ?', [id]);

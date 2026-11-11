@@ -16,14 +16,16 @@
 
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { colors, numeric, spacing, type } from '../lib/theme';
-import { surfaceCard } from '../lib/cardStyle';
+import { Card, ScreenHeader } from '../components/ui';
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <View style={styles.section}>
-      <Text style={styles.sectionTitle}>{title}</Text>
+    <Card style={styles.section}>
+      <Text style={styles.sectionTitle} accessibilityRole="header">
+        {title}
+      </Text>
       <View style={styles.card}>{children}</View>
-    </View>
+    </Card>
   );
 }
 
@@ -35,12 +37,11 @@ export function TdeeExplainerScreen() {
   return (
     <View style={styles.screen}>
       <ScrollView contentContainerStyle={styles.content}>
-        <Text style={styles.header}>How your TDEE number works</Text>
-        <Text style={styles.intro}>
-          The number on Today and Trends is a measurement of you specifically, built from what you&apos;ve actually
-          logged — not a formula, and not your watch. Here&apos;s why it works that way, and why it looks the way it
-          does at each stage.
-        </Text>
+        <ScreenHeader
+          title="How TDEE works"
+          subtitle="Built from what you've actually logged: not a formula, and not your watch."
+          style={styles.header}
+        />
 
         <Section title="Why it stops trusting the formula">
           <Body>
@@ -120,37 +121,28 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
   },
   content: {
-    padding: spacing.lg,
-    paddingBottom: spacing.xl,
+    paddingHorizontal: spacing.gutter,
+    paddingBottom: spacing.xxl,
   },
   header: {
-    ...type.h1,
-    color: colors.text,
+    paddingHorizontal: 0,
     marginBottom: spacing.sm,
-  },
-  intro: {
-    ...type.body,
-    color: colors.textSecondary,
-    lineHeight: 22,
-    marginBottom: spacing.lg,
   },
   section: {
-    marginBottom: spacing.lg,
+    marginBottom: spacing.md,
   },
   sectionTitle: {
-    ...type.sectionLabel,
-    color: colors.textTertiary,
-    marginBottom: spacing.sm,
+    ...type.h3,
+    color: colors.text,
+    marginBottom: spacing.cozy,
   },
   card: {
-    ...surfaceCard,
-    gap: spacing.sm,
+    gap: spacing.cozy,
   },
   body: {
     ...type.body,
     ...numeric,
     color: colors.textSecondary,
-    lineHeight: 21,
   },
   footer: {
     ...type.caption,

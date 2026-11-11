@@ -20,9 +20,9 @@ import { useCallback, useState } from 'react';
 import { Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { RootStackParamList } from '../lib/navigation';
-import { colors, numeric, radii, spacing, minTouchTarget, type } from '../lib/theme';
+import { colors, numeric, radii, spacing, type } from '../lib/theme';
+import { Button, ScreenHeader, SectionHeader } from '../components/ui';
 import { getDatabase } from '../lib/db';
 import { todayLocalISO } from '../lib/localDate';
 import * as supplementRepo from '../db/repositories/supplementRepo';
@@ -39,7 +39,6 @@ function hasMacros(s: SupplementRow): boolean {
 
 export function SupplementsScreen() {
   const navigation = useNavigation<Nav>();
-  const insets = useSafeAreaInsets();
   const today = todayLocalISO();
 
   const [dueToday, setDueToday] = useState<DueTodayItem[]>([]);
@@ -113,16 +112,21 @@ export function SupplementsScreen() {
   };
 
   return (
-    <View style={[styles.screen, { paddingTop: insets.top + spacing.md }]}>
+    <View style={styles.screen}>
       <FlatList
         data={allSupplements}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.listContent}
         ListHeaderComponent={
           <>
-            <Text style={styles.header}>Supplements</Text>
+            <ScreenHeader
+              title="Supplements"
+              subtitle="Tracked apart from your calories. Nothing reaches your food log unless you add it."
+              style={styles.header}
+              right={<Button label="Add" size="sm" onPress={() => navigation.navigate('SupplementForm')} accessibilityHint="Opens the supplement form" />}
+            />
 
-            <Text style={styles.sectionTitle}>Due today</Text>
+            <SectionHeader title="Due today" />
             {dueToday.length === 0 ? (
               <Text style={styles.emptyText}>Nothing scheduled today.</Text>
             ) : (
@@ -137,16 +141,7 @@ export function SupplementsScreen() {
               ))
             )}
 
-            <View style={styles.sectionSpacer} />
-            <Pressable
-              onPress={() => navigation.navigate('SupplementForm')}
-              style={({ pressed }) => [styles.addButton, pressed && styles.rowPressed]}
-              accessibilityRole="button"
-            >
-              <Text style={styles.addButtonText}>+ Add supplement</Text>
-            </Pressable>
-
-            <Text style={styles.sectionTitle}>All supplements</Text>
+            <SectionHeader title="All supplements" />
           </>
         }
         renderItem={({ item }) => (
@@ -196,9 +191,7 @@ function DueRow({
         </View>
       </Pressable>
       {onLogAsFood && (
-        <Pressable onPress={onLogAsFood} disabled={busy} style={({ pressed }) => [styles.logFoodButton, pressed && styles.rowPressed]}>
-          <Text style={styles.logFoodButtonText}>+ food</Text>
-        </Pressable>
+        <Button label="+ food" variant="ghost" size="sm" onPress={onLogAsFood} disabled={busy} style={styles.logFoodButton} />
       )}
     </View>
   );
@@ -227,9 +220,7 @@ function ManageRow({
           {archived ? ' · Archived' : ''}
         </Text>
       </Pressable>
-      <Pressable onPress={onToggleActive} disabled={busy} style={({ pressed }) => [styles.archiveButton, pressed && styles.rowPressed]}>
-        <Text style={styles.archiveButtonText}>{archived ? 'Reactivate' : 'Archive'}</Text>
-      </Pressable>
+      <Button label={archived ? 'Reactivate' : 'Archive'} variant="ghost" size="sm" onPress={onToggleActive} disabled={busy} style={styles.archiveButton} />
     </View>
   );
 }
@@ -240,22 +231,11 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
   },
   listContent: {
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.gutter,
     paddingBottom: spacing.xxl,
   },
   header: {
-    ...type.h1,
-    color: colors.text,
-    marginBottom: spacing.lg,
-  },
-  sectionTitle: {
-    ...type.sectionLabel,
-    color: colors.textTertiary,
-    marginTop: spacing.lg,
-    marginBottom: spacing.sm,
-  },
-  sectionSpacer: {
-    height: spacing.md,
+    paddingHorizontal: 0,
   },
   emptyText: {
     ...type.caption,
@@ -264,18 +244,17 @@ const styles = StyleSheet.create({
   dueRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: spacing.xs,
+    marginBottom: spacing.sm,
   },
   dueRowMain: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: colors.surface,
-    borderRadius: radii.md,
-    padding: spacing.md,
-    minHeight: minTouchTarget,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderRadius: radii.lg,
+    paddingVertical: spacing.cozy,
+    paddingHorizontal: spacing.md,
+    minHeight: 56,
   },
   rowPressed: {
     backgroundColor: colors.surfaceAlt,
@@ -283,9 +262,9 @@ const styles = StyleSheet.create({
   checkbox: {
     width: 22,
     height: 22,
-    borderRadius: radii.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderRadius: 7,
+    borderWidth: 1.5,
+    borderColor: colors.borderStrong,
     marginRight: spacing.md,
   },
   checkboxChecked: {
@@ -306,52 +285,26 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   logFoodButton: {
-    marginLeft: spacing.sm,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.sm,
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
-    borderRadius: radii.sm,
-  },
-  logFoodButtonText: {
-    ...type.caption,
-    color: colors.accent,
-  },
-  addButton: {
-    paddingVertical: spacing.sm,
-    marginBottom: spacing.sm,
-  },
-  addButtonText: {
-    ...type.body,
-    color: colors.accent,
+    marginLeft: spacing.xs,
   },
   manageRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: spacing.xs,
+    marginBottom: spacing.sm,
   },
   manageRowMain: {
     flex: 1,
     backgroundColor: colors.surface,
-    borderRadius: radii.md,
-    padding: spacing.md,
-    minHeight: minTouchTarget,
+    borderRadius: radii.lg,
+    paddingVertical: spacing.cozy,
+    paddingHorizontal: spacing.md,
+    minHeight: 56,
     justifyContent: 'center',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
   },
   archivedText: {
     color: colors.textTertiary,
   },
   archiveButton: {
-    marginLeft: spacing.sm,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.sm,
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
-  },
-  archiveButtonText: {
-    ...type.caption,
-    color: colors.textSecondary,
+    marginLeft: spacing.xs,
   },
 });

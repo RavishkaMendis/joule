@@ -17,6 +17,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, numeric, radii, spacing, type } from '../lib/theme';
+import { Button } from '../components/ui';
 import { getDatabase } from '../lib/db';
 import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
 import * as supplementRepo from '../db/repositories/supplementRepo';
@@ -237,24 +238,15 @@ export function SupplementFormScreen() {
         />
 
         <View style={styles.actions}>
-          {isEditing && (
-            <Pressable onPress={handleDelete} style={styles.deleteButton} accessibilityRole="button">
-              <Text style={styles.deleteText}>Delete</Text>
-            </Pressable>
-          )}
-          <View style={styles.actionsRight}>
-            <Pressable onPress={() => navigation.goBack()} style={styles.cancelButton} accessibilityRole="button">
-              <Text style={styles.cancelText}>Cancel</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => void handleSave()}
-              disabled={!canSave || saving}
-              style={[styles.saveButton, (!canSave || saving) && styles.saveButtonDisabled]}
-              accessibilityRole="button"
-            >
-              <Text style={styles.saveText}>{saving ? 'Saving…' : 'Save'}</Text>
-            </Pressable>
-          </View>
+          <Button
+            label="Save"
+            onPress={() => void handleSave()}
+            loading={saving}
+            disabled={!canSave}
+            fullWidth
+          />
+          <Button label="Cancel" variant="secondary" onPress={() => navigation.goBack()} disabled={saving} fullWidth />
+          {isEditing ? <Button label="Delete supplement" variant="ghost" onPress={handleDelete} disabled={saving} fullWidth /> : null}
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -285,10 +277,11 @@ const styles = StyleSheet.create({
     margin: spacing.lg,
   },
   content: {
-    padding: spacing.lg,
+    paddingHorizontal: spacing.gutter,
+    paddingVertical: spacing.lg,
   },
   title: {
-    ...type.h2,
+    ...type.title,
     color: colors.text,
     marginBottom: spacing.lg,
   },
@@ -306,12 +299,11 @@ const styles = StyleSheet.create({
   textInput: {
     ...type.body,
     color: colors.text,
-    backgroundColor: colors.surface,
-    borderRadius: radii.sm,
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radii.btn,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    minHeight: 52,
   },
   numericTextInput: {
     ...numeric,
@@ -335,59 +327,26 @@ const styles = StyleSheet.create({
   chip: {
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
+    minHeight: 44,
+    justifyContent: 'center',
     borderRadius: radii.pill,
+    backgroundColor: colors.surface,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
   },
   chipActive: {
-    backgroundColor: colors.accent,
+    backgroundColor: colors.accentSubtle,
     borderColor: colors.accent,
   },
   chipText: {
-    ...type.caption,
+    ...type.label,
     color: colors.textSecondary,
   },
   chipTextActive: {
-    color: colors.background,
+    color: colors.text,
   },
   actions: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
     marginTop: spacing.xl,
-  },
-  actionsRight: {
-    flexDirection: 'row',
     gap: spacing.sm,
-  },
-  deleteButton: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-  },
-  deleteText: {
-    ...type.body,
-    color: colors.textSecondary,
-  },
-  cancelButton: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: radii.sm,
-  },
-  cancelText: {
-    ...type.body,
-    color: colors.textSecondary,
-  },
-  saveButton: {
-    backgroundColor: colors.accent,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.sm,
-    borderRadius: radii.sm,
-  },
-  saveButtonDisabled: {
-    opacity: 0.4,
-  },
-  saveText: {
-    ...type.bodyStrong,
-    color: colors.background,
   },
 });

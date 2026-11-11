@@ -78,6 +78,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../lib/navigation';
 import { SCREEN_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
 import { colors, numeric, radii, spacing, type, minTouchTarget } from '../lib/theme';
+import { Button, ScreenHeader } from '../components/ui';
 import { getDatabase } from '../lib/db';
 import { todayLocalISO } from '../lib/localDate';
 import { inTransaction } from '../lib/transaction';
@@ -349,9 +350,11 @@ export function ProfileScreen() {
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
       >
-        <Text style={styles.intro}>
-          Everything here is what you told Joule when you started. Change what&apos;s changed — nothing else moves.
-        </Text>
+        <ScreenHeader
+          title="Your details"
+          subtitle="What you told Joule when you started. Change what's changed; nothing else moves."
+          style={styles.header}
+        />
 
         <Text style={styles.sectionTitle}>About you</Text>
 
@@ -438,14 +441,7 @@ export function ProfileScreen() {
         )}
 
         <View style={styles.actions}>
-          <Pressable
-            onPress={() => void handleSave()}
-            disabled={busy}
-            style={[styles.saveButton, busy && styles.saveButtonDisabled]}
-            accessibilityRole="button"
-          >
-            <Text style={styles.saveText}>{busy ? 'Saving…' : 'Save details'}</Text>
-          </Pressable>
+          <Button label="Save details" onPress={() => void handleSave()} loading={busy} fullWidth />
           <Text style={styles.saveHint}>
             You&apos;ll be asked whether to recalculate your calorie target now or leave it until the next check-in.
           </Text>
@@ -551,23 +547,20 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
   },
   content: {
-    padding: spacing.lg,
+    paddingHorizontal: spacing.gutter,
     paddingBottom: spacing.xxl,
   },
+  header: { paddingHorizontal: 0, marginBottom: spacing.sm },
   loadingText: {
     ...type.caption,
     color: colors.textTertiary,
-    padding: spacing.lg,
-  },
-  intro: {
-    ...type.body,
-    color: colors.text,
+    padding: spacing.gutter,
   },
   sectionTitle: {
     ...type.sectionLabel,
     color: colors.textTertiary,
     marginTop: spacing.xl,
-    marginBottom: spacing.sm,
+    marginBottom: spacing.xs,
   },
   row: {
     flexDirection: 'row',
@@ -593,12 +586,12 @@ const styles = StyleSheet.create({
     ...numeric,
     flex: 1,
     color: colors.text,
-    backgroundColor: colors.surface,
+    backgroundColor: colors.surfaceAlt,
     borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radii.md,
+    borderColor: 'transparent',
+    borderRadius: radii.btn,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
+    minHeight: 52,
   },
   inputInvalid: {
     // Neutral, not alarming — an unparseable field is "not a number yet",
@@ -638,6 +631,7 @@ const styles = StyleSheet.create({
     minHeight: minTouchTarget,
     justifyContent: 'center',
     borderRadius: radii.pill,
+    backgroundColor: colors.surface,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
   },
@@ -646,12 +640,13 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.md,
     minHeight: minTouchTarget,
     justifyContent: 'center',
-    borderRadius: radii.md,
+    borderRadius: radii.btn,
+    backgroundColor: colors.surface,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
   },
   choiceChipActive: {
-    backgroundColor: colors.surfaceAlt,
+    backgroundColor: colors.accentSubtle,
     borderColor: colors.accent,
   },
   choiceChipText: {
@@ -668,19 +663,6 @@ const styles = StyleSheet.create({
   },
   actions: {
     marginTop: spacing.xxl,
-  },
-  saveButton: {
-    backgroundColor: colors.accent,
-    borderRadius: radii.md,
-    paddingVertical: spacing.md,
-    alignItems: 'center',
-  },
-  saveButtonDisabled: {
-    backgroundColor: colors.surfaceAlt,
-  },
-  saveText: {
-    ...type.bodyStrong,
-    color: colors.background,
   },
   saveHint: {
     ...type.caption,

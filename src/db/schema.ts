@@ -1171,3 +1171,79 @@ CREATE TABLE IF NOT EXISTS coach_setting (
   value  TEXT NOT NULL
 );
 `;
+
+// ═══════════════════════════════════════════════════════════════════════
+// SCHEMA V13 — the workout logger's missing pieces: routines, supersets,
+// editable duration, richer custom exercises, and drafts that survive the
+// app being killed.
+//
+//   workout_session.ended_at          — when the workout ended (epoch ms).
+//                                        NULL for every older session and for
+//                                        one never finished through the
+//                                        summary screen; the finish screen
+//                                        lets the owner edit it, so a duration
+//                                        is now stored rather than inferred.
+//   workout_session_exercise.superset_group
+//                                      — slots sharing the same non-NULL value
+//                                        (and adjacent in `position`) form a
+//                                        superset. NULL = not in one. The app
+//                                        re-normalises after every move/remove
+//                                        so a group is always >= 2 contiguous
+//                                        slots (lib/training/supersets.ts).
+//   exercise.secondary_muscles         — comma-separated ExerciseCategory tags,
+//                                        NULL = none. Display only: set
+//                                        counting stays on the primary group.
+//   exercise.exercise_type             — weight_reps | bodyweight_reps |
+//                                        weighted_bodyweight | duration. For
+//                                        'duration' `workout_set.reps` holds
+//                                        SECONDS (weight stays 0), so volume
+//                                        is 0 by construction.
+//   routine / routine_exercise         — the owner's own saved workouts: a name
+//                                        and an ordered list of exercises with
+//                                        their superset grouping. NOT the v7
+//                                        program tables: those are a three-level
+//                                        program → day → prescription model with
+//                                        a CHECK that every row carries a rep
+//                                        range or AMRAP, which a "save what I
+//                                        just did" routine has no values for.
+//                                        A routine holds no sets or numbers —
+//                                        last time's weights arrive as the
+//                                        usual greyed placeholders.
+//   workout_session_draft              — one JSON blob per session holding the
+//                                        typed-but-unticked rows, so they
+//                                        survive a kill. Ephemeral by nature.
+//
+// Training-side only: never read by src/engine, nothing here is written to
+// day_intake/weight_log.
+// ═══════════════════════════════════════════════════════════════════════
+export const SCHEMA_V13_SQL = `
+ALTER TABLE workout_session ADD COLUMN ended_at INTEGER;
+ALTER TABLE workout_session_exercise ADD COLUMN superset_group INTEGER;
+ALTER TABLE exercise ADD COLUMN secondary_muscles TEXT;
+ALTER TABLE exercise ADD COLUMN exercise_type TEXT NOT NULL DEFAULT 'weight_reps';
+
+CREATE TABLE IF NOT EXISTS routine (
+  id            TEXT PRIMARY KEY,
+  name          TEXT NOT NULL,
+  created_at    INTEGER NOT NULL,
+  last_used_at  INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS routine_exercise (
+  id              TEXT PRIMARY KEY,
+  routine_id      TEXT NOT NULL REFERENCES routine(id) ON DELETE CASCADE,
+  exercise_id     TEXT NOT NULL REFERENCES exercise(id),
+  position        INTEGER NOT NULL,
+  superset_group  INTEGER,
+  UNIQUE (routine_id, exercise_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_routine_exercise_routine ON routine_exercise (routine_id, position);
+CREATE INDEX IF NOT EXISTS idx_routine_exercise_exercise ON routine_exercise (exercise_id);
+
+CREATE TABLE IF NOT EXISTS workout_session_draft (
+  session_id  TEXT PRIMARY KEY REFERENCES workout_session(id) ON DELETE CASCADE,
+  payload     TEXT NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+`;

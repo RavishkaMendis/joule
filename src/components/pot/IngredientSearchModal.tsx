@@ -23,8 +23,10 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { colors, minTouchTarget, numeric, radii, spacing, type } from '../../lib/theme';
+import { ActivityIndicator, KeyboardAvoidingView, Modal, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { colors, numeric, radii, spacing, type } from '../../lib/theme';
+import { MODAL_KEYBOARD_BEHAVIOR } from '../../lib/keyboardBehavior';
+import { Button, ListRow } from '../ui';
 import { getDatabase } from '../../lib/db';
 import { searchLocal, searchRemote } from '../../lib/foodSources/searchCascade';
 import type { SavedFoodRow } from '../../db/types';
@@ -225,9 +227,13 @@ export function IngredientSearchModal({ visible, onClose, onPick, onManualEntry 
   const showEmptyState = query.trim().length > 0 && !hasAnyResults && offStatus !== 'loading';
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={handleClose} transparent>
-      <View style={styles.backdrop}>
+    <Modal visible={visible} animationType="slide" onRequestClose={handleClose} transparent statusBarTranslucent>
+      {/* A Modal is its own native window, so the app-level keyboard setting never
+          reaches it: without this the grams field (autoFocus, bottom sheet) sits
+          under the keypad. See src/lib/keyboardBehavior.ts. */}
+      <KeyboardAvoidingView style={styles.backdrop} behavior={MODAL_KEYBOARD_BEHAVIOR}>
         <View style={styles.sheet}>
+          <View style={styles.grabber} />
           {selected ? (
             <>
               <Text style={styles.title}>{selected.name}</Text>
@@ -250,17 +256,8 @@ export function IngredientSearchModal({ visible, onClose, onPick, onManualEntry 
                 </Text>
               )}
               <View style={styles.actions}>
-                <Pressable onPress={() => setSelected(null)} style={styles.secondaryButton} accessibilityRole="button">
-                  <Text style={styles.secondaryText}>Back to search</Text>
-                </Pressable>
-                <Pressable
-                  onPress={handleAdd}
-                  disabled={!canAdd}
-                  style={[styles.primaryButton, !canAdd && styles.primaryButtonDisabled]}
-                  accessibilityRole="button"
-                >
-                  <Text style={styles.primaryText}>Add ingredient</Text>
-                </Pressable>
+                <Button label="Back to search" variant="ghost" onPress={() => setSelected(null)} />
+                <Button label="Add ingredient" onPress={handleAdd} disabled={!canAdd} style={styles.addButton} />
               </View>
             </>
           ) : (
@@ -294,21 +291,19 @@ export function IngredientSearchModal({ visible, onClose, onPick, onManualEntry 
                   (a homemade spice mix, a local butcher's cut), and the
                   user shouldn't have to cancel out and retype the name. */}
               {query.trim().length > 0 && (
-                <Pressable
+                <Button
+                  label={`Can’t find it? Add “${query.trim()}” manually`}
+                  variant="secondary"
+                  size="sm"
                   onPress={handleManualEntry}
-                  style={({ pressed }) => [styles.manualEntryLink, pressed && styles.manualEntryLinkPressed]}
-                  accessibilityRole="button"
-                >
-                  <Text style={styles.manualEntryLinkText}>Can&apos;t find it? Add &ldquo;{query.trim()}&rdquo; manually</Text>
-                </Pressable>
+                  fullWidth
+                />
               )}
-              <Pressable onPress={handleClose} style={styles.secondaryButton} accessibilityRole="button">
-                <Text style={styles.secondaryText}>Cancel</Text>
-              </Pressable>
+              <Button label="Cancel" variant="ghost" onPress={handleClose} fullWidth />
             </>
           )}
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -341,17 +336,13 @@ function ResultGroup({
       </View>
       {errorText && <Text style={styles.resultsError}>{errorText}</Text>}
       {rows.slice(0, 6).map((row) => (
-        <Pressable
+        <ListRow
           key={row.key}
+          title={row.name}
+          subtitle={`${Math.round(row.per100g.kcal)} kcal/100g`}
+          divider
           onPress={() => onPick(row)}
-          style={({ pressed }) => [styles.resultRow, pressed && styles.resultRowPressed]}
-          accessibilityRole="button"
-        >
-          <View style={styles.resultTextGroup}>
-            <Text style={styles.resultName}>{row.name}</Text>
-            <Text style={styles.resultMeta}>{Math.round(row.per100g.kcal)} kcal/100g</Text>
-          </View>
-        </Pressable>
+        />
       ))}
     </View>
   );
@@ -382,14 +373,25 @@ const styles = StyleSheet.create({
     marginBottom: spacing.xs,
   },
   sheet: {
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: radii.lg,
-    borderTopRightRadius: radii.lg,
-    padding: spacing.lg,
+    backgroundColor: colors.surfaceRaised,
+    borderTopLeftRadius: radii.xl,
+    borderTopRightRadius: radii.xl,
+    paddingHorizontal: spacing.gutter,
+    paddingTop: spacing.sm,
+    paddingBottom: spacing.lg,
     maxHeight: '80%',
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
   },
+  grabber: {
+    alignSelf: 'center',
+    width: 36,
+    height: 4,
+    borderRadius: radii.pill,
+    backgroundColor: colors.borderStrong,
+    marginBottom: spacing.md,
+  },
+  addButton: { minWidth: 160 },
   title: {
     ...type.h2,
     color: colors.text,
@@ -404,48 +406,18 @@ const styles = StyleSheet.create({
     ...type.body,
     color: colors.text,
     backgroundColor: colors.surfaceAlt,
-    borderRadius: radii.sm,
+    borderRadius: radii.btn,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
+    minHeight: 48,
     marginBottom: spacing.sm,
   },
   list: {
     marginBottom: spacing.sm,
   },
-  resultRow: {
-    paddingVertical: spacing.sm,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
-  },
-  resultRowPressed: {
-    backgroundColor: colors.surfaceAlt,
-  },
-  resultTextGroup: {},
-  resultName: {
-    ...type.body,
-    color: colors.text,
-  },
-  resultMeta: {
-    ...type.small,
-    ...numeric,
-    color: colors.textTertiary,
-    marginTop: 2,
-  },
   emptyText: {
     ...type.body,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
     paddingVertical: spacing.md,
-  },
-  manualEntryLink: {
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
-  },
-  manualEntryLinkPressed: {
-    opacity: 0.7,
-  },
-  manualEntryLinkText: {
-    ...type.body,
-    color: colors.accent,
   },
   gramsRow: {
     flexDirection: 'row',
@@ -456,8 +428,8 @@ const styles = StyleSheet.create({
     ...type.display,
     ...numeric,
     color: colors.text,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
+    borderBottomWidth: 2,
+    borderBottomColor: colors.accent,
     minWidth: 120,
     paddingVertical: spacing.xs,
   },
@@ -476,29 +448,5 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
     gap: spacing.sm,
     marginTop: spacing.xl,
-  },
-  secondaryButton: {
-    minHeight: minTouchTarget,
-    paddingHorizontal: spacing.md,
-    justifyContent: 'center',
-    borderRadius: radii.sm,
-  },
-  secondaryText: {
-    ...type.body,
-    color: colors.textSecondary,
-  },
-  primaryButton: {
-    minHeight: minTouchTarget,
-    backgroundColor: colors.accent,
-    paddingHorizontal: spacing.lg,
-    justifyContent: 'center',
-    borderRadius: radii.sm,
-  },
-  primaryButtonDisabled: {
-    opacity: 0.4,
-  },
-  primaryText: {
-    ...type.bodyStrong,
-    color: colors.background,
   },
 });

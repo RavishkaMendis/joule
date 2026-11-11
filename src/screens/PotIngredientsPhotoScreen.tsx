@@ -36,6 +36,7 @@ import { downsizedBase64 } from '../lib/ai/imagePrep';
 import { describeAiFailure } from '../lib/captureJobs/jobReducer';
 import { generateId } from '../lib/ids';
 import { pendingEntryToDraftParam } from '../lib/potActions';
+import { Button } from '../components/ui';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'PotIngredientsPhoto'>;
 type Route = RouteProp<RootStackParamList, 'PotIngredientsPhoto'>;
@@ -151,9 +152,7 @@ export function PotIngredientsPhotoScreen() {
       <View style={[styles.statusScreen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
         <Text style={styles.statusTitle}>Ingredient photo unavailable</Text>
         <Text style={styles.statusMessage}>{AI_UNAVAILABLE_MESSAGE}</Text>
-        <Pressable onPress={backToPotCreate} style={styles.statusButton} accessibilityRole="button">
-          <Text style={styles.statusButtonText}>Back to manual entry</Text>
-        </Pressable>
+        <Button label="Back to manual entry" onPress={backToPotCreate} fullWidth />
       </View>
     );
   }
@@ -179,16 +178,8 @@ export function PotIngredientsPhotoScreen() {
       <View style={[styles.statusScreen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
         <Text style={styles.statusTitle}>Couldn&apos;t read that photo</Text>
         <Text style={styles.statusMessage}>{phase.message}</Text>
-        <Pressable
-          onPress={() => setPhase({ phase: 'review', uri: phase.uri, base64: phase.base64 })}
-          style={styles.statusButton}
-          accessibilityRole="button"
-        >
-          <Text style={styles.statusButtonText}>Try again</Text>
-        </Pressable>
-        <Pressable onPress={backToPotCreate} style={styles.statusButtonSecondary} accessibilityRole="button">
-          <Text style={styles.statusButtonSecondaryText}>Add ingredients manually instead</Text>
-        </Pressable>
+        <Button label="Try again" onPress={() => setPhase({ phase: 'review', uri: phase.uri, base64: phase.base64 })} fullWidth />
+        <Button label="Add ingredients manually instead" variant="ghost" onPress={backToPotCreate} fullWidth />
       </View>
     );
   }
@@ -222,16 +213,8 @@ export function PotIngredientsPhotoScreen() {
             maxLength={300}
             accessibilityLabel="Note about this photo"
           />
-          <Pressable
-            onPress={() => void analyse(reviewPhase.uri, reviewPhase.base64)}
-            style={styles.statusButton}
-            accessibilityRole="button"
-          >
-            <Text style={styles.statusButtonText}>Analyse</Text>
-          </Pressable>
-          <Pressable onPress={() => setPhase({ phase: 'camera' })} style={styles.statusButtonSecondary} accessibilityRole="button">
-            <Text style={styles.statusButtonSecondaryText}>Retake</Text>
-          </Pressable>
+          <Button label="Analyse" onPress={() => void analyse(reviewPhase.uri, reviewPhase.base64)} fullWidth />
+          <Button label="Retake" variant="ghost" onPress={() => setPhase({ phase: 'camera' })} fullWidth />
         </ScrollView>
       </KeyboardAvoidingView>
     );
@@ -251,16 +234,10 @@ export function PotIngredientsPhotoScreen() {
             : 'Camera permission was denied. You can still pick a photo from your gallery, or add ingredients manually.'}
         </Text>
         {cameraPermission.canAskAgain && (
-          <Pressable onPress={() => void requestCameraPermission()} style={styles.statusButton} accessibilityRole="button">
-            <Text style={styles.statusButtonText}>Grant camera access</Text>
-          </Pressable>
+          <Button label="Grant camera access" onPress={() => void requestCameraPermission()} fullWidth />
         )}
-        <Pressable onPress={() => void pickFromGallery()} style={styles.statusButtonSecondary} accessibilityRole="button">
-          <Text style={styles.statusButtonSecondaryText}>Pick from gallery instead</Text>
-        </Pressable>
-        <Pressable onPress={backToPotCreate} style={styles.statusButtonSecondary} accessibilityRole="button">
-          <Text style={styles.statusButtonSecondaryText}>Add ingredients manually instead</Text>
-        </Pressable>
+        <Button label="Pick from gallery instead" variant="ghost" onPress={() => void pickFromGallery()} fullWidth />
+        <Button label="Add ingredients manually instead" variant="ghost" onPress={backToPotCreate} fullWidth />
       </View>
     );
   }
@@ -304,7 +281,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
   },
   hintPill: {
-    backgroundColor: colors.overlay,
+    backgroundColor: colors.cameraScrim,
     borderRadius: radii.pill,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
@@ -339,9 +316,9 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderRadius: radii.md,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderColor: colors.borderStrong,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
+    paddingVertical: spacing.cozy,
     minHeight: minTouchTarget * 2,
     maxHeight: 140,
     textAlignVertical: 'top',
@@ -384,7 +361,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.gutter,
     gap: spacing.md,
   },
   statusTitle: {
@@ -396,25 +373,5 @@ const styles = StyleSheet.create({
     ...type.body,
     color: colors.textSecondary,
     textAlign: 'center',
-  },
-  statusButton: {
-    minHeight: minTouchTarget,
-    backgroundColor: colors.accent,
-    borderRadius: radii.sm,
-    paddingHorizontal: spacing.lg,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  statusButtonText: {
-    ...type.bodyStrong,
-    color: colors.background,
-  },
-  statusButtonSecondary: {
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
-  },
-  statusButtonSecondaryText: {
-    ...type.body,
-    color: colors.accent,
   },
 });

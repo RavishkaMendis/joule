@@ -9,15 +9,16 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../lib/navigation';
 import { SCREEN_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
-import { colors, minTouchTarget, radii, spacing, type } from '../lib/theme';
+import { colors, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
 import * as foodRepo from '../db/repositories/foodRepo';
 import { FoodBasisFields } from '../components/FoodBasisFields';
+import { Button, Card } from '../components/ui';
 import {
   basisFromTexts,
   deleteSavedFoodById,
@@ -93,20 +94,15 @@ export function SavedFoodEditScreen() {
   return (
     <KeyboardAvoidingView style={styles.screen} behavior={SCREEN_KEYBOARD_BEHAVIOR}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <FoodBasisFields value={texts} onChange={setTexts} gramsLabel="Default serving (g)" />
+        <Card>
+          <FoodBasisFields value={texts} onChange={setTexts} gramsLabel="Default serving (g)" />
+        </Card>
         <Text style={styles.note}>Changes apply to future servings only. Anything you already logged keeps the numbers it was logged with.</Text>
         {problem && <Text style={styles.problem}>{problem}</Text>}
-        <Pressable
-          onPress={() => void handleSave()}
-          disabled={saving || problem !== null}
-          style={[styles.primary, (saving || problem !== null) && styles.disabled]}
-          accessibilityRole="button"
-        >
-          <Text style={styles.primaryText}>Save</Text>
-        </Pressable>
-        <Pressable onPress={handleDelete} style={styles.secondary} accessibilityRole="button">
-          <Text style={styles.secondaryText}>Delete saved food</Text>
-        </Pressable>
+        <View style={styles.actions}>
+          <Button label="Save" onPress={() => void handleSave()} loading={saving} disabled={problem !== null} fullWidth />
+          <Button label="Delete saved food" variant="ghost" onPress={handleDelete} fullWidth />
+        </View>
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -114,28 +110,8 @@ export function SavedFoodEditScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
-  content: { padding: spacing.lg, paddingBottom: 96 },
-  note: { ...type.caption, color: colors.textSecondary, marginTop: spacing.lg },
-  problem: { ...type.caption, color: colors.text, marginTop: spacing.md },
-  primary: {
-    backgroundColor: colors.accent,
-    borderRadius: radii.md,
-    minHeight: minTouchTarget,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: spacing.xl,
-  },
-  primaryText: { ...type.bodyStrong, color: colors.background },
-  secondary: {
-    backgroundColor: colors.surfaceAlt,
-    borderRadius: radii.md,
-    minHeight: minTouchTarget,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: spacing.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  secondaryText: { ...type.body, color: colors.text },
-  disabled: { opacity: 0.4 },
+  content: { padding: spacing.gutter, paddingBottom: 96 },
+  note: { ...type.caption, color: colors.textSecondary, marginTop: spacing.md, paddingHorizontal: spacing.xs },
+  problem: { ...type.caption, color: colors.text, marginTop: spacing.md, paddingHorizontal: spacing.xs },
+  actions: { marginTop: spacing.xl, gap: spacing.sm },
 });

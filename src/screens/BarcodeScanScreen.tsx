@@ -93,12 +93,14 @@
 import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
+import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useFocusEffect, useRoute } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
-import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
+import { colors, fonts, numeric, radii, spacing, type } from '../lib/theme';
+import * as haptics from '../lib/haptics';
 import { getDatabase } from '../lib/db';
 import { resolveCaptureDate } from '../lib/dateNav';
 import { lookupByBarcode, describeCascadeMiss, type CascadeMissReason } from '../lib/foodSources/lookupCascade';
@@ -109,6 +111,7 @@ import type { PendingEntry } from '../lib/pendingEntry';
 import { CaptureHint } from '../components/capture/CaptureHint';
 import { CaptureStatusScreen } from '../components/capture/CaptureStatusScreen';
 import { CaptureDateBanner } from '../components/capture/CaptureDateBanner';
+import { Button, Card } from '../components/ui';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 type Route = RouteProp<RootStackParamList, 'BarcodeScan'>;
@@ -284,6 +287,7 @@ export function BarcodeScanScreen() {
 
       if (outcome.ok) {
         const id = appendToBasket(outcome.entry);
+        haptics.success();
         showJustAdded(id, outcome.entry.name);
         setState({ phase: 'scanning' });
         return;
@@ -426,10 +430,13 @@ export function BarcodeScanScreen() {
 
           {justAdded && (
             <View style={styles.justAddedPill} accessibilityLiveRegion="polite">
-              <Text style={styles.justAddedText}>Added — {justAdded.name}</Text>
+              <Ionicons name="checkmark-circle" size={18} color={colors.accent} />
+              <Text style={styles.justAddedText} numberOfLines={1}>
+                Added — {justAdded.name}
+              </Text>
               {/* "Obvious undo for the item just added" (task brief, BUG 3) —
                   scoped to this exact item's id, not "whatever's last". */}
-              <Pressable onPress={undoJustAdded} hitSlop={8} accessibilityRole="button" accessibilityLabel={`Undo adding ${justAdded.name}`}>
+              <Pressable onPress={undoJustAdded} hitSlop={12} accessibilityRole="button" accessibilityLabel={`Undo adding ${justAdded.name}`}>
                 <Text style={styles.justAddedUndoText}>Undo</Text>
               </Pressable>
             </View>
@@ -442,8 +449,8 @@ export function BarcodeScanScreen() {
               accessibilityRole="button"
             >
               <Text style={styles.missBannerText}>{missBanner.message} Scan the label instead →</Text>
-              <Pressable onPress={() => setMissBanner(null)} hitSlop={8} accessibilityRole="button" accessibilityLabel="Dismiss">
-                <Text style={styles.missBannerDismiss}>{'✕'}</Text>
+              <Pressable onPress={() => setMissBanner(null)} hitSlop={12} accessibilityRole="button" accessibilityLabel="Dismiss">
+                <Ionicons name="close" size={18} color={colors.textSecondary} />
               </Pressable>
             </Pressable>
           )}
@@ -469,7 +476,7 @@ export function BarcodeScanScreen() {
               collected. Rendered ONLY once something has been scanned, so a
               fresh camera view looks exactly as it always did. */}
           {basket.length > 0 && (
-            <View style={styles.basketCard}>
+            <Card raised style={styles.basketCard}>
               {/* Per-item remove (BUG 3 fix, "doesn't let me remove one") —
                   keyed and removed by the item's stable `id`, never by its
                   position in this slice, so removing an item is always
@@ -482,33 +489,30 @@ export function BarcodeScanScreen() {
                   </Text>
                   <Pressable
                     onPress={() => handleRemoveBasketItem(item.id)}
-                    hitSlop={8}
+                    hitSlop={12}
                     accessibilityRole="button"
                     accessibilityLabel={`Remove ${item.entry.name}`}
                   >
-                    <Text style={styles.basketItemRemove}>{'✕'}</Text>
+                    <Ionicons name="close" size={18} color={colors.textSecondary} />
                   </Pressable>
                 </View>
               ))}
               {basket.length > 3 && <Text style={styles.basketMoreText}>+{basket.length - 3} more</Text>}
-              <Pressable
+              <Button
+                label={`Done (${basket.length})`}
                 onPress={openBasketForConfirm}
-                accessibilityRole="button"
-                accessibilityLabel={`Done, review ${basket.length} scanned item${basket.length === 1 ? '' : 's'}, ${basketKcal} kcal total`}
-                style={({ pressed }) => [styles.doneButton, pressed && styles.doneButtonPressed]}
-              >
-                <Text style={styles.doneButtonText}>Done ({basket.length})</Text>
-              </Pressable>
-            </View>
+                accessibilityHint={`Review ${basket.length} scanned item${basket.length === 1 ? '' : 's'}, ${basketKcal} kcal total`}
+                fullWidth
+                style={styles.doneButton}
+              />
+            </Card>
           )}
 
           {/* Matches the other two capture screens' single quiet centred
               manual-entry line (CaptureControlBar's manual link), without
               pulling in the full control bar — shutter/gallery make no
               sense for a passive barcode scan. */}
-          <Pressable onPress={goToManualEntry} style={styles.manualEntryButton} accessibilityRole="button" hitSlop={8}>
-            <Text style={styles.manualEntryText}>Enter manually instead</Text>
-          </Pressable>
+          <Button label="Enter manually instead" variant="ghost" size="sm" onPress={goToManualEntry} style={styles.manualEntryButton} />
         </View>
       </View>
     </View>
@@ -523,7 +527,7 @@ const styles = StyleSheet.create({
   overlay: {
     flex: 1,
     alignItems: 'center',
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.gutter,
   },
   // Centres the reticle (+ its attached feedback) in whatever vertical
   // space is left once the top/bottom safe-area padding and the bottom
@@ -543,50 +547,47 @@ const styles = StyleSheet.create({
     height: 160,
     borderWidth: 2,
     borderColor: colors.accent,
-    borderRadius: 10,
+    borderRadius: radii.md,
   },
   justAddedPill: {
     marginTop: spacing.md,
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
-    backgroundColor: colors.surfaceAlt,
+    maxWidth: '100%',
+    backgroundColor: colors.surfaceRaised,
     borderRadius: radii.pill,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.xs,
+    paddingVertical: spacing.sm,
   },
   justAddedText: {
-    ...type.caption,
-    color: colors.accent,
-    fontWeight: '600',
+    ...type.label,
+    color: colors.text,
+    flexShrink: 1,
   },
   justAddedUndoText: {
-    ...type.caption,
-    color: colors.textSecondary,
-    textDecorationLine: 'underline',
+    ...type.label,
+    fontFamily: fonts.semibold,
+    color: colors.accent,
   },
   missBanner: {
     marginTop: spacing.md,
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
-    backgroundColor: colors.surfaceAlt,
-    borderRadius: radii.sm,
+    backgroundColor: colors.surfaceRaised,
+    borderRadius: radii.md,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
+    paddingVertical: spacing.cozy,
     maxWidth: '100%',
   },
   missBannerPressed: {
-    backgroundColor: colors.border,
+    backgroundColor: colors.surfaceAlt,
   },
   missBannerText: {
     ...type.caption,
     color: colors.accent,
     flexShrink: 1,
-  },
-  missBannerDismiss: {
-    ...type.caption,
-    color: colors.textSecondary,
   },
   lookingUpRow: {
     flexDirection: 'row',
@@ -595,13 +596,8 @@ const styles = StyleSheet.create({
   },
   basketCard: {
     width: '100%',
-    backgroundColor: colors.surface,
-    borderRadius: radii.md,
-    padding: spacing.md,
     marginTop: spacing.md,
     gap: spacing.xs,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
   },
   basketItemRow: {
     flexDirection: 'row',
@@ -610,43 +606,19 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   basketItemText: {
-    ...type.caption,
+    ...type.bodySm,
     ...numeric,
     color: colors.text,
     flexShrink: 1,
   },
-  basketItemRemove: {
-    ...type.caption,
-    color: colors.textTertiary,
-  },
   basketMoreText: {
     ...type.small,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
   },
   doneButton: {
-    minHeight: minTouchTarget,
-    backgroundColor: colors.accent,
-    borderRadius: radii.sm,
-    alignItems: 'center',
-    justifyContent: 'center',
     marginTop: spacing.sm,
   },
-  doneButtonPressed: {
-    opacity: 0.85,
-  },
-  doneButtonText: {
-    ...type.bodyStrong,
-    ...numeric,
-    color: colors.background,
-  },
   manualEntryButton: {
-    minHeight: minTouchTarget,
-    paddingHorizontal: spacing.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  manualEntryText: {
-    ...type.body,
-    color: colors.accent,
+    marginTop: spacing.xs,
   },
 });

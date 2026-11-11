@@ -54,9 +54,11 @@ import { parseRequiredNumber } from '../lib/numericInput';
 import { generateId } from '../lib/ids';
 import { AI_UNAVAILABLE_MESSAGE, isAiConfigured } from '../lib/ai/transport';
 import { runLabelOcr } from '../lib/ai/runs';
+import { downsizedBase64 } from '../lib/ai/imagePrep';
 import { describeAiFailure } from '../lib/captureJobs/jobReducer';
 import { applyPanelToRow, pendingEntryToDraftParam, potIngredientToDraftParam, resolveBarcodeUpgrade } from '../lib/potActions';
 import type { PotIngredient } from '../db/repositories/potRepo';
+import { Button, Card } from '../components/ui';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'PotBarcodeAdd'>;
 type Route = RouteProp<RootStackParamList, 'PotBarcodeAdd'>;
@@ -133,8 +135,20 @@ export function PotBarcodeAddScreen() {
 
   // ── Label-OCR escape hatch (offered on a barcode miss) ──────────────
   const analyseLabelPhoto = useCallback(
-    async (base64: string) => {
+    async (uri: string, fallbackBase64?: string) => {
       setState({ phase: 'label_analysing' });
+      // Downscale like every other capture path — a full-resolution label
+      // photo can blow the proxy's request-size cap.
+      let base64: string;
+      try {
+        base64 = await downsizedBase64(uri, fallbackBase64);
+      } catch {
+        setState({
+          phase: 'label_error',
+          message: "That photo couldn't be read. Try again, or add this ingredient manually.",
+        });
+        return;
+      }
       const result = await runLabelOcr(base64);
       // runLabelOcr/finishRun (src/lib/ai/runs.ts) never returns `ok: true`
       // with an empty `entries` array — a zero-item response is already
@@ -170,8 +184,7 @@ export function PotBarcodeAddScreen() {
     if (!labelCameraRef) return;
     try {
       const photo: CameraCapturedPicture = await labelCameraRef.takePictureAsync({ base64: true, quality: 0.7 });
-      if (!photo.base64) return;
-      await analyseLabelPhoto(photo.base64);
+      await analyseLabelPhoto(photo.uri, photo.base64);
     } catch {
       // Capture failed transiently — stay on the label camera so the user can just retry the shutter.
     }
@@ -181,8 +194,7 @@ export function PotBarcodeAddScreen() {
     const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], base64: true, quality: 0.7 });
     if (result.canceled || result.assets.length === 0) return;
     const asset = result.assets[0];
-    if (!asset.base64) return;
-    await analyseLabelPhoto(asset.base64);
+    await analyseLabelPhoto(asset.uri, asset.base64 ?? undefined);
   }, [analyseLabelPhoto]);
 
   const parsedGrams = parseRequiredNumber(gramsText);
@@ -253,14 +265,10 @@ export function PotBarcodeAddScreen() {
               ? 'Camera permission was denied. The existing estimate for this ingredient is unaffected.'
               : 'Camera permission was denied. You can still add this ingredient manually.'}
         </Text>
-        {permission.canAskAgain && (
-          <Pressable onPress={() => void requestPermission()} style={styles.statusButton} accessibilityRole="button">
-            <Text style={styles.statusButtonText}>Grant camera access</Text>
-          </Pressable>
-        )}
-        <Pressable onPress={goBack} style={styles.statusButtonSecondary} accessibilityRole="button">
-          <Text style={styles.statusButtonSecondaryText}>{upgradeRow ? 'Back' : 'Back to manual entry'}</Text>
-        </Pressable>
+        <View style={styles.statusActions}>
+          {permission.canAskAgain && <Button label="Grant camera access" onPress={() => void requestPermission()} fullWidth />}
+          <Button label={upgradeRow ? 'Back' : 'Back to manual entry'} variant="ghost" onPress={goBack} fullWidth />
+        </View>
       </View>
     );
   }
@@ -271,9 +279,9 @@ export function PotBarcodeAddScreen() {
         <View style={[styles.statusScreen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
           <Text style={styles.statusTitle}>Label scan unavailable</Text>
           <Text style={styles.statusMessage}>{AI_UNAVAILABLE_MESSAGE}</Text>
-          <Pressable onPress={rescan} style={styles.statusButtonSecondary} accessibilityRole="button">
-            <Text style={styles.statusButtonSecondaryText}>Back to barcode scan</Text>
-          </Pressable>
+          <View style={styles.statusActions}>
+            <Button label="Back to barcode scan" variant="ghost" onPress={rescan} fullWidth />
+          </View>
         </View>
       );
     }
@@ -292,14 +300,15 @@ export function PotBarcodeAddScreen() {
         <View style={[styles.statusScreen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
           <Text style={styles.statusTitle}>Couldn&apos;t read that label</Text>
           <Text style={styles.statusMessage}>{state.message}</Text>
-          <Pressable onPress={() => setState({ phase: 'label_camera' })} style={styles.statusButton} accessibilityRole="button">
-            <Text style={styles.statusButtonText}>Try again</Text>
-          </Pressable>
-          <Pressable onPress={goBack} style={styles.statusButtonSecondary} accessibilityRole="button">
-            <Text style={styles.statusButtonSecondaryText}>
-              {upgradeRow ? 'Cancel — keep the current estimate' : 'Add this ingredient manually instead'}
-            </Text>
-          </Pressable>
+          <View style={styles.statusActions}>
+            <Button label="Try again" onPress={() => setState({ phase: 'label_camera' })} fullWidth />
+            <Button
+              label={upgradeRow ? 'Cancel — keep the current estimate' : 'Add this ingredient manually instead'}
+              variant="ghost"
+              onPress={goBack}
+              fullWidth
+            />
+          </View>
         </View>
       );
     }
@@ -338,18 +347,16 @@ export function PotBarcodeAddScreen() {
           Replace &ldquo;{upgradeRow.currentName}&rdquo; ({Math.round(upgradeRow.grams)}g) with this panel data? The grams
           stay exactly what you already entered — only the per-gram macros and confidence change.
         </Text>
-        <Text style={styles.estimate}>
-          ≈ {Math.round(upgraded.kcal)} kcal at {Math.round(upgraded.grams)}g · confidence: {upgraded.confidence}
-        </Text>
-        <Pressable onPress={handleApplyUpgrade} style={styles.statusButton} accessibilityRole="button">
-          <Text style={styles.statusButtonText}>Apply to ingredient</Text>
-        </Pressable>
-        <Pressable onPress={rescan} style={styles.statusButtonSecondary} accessibilityRole="button">
-          <Text style={styles.statusButtonSecondaryText}>Scan a different barcode</Text>
-        </Pressable>
-        <Pressable onPress={goBack} style={styles.statusButtonSecondary} accessibilityRole="button">
-          <Text style={styles.statusButtonSecondaryText}>Cancel — keep the current estimate</Text>
-        </Pressable>
+        <Card raised style={styles.estimateCard}>
+          <Text style={styles.estimate}>
+            ≈ {Math.round(upgraded.kcal)} kcal at {Math.round(upgraded.grams)}g · confidence: {upgraded.confidence}
+          </Text>
+        </Card>
+        <View style={styles.statusActions}>
+          <Button label="Apply to ingredient" onPress={handleApplyUpgrade} fullWidth />
+          <Button label="Scan a different barcode" variant="secondary" onPress={rescan} fullWidth />
+          <Button label="Cancel — keep the current estimate" variant="ghost" onPress={goBack} fullWidth />
+        </View>
       </View>
     );
   }
@@ -383,17 +390,10 @@ export function PotBarcodeAddScreen() {
         {parsedGrams.valid && parsedGrams.value > 0 && (
           <Text style={styles.estimate}>≈ {Math.round(scaleFromPer100g(state.per100g, parsedGrams.value).kcal)} kcal</Text>
         )}
-        <Pressable
-          onPress={handleAddNew}
-          disabled={!canAddNew}
-          style={[styles.statusButton, !canAddNew && styles.statusButtonDisabled]}
-          accessibilityRole="button"
-        >
-          <Text style={styles.statusButtonText}>Add ingredient</Text>
-        </Pressable>
-        <Pressable onPress={rescan} style={styles.statusButtonSecondary} accessibilityRole="button">
-          <Text style={styles.statusButtonSecondaryText}>Scan a different barcode</Text>
-        </Pressable>
+        <View style={styles.statusActions}>
+          <Button label="Add ingredient" onPress={handleAddNew} disabled={!canAddNew} fullWidth />
+          <Button label="Scan a different barcode" variant="ghost" onPress={rescan} fullWidth />
+        </View>
       </KeyboardAvoidingView>
     );
   }
@@ -404,20 +404,19 @@ export function PotBarcodeAddScreen() {
       <View style={[styles.statusScreen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
         <Text style={styles.statusTitle}>No match</Text>
         <Text style={styles.statusMessage}>{message}</Text>
-        <Pressable onPress={rescan} style={styles.statusButton} accessibilityRole="button">
-          <Text style={styles.statusButtonText}>Try another barcode</Text>
-        </Pressable>
-        {/* Never dead-end (PRD §7.2): offer label OCR as the next step before giving up entirely. */}
-        {isAiConfigured() && (
-          <Pressable onPress={() => setState({ phase: 'label_camera' })} style={styles.statusButtonSecondary} accessibilityRole="button">
-            <Text style={styles.statusButtonSecondaryText}>Scan the nutrition label instead</Text>
-          </Pressable>
-        )}
-        <Pressable onPress={goBack} style={styles.statusButtonSecondary} accessibilityRole="button">
-          <Text style={styles.statusButtonSecondaryText}>
-            {upgradeRow ? 'Keep the current estimate for this ingredient' : 'Add this ingredient manually instead'}
-          </Text>
-        </Pressable>
+        <View style={styles.statusActions}>
+          <Button label="Try another barcode" onPress={rescan} fullWidth />
+          {/* Never dead-end (PRD §7.2): offer label OCR as the next step before giving up entirely. */}
+          {isAiConfigured() && (
+            <Button label="Scan the nutrition label instead" variant="secondary" onPress={() => setState({ phase: 'label_camera' })} fullWidth />
+          )}
+          <Button
+            label={upgradeRow ? 'Keep the current estimate for this ingredient' : 'Add this ingredient manually instead'}
+            variant="ghost"
+            onPress={goBack}
+            fullWidth
+          />
+        </View>
       </View>
     );
   }
@@ -486,18 +485,18 @@ const styles = StyleSheet.create({
     height: 160,
     borderWidth: 2,
     borderColor: colors.accent,
-    borderRadius: 10,
+    borderRadius: radii.md,
   },
   labelFrame: {
     width: 300,
     height: 200,
     borderWidth: 2,
     borderColor: colors.accent,
-    borderRadius: 10,
+    borderRadius: radii.md,
   },
   upgradeBanner: {
     marginTop: spacing.sm,
-    backgroundColor: colors.overlay,
+    backgroundColor: colors.cameraScrim,
     borderRadius: radii.pill,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.xs,
@@ -508,7 +507,7 @@ const styles = StyleSheet.create({
   },
   hintPill: {
     marginTop: spacing.md,
-    backgroundColor: colors.overlay,
+    backgroundColor: colors.cameraScrim,
     borderRadius: radii.pill,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
@@ -547,7 +546,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.gutter,
     gap: spacing.md,
   },
   statusTitle: {
@@ -569,8 +568,8 @@ const styles = StyleSheet.create({
     ...type.display,
     ...numeric,
     color: colors.text,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
+    borderBottomWidth: 2,
+    borderBottomColor: colors.accent,
     minWidth: 140,
     paddingVertical: spacing.xs,
   },
@@ -579,30 +578,17 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
   },
   estimate: {
-    ...type.body,
-    ...numeric,
-    color: colors.textSecondary,
-  },
-  statusButton: {
-    minHeight: minTouchTarget,
-    backgroundColor: colors.accent,
-    borderRadius: radii.sm,
-    paddingHorizontal: spacing.lg,
-    justifyContent: 'center',
-  },
-  statusButtonDisabled: {
-    opacity: 0.4,
-  },
-  statusButtonText: {
     ...type.bodyStrong,
-    color: colors.background,
+    ...numeric,
+    color: colors.text,
+    textAlign: 'center',
   },
-  statusButtonSecondary: {
-    minHeight: minTouchTarget,
-    justifyContent: 'center',
+  statusActions: {
+    alignSelf: 'stretch',
+    gap: spacing.sm,
+    marginTop: spacing.sm,
   },
-  statusButtonSecondaryText: {
-    ...type.body,
-    color: colors.accent,
+  estimateCard: {
+    alignSelf: 'stretch',
   },
 });

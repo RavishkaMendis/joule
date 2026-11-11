@@ -23,7 +23,8 @@
 
 import { useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
-import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
+import { colors, fonts, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
+import * as haptics from '../lib/haptics';
 import { relativeDayLabel, todayLocalISO, toLocalISO } from '../lib/localDate';
 import { isNextDayDisabled, nextDay, previousDay } from '../lib/dateNav';
 
@@ -39,7 +40,10 @@ export function DateHeader({ date, onChangeDate }: Props) {
   return (
     <View style={styles.container}>
       <Pressable
-        onPress={() => onChangeDate(previousDay(date))}
+        onPress={() => {
+          haptics.selection();
+          onChangeDate(previousDay(date));
+        }}
         accessibilityRole="button"
         accessibilityLabel="Previous day"
         hitSlop={8}
@@ -58,7 +62,10 @@ export function DateHeader({ date, onChangeDate }: Props) {
       </Pressable>
 
       <Pressable
-        onPress={() => onChangeDate(nextDay(date))}
+        onPress={() => {
+          haptics.selection();
+          onChangeDate(nextDay(date));
+        }}
         disabled={isNextDayDisabled(date)}
         accessibilityRole="button"
         accessibilityLabel="Next day"
@@ -199,8 +206,13 @@ const styles = StyleSheet.create({
   container: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: spacing.lg,
-    gap: spacing.sm,
+    marginHorizontal: spacing.gutter,
+    paddingHorizontal: spacing.xs,
+    gap: spacing.xs,
+    backgroundColor: colors.surface,
+    borderRadius: radii.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
   },
   arrowButton: {
     minWidth: minTouchTarget,
@@ -229,16 +241,17 @@ const styles = StyleSheet.create({
     color: colors.text,
   },
   todayPill: {
-    minHeight: minTouchTarget,
+    minHeight: 36,
     justifyContent: 'center',
     paddingHorizontal: spacing.md,
+    marginRight: spacing.xs,
     borderRadius: radii.pill,
-    backgroundColor: colors.surfaceAlt,
+    backgroundColor: colors.accentSubtle,
   },
   todayPillText: {
     ...type.caption,
     color: colors.accent,
-    fontWeight: '600',
+    fontFamily: fonts.semibold,
   },
   modalBackdrop: {
     flex: 1,
@@ -247,7 +260,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   calendarCard: {
-    backgroundColor: colors.surface,
+    backgroundColor: colors.surfaceRaised,
     borderRadius: radii.lg,
     padding: spacing.lg,
     // Wide enough that each of the 7 day columns below (this width minus
@@ -310,10 +323,10 @@ const styles = StyleSheet.create({
   },
   dayCellTextToday: {
     color: colors.accent,
-    fontWeight: '600',
+    fontFamily: fonts.semibold,
   },
   dayCellTextSelected: {
-    color: colors.background,
-    fontWeight: '600',
+    color: colors.onAccent,
+    fontFamily: fonts.semibold,
   },
 });

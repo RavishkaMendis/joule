@@ -14,12 +14,12 @@ export function CaptureHint({ children }: { children: string }) {
 
 const styles = StyleSheet.create({
   hint: {
-    ...type.body,
+    ...type.label,
     color: colors.text,
     backgroundColor: colors.cameraScrim,
-    paddingHorizontal: spacing.md,
+    paddingHorizontal: spacing.lg,
     paddingVertical: spacing.sm,
-    borderRadius: radii.sm,
+    borderRadius: radii.pill,
     textAlign: 'center',
     overflow: 'hidden',
   },

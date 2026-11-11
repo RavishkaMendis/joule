@@ -29,9 +29,15 @@ import { computeMacroRail } from '../lib/macroProgress';
 type Props = {
   value: number;
   target: number | null;
+  /**
+   * The macro's own data hue (`macroColors.*`). Optional: omitted, the fill is
+   * `colors.text` as before. It is one colour per MACRO, never per STATE — the
+   * over-target rail is still the identical picture as the under-target one.
+   */
+  color?: string;
 };
 
-export function MacroRail({ value, target }: Props) {
+export function MacroRail({ value, target, color }: Props) {
   const { fillFraction, targetFraction } = computeMacroRail(value, target);
 
   return (
@@ -43,7 +49,13 @@ export function MacroRail({ value, target }: Props) {
       accessibilityElementsHidden
       importantForAccessibility="no"
     >
-      <View style={[macroRailStyles.fill, { width: `${fillFraction * 100}%` }]} />
+      <View
+        style={[
+          macroRailStyles.fill,
+          color !== undefined && { backgroundColor: color },
+          { width: `${fillFraction * 100}%` },
+        ]}
+      />
       {targetFraction !== null && (
         // `marginLeft: -1` centres a 2px tick on its position rather than
         // starting it there — otherwise the marker sits half a pixel to
