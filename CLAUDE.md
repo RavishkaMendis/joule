@@ -88,6 +88,8 @@ Kalman `Q`/`R` remain provisional per PRD §14 — they are exported parameters,
 
 Two devices, one update stream. `eas.json` has a `preview` profile (Android APK, internal distribution) and a `testflight` profile (iOS, **store** distribution so no device UDID registration is needed). Both deliberately sit on the **same `preview` channel**, so one `eas update --branch preview` reaches both phones — for a two-person personal app there is no reason to maintain separate streams.
 
+The `playstore` profile builds the Android App Bundle for Google Play (same `preview` channel, so one update stream still covers everyone). Play re-signs the app with its own key unless the EAS keystore is supplied under Play app signing, and an APK install cannot update to a differently signed Play install: the person must back up, uninstall, install and restore.
+
 `eas.json` has no comment support: every key under `build` must be a profile object, and a `"_comment_*"` string key fails validation with `must be of type object`. Document build reasoning here instead.
 
 Android updates install **over the top** (same keystore) and preserve the database. Only uninstalling wipes it. Most changes here are JS, so `eas update` reaches the phone with no APK at all; a new build is only needed when native modules change.

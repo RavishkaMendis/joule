@@ -25,6 +25,15 @@
       "autoIncrement": true,
       "channel": "production"
     },
+    "playstore": {
+      "distribution": "store",
+      "android": {
+        "buildType": "app-bundle"
+      },
+      "channel": "preview",
+      "environment": "preview",
+      "autoIncrement": true
+    },
     "testflight": {
       "distribution": "store",
       "channel": "preview",

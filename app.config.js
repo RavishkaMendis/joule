@@ -26,7 +26,7 @@
 // secrets) does.
 // ═══════════════════════════════════════════════════════════════════════
 
-const STORE_DISTRIBUTION_PROFILES = ['testflight', 'production'];
+const STORE_DISTRIBUTION_PROFILES = ['testflight', 'playstore', 'production'];
 
 /** Every direct-key variable name this app has used, or plausibly would. */
 const DIRECT_KEY_VARS = ['EXPO_PUBLIC_GEMINI_API_KEY', 'EXPO_PUBLIC_OPENROUTER_API_KEY', 'EXPO_PUBLIC_AI_API_KEY'];
