@@ -37,7 +37,7 @@ Set in the Vercel project (Settings → Environment Variables):
 | `JOULE_PROXY_TOKEN` | A long random string (`openssl rand -hex 32`) | One of these two |
 | `JOULE_PROXY_TOKENS` | Comma-separated extra tokens, so one friend or platform can be revoked alone | One of these two |
 | `JOULE_RATE_LIMIT` | Requests per 10 minutes per token and IP (default 40) | No |
-| `JOULE_DAILY_REQUEST_LIMIT` | Requests per UTC day for everyone together (default 400) | No |
+| `JOULE_DAILY_REQUEST_LIMIT` | Requests per UTC day for everyone together (default 100) | No |
 | `KV_REST_API_URL`, `KV_REST_API_TOKEN` | Upstash / Vercel KV REST store (`UPSTASH_REDIS_REST_*` also works) | No |
 | `OPENROUTER_APP_URL` | Public URL sent as OpenRouter's `HTTP-Referer` | No |
 
@@ -59,7 +59,7 @@ The upstream request is **rebuilt**, never spread from `payload`:
 - `messages`: roles `system`, `user`, `assistant`; content is a string or
   `text` / `image_url` parts; images must be inline
   `data:image/(jpeg|png|webp);base64,` (no remote URLs); at most 40 messages,
-  200,000 characters of text and 4 images.
+  100 kB of text and 4 images.
 - `response_format`: a `json_schema` (name and schema kept, `strict` forced,
   schema at most 20 kB).
 - Set by the server: `model` (from the allowlist), `max_completion_tokens`,

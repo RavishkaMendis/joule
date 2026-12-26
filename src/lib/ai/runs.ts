@@ -268,6 +268,8 @@ function describeCallError(error: CallError): AiRunFailure {
       return { ok: false, reason: 'missing_key' };
     case 'consent_required':
       return { ok: false, reason: 'consent_required' };
+    case 'truncated':
+      return { ok: false, reason: 'service' };
     case 'parse_failed_twice':
       return { ok: false, reason: 'parse_failed', detail: error.lastRawText };
     case 'http_error': {

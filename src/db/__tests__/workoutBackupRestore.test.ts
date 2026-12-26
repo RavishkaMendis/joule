@@ -109,19 +109,15 @@ describe('restoring an old (pre-training) backup into a v4 database', () => {
     expect(result.rowCounts.user_profile).toBe(1);
   });
 
-  it('wipes the seeded exercise library — an old-format snapshot has no exercise data to restore it from', async () => {
+  it('keeps the starter exercise library — no migration will run again to put it back', async () => {
     const db = createTestDatabase();
     await runMigrations(db);
-    const seededCountBefore = (await workoutExerciseRepo.listExercises(db)).length;
-    expect(seededCountBefore).toBeGreaterThan(0);
+    const before = await workoutExerciseRepo.listExercises(db);
+    expect(before.length).toBeGreaterThan(0);
 
     await restoreFromSnapshot(db, oldFormatSnapshot());
 
-    // Hard replace-all: exercise is deleted unconditionally (same as every
-    // other table in the chain) and there is nothing in an old-format
-    // snapshot to re-insert it from.
-    const seededCountAfter = (await workoutExerciseRepo.listExercises(db)).length;
-    expect(seededCountAfter).toBe(0);
+    expect(await workoutExerciseRepo.listExercises(db)).toEqual(before);
   });
 
   it('wipes the seeded generic starter program too — same hard replace-all contract, schema v7', async () => {

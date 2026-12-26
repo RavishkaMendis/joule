@@ -59,6 +59,7 @@ type SetQueryRow = {
   started_at: number;
   name: string;
   category: DigestSet['category'];
+  exercise_type: string;
 };
 
 type SegmentQueryRow = { workout_set_id: string; weight_kg: number; reps: number };
@@ -68,7 +69,7 @@ export async function loadTrainingSets(db: Database, todayISO: string): Promise<
   const [rows, segments] = await Promise.all([
     db.getAllAsync<SetQueryRow>(
       `SELECT ws.id, ws.session_id, ws.exercise_id, ws.weight_kg, ws.reps, ws.rpe, ws.is_warmup, ws.set_type,
-              s.date AS date, s.started_at AS started_at, e.name AS name, e.category AS category
+              s.date AS date, s.started_at AS started_at, e.name AS name, e.category AS category, e.exercise_type AS exercise_type
        FROM workout_set ws
        JOIN workout_session s ON s.id = ws.session_id
        JOIN exercise e ON e.id = ws.exercise_id
@@ -100,6 +101,7 @@ export async function loadTrainingSets(db: Database, todayISO: string): Promise<
     exerciseId: r.exercise_id,
     exerciseName: r.name,
     category: r.category,
+    exerciseType: r.exercise_type,
     weightKg: r.weight_kg,
     reps: r.reps,
     isWarmup: r.is_warmup !== 0,

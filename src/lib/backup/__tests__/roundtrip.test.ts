@@ -929,7 +929,9 @@ describe('backup round-trip', () => {
     expect(restoredSupplement?.is_active).toBe(1); // defaulted, not left undefined/thrown
     expect(restoredSupplement?.created_at).toBeNull();
 
-    expect(await workoutExerciseRepo.listExercises(dest)).toEqual([]);
+    // The starter library stays: nothing else would ever put it back.
+    expect((await workoutExerciseRepo.listExercises(dest)).every((e) => e.is_custom === 0)).toBe(true);
+    expect((await workoutExerciseRepo.listExercises(dest)).length).toBeGreaterThan(0);
   });
 
   test('a pre-v11 snapshot — no coach_message/coach_memory keys — restores cleanly and leaves local coach rows and progress photos alone', async () => {

@@ -254,3 +254,17 @@ describe('digest with unusable stored details', () => {
     expect(section(d, 'DATA GAPS')).toContain('details need checking');
   });
 });
+
+describe('a timed exercise', () => {
+  it('is reported as a hold in time, never as reps', () => {
+    const base = { exerciseId: 'plank', exerciseName: 'Plank', category: 'core' as const, exerciseType: 'duration', weightKg: 0, isWarmup: false, setType: 'straight', rpe: null, segments: [] };
+    const sets = [
+      { ...base, sessionId: 'a', date: addDaysISO(TODAY, -8), sessionStartedAt: 1, reps: 60 },
+      { ...base, sessionId: 'b', date: addDaysISO(TODAY, -1), sessionStartedAt: 2, reps: 90 },
+    ];
+    const training = section(buildCoachDigest({ ...realisticInput(), sets }), 'TRAINING');
+    expect(training).toContain('longest hold 1:30 (was 1:00)');
+    expect(training).toContain('1:30 hold vs 1:00 hold');
+    expect(training).not.toMatch(/90 reps|× 90/);
+  });
+});

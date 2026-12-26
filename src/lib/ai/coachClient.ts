@@ -178,6 +178,8 @@ export function describeCoachError(error: CallError): string {
       if (error.status === 429) return 'The coach is busy right now. Try again in a few minutes.';
       if (error.status === 413) return 'That was too much to send. Attach fewer photos.';
       return 'The coach had a problem answering.';
+    case 'truncated':
+      return "The coach's answer was too long to finish. Ask for something shorter.";
     case 'parse_failed_twice':
       return "The coach's reply didn't come through properly.";
   }

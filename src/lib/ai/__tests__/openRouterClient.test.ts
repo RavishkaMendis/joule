@@ -390,3 +390,18 @@ describe('OPENROUTER_MODELS', () => {
     expect(OPENROUTER_MODELS.mealPhoto).toBe('openai/gpt-6-luna');
   });
 });
+
+describe('an answer cut off for length', () => {
+  it('is reported as truncated after one call, not retried as garbled', async () => {
+    process.env.EXPO_PUBLIC_JOULE_PROXY_URL = 'https://proxy.example/api/ai';
+    process.env.EXPO_PUBLIC_JOULE_PROXY_TOKEN = 't';
+    const fetchImpl = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ choices: [{ finish_reason: 'length', message: { content: '' } }] }),
+    })) as unknown as typeof fetch;
+    const result = await callOpenRouterStructured('openai/gpt-5-nano', 'x', undefined, fetchImpl);
+    expect(result).toEqual({ ok: false, error: { kind: 'truncated' } });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+});

@@ -140,6 +140,8 @@ export type CallError =
   /** Proxy's `ALLOWED_MODELS` rejected this model id (its 400 "Model not permitted..." response) — the drift hazard documented above: the app thinks a model is fine but the proxy's mirrored allowlist hasn't been updated. */
   | { kind: 'model_not_permitted'; message: string }
   | { kind: 'network_error'; message: string }
+  /** The model ran out of output room (finish_reason "length"). Asking again would cost the same and end the same. */
+  | { kind: 'truncated' }
   | { kind: 'parse_failed_twice'; lastRawText: string };
 
 /**
@@ -198,6 +200,7 @@ export async function callOpenRouterStructuredTyped<T>(
   if (first.kind === 'network_error') {
     return { ok: false, error: first };
   }
+  if (first.kind === 'truncated') return { ok: false, error: first };
 
   // First attempt parsed to invalid/malformed JSON — retry once with a
   // stricter reminder, per PRD §8.
@@ -212,6 +215,7 @@ export async function callOpenRouterStructuredTyped<T>(
   if (second.kind === 'network_error') {
     return { ok: false, error: second };
   }
+  if (second.kind === 'truncated') return { ok: false, error: second };
 
   return { ok: false, error: { kind: 'parse_failed_twice', lastRawText: second.rawText } };
 }
@@ -233,6 +237,7 @@ function classifyHttpError(status: number, message: string): CallError {
 type CallOnceResult<T> =
   | { kind: 'ok'; response: T; rawText: string }
   | { kind: 'parse_failed'; rawText: string }
+  | { kind: 'truncated' }
   | { kind: 'http_error'; status: number; message: string }
   | { kind: 'network_error'; message: string };
 
@@ -302,6 +307,9 @@ async function callOnce<T>(
   if (!reply.parsed) return { kind: 'parse_failed', rawText: '<non-JSON HTTP response>' };
   const json = reply.json;
 
+  if ((json as { choices?: { finish_reason?: unknown }[] } | null)?.choices?.[0]?.finish_reason === 'length') {
+    return { kind: 'truncated' };
+  }
   const rawText = extractText(json);
   if (rawText === null) return { kind: 'parse_failed', rawText: JSON.stringify(json) };
 

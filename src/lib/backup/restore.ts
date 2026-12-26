@@ -125,6 +125,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import type { Database } from '../../db/database';
+import { seedStatements } from '../../db/migrations';
 import * as intakeRepo from '../../db/repositories/intakeRepo';
 import { assertSnapshotSupported, type BackupSnapshot } from './snapshot';
 import { sanitizeSnapshot } from './sanitize';
@@ -572,6 +573,11 @@ export async function restoreFromSnapshot(db: Database, file: BackupSnapshot): P
       );
     }
     rowCounts.exercise = (snapshot.exercise ?? []).length;
+    // A backup from before training existed says nothing about it, and no
+    // migration will run again to put the starter exercises back.
+    if (snapshot.exercise === undefined) {
+      for (const statement of seedStatements(['exercise'])) await db.execAsync(statement);
+    }
 
     for (const row of snapshot.workout_session ?? []) {
       // Schema v7 addition: program_day_id. A pre-v7 snapshot's

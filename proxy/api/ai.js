@@ -38,14 +38,22 @@ const MODELS = {
 /** Vercel rejects bodies over 4.5 MB itself. The app stays under 4 MB. */
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_MESSAGES = 40;
-const MAX_TEXT_CHARS = 200_000;
+/**
+ * Bytes, not characters: a token is at least a byte, so this bounds the input
+ * cost in any script. The app's largest coach prompt is well under it.
+ */
+const MAX_TEXT_BYTES = 100_000;
 const MAX_IMAGES = 4;
 const MAX_SCHEMA_BYTES = 20_000;
 const IMAGE_URL = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
 
 const RATE_WINDOW_MS = 10 * 60_000;
 const DEFAULT_WINDOW_LIMIT = 40;
-const DEFAULT_DAILY_LIMIT = 400;
+/**
+ * Worst case per request is about US$0.02 (100 kB of text, 4 photos, 16k output
+ * on the dearer model), so this holds one instance near US$2 a day.
+ */
+const DEFAULT_DAILY_LIMIT = 100;
 
 /** Per-instance only: Vercel may run several instances, each with its own counts. */
 const windows = new Map();
@@ -167,12 +175,12 @@ function matchesAny(presented, tokens) {
 /** A clean copy of the messages, or null if anything is outside what the app sends. */
 function buildMessages(input) {
   if (!Array.isArray(input) || input.length === 0 || input.length > MAX_MESSAGES) return null;
-  let textChars = 0;
+  let textBytes = 0;
   let images = 0;
   const addText = (t) => {
     if (typeof t !== 'string') return false;
-    textChars += t.length;
-    return textChars <= MAX_TEXT_CHARS;
+    textBytes += Buffer.byteLength(t, 'utf8');
+    return textBytes <= MAX_TEXT_BYTES;
   };
 
   const out = [];

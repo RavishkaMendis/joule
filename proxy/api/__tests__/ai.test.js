@@ -149,6 +149,7 @@ describe('what a stolen token cannot do', () => {
     ['a tool message', [{ role: 'tool', content: 'x' }]],
     ['an audio part', [{ role: 'user', content: [{ type: 'input_audio' }] }]],
     ['too much text', [{ role: 'user', content: 'x'.repeat(200001) }]],
+    ['too much non-Latin text', [{ role: 'user', content: '食'.repeat(34000) }]],
     ['too many messages', Array(41).fill({ role: 'user', content: 'x' })],
     ['no messages', []],
   ])('rejects %s', async (_name, messages) => {

@@ -34,6 +34,7 @@ import { NUTRIENTS, type NutrientId } from '../nutrients';
 import { filterIntakeForEngine } from '../engineInput';
 import { expectedWeeklyChangeKg } from '../goalRate';
 import { estimateOneRepMax } from '../training/oneRepMax';
+import { formatSeconds } from '../training/exerciseType';
 import { detectSessionPRs, type Performance } from '../training/records';
 
 /** ≈2,500 tokens at a conservative 3.5 characters per token. */
@@ -60,6 +61,8 @@ export type DigestSet = {
   exerciseId: string;
   exerciseName: string;
   category: ExerciseCategory | null;
+  /** 'duration' means `reps` holds seconds (a plank is not 90 reps). */
+  exerciseType?: string;
   weightKg: number;
   reps: number;
   isWarmup: boolean;
@@ -380,7 +383,9 @@ function recentPrs(sets: DigestSet[], todayISO: string): PrLine[] {
       const rp = prs.find((p) => p.kind === 'reps');
       if (e1) lines.push({ date, text: `${name}: best estimated 1RM ${kg(e1.previous)} → ${kg(e1.value)} kg (${kg(e1.weightKg ?? 0)} kg × ${e1.reps})` });
       else if (wt) lines.push({ date, text: `${name}: heaviest working weight ${kg(wt.previous)} → ${kg(wt.value)} kg (× ${wt.reps})` });
-      else if (rp) lines.push({ date, text: `${name}: ${rp.value} reps at ${kg(rp.weightKg ?? 0)} kg (was ${rp.previous})` });
+      else if (rp && exerciseSets[0].exerciseType === 'duration') {
+        lines.push({ date, text: `${name}: longest hold ${formatSeconds(rp.value)} (was ${formatSeconds(rp.previous)})` });
+      } else if (rp) lines.push({ date, text: `${name}: ${rp.value} reps at ${kg(rp.weightKg ?? 0)} kg (was ${rp.previous})` });
     }
   }
   return lines.sort((a, b) => b.date.localeCompare(a.date));
@@ -409,7 +414,10 @@ function topLifts(sets: DigestSet[], todayISO: string): LiftLine[] {
     const ordered = [...bySession.values()].sort((a, b) => a.startedAt - b.startedAt);
     const latest = ordered[ordered.length - 1];
     const prev = ordered.length > 1 ? ordered[ordered.length - 2] : null;
-    const fmt = (x: { best: DigestSet }): string => (x.best.weightKg > 0 ? `${kg(x.best.weightKg)} kg × ${x.best.reps}` : `bodyweight × ${x.best.reps}`);
+    const fmt = ({ best }: { best: DigestSet }): string => {
+      if (best.exerciseType === 'duration') return `${formatSeconds(best.reps)} hold`;
+      return best.weightKg > 0 ? `${kg(best.weightKg)} kg × ${best.reps}` : `bodyweight × ${best.reps}`;
+    };
     lines.push({
       name: exerciseSets[0].exerciseName,
       sessions: ordered.length,
