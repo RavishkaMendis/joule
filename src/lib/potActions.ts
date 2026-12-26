@@ -721,7 +721,7 @@ export function sumPotIngredientTotals(ingredients: potRepo.PotIngredient[]): Po
 
 /** Convenience wrapper over a stored `PotRow` — same parse-defensively pattern as `potConfidenceSummary`. */
 export function potIngredientTotals(pot: PotRow): PotIngredientTotals {
-  return sumPotIngredientTotals(parsePotIngredients(pot));
+  return potRepo.batchTotals(pot) ?? sumPotIngredientTotals([]);
 }
 
 // ─────────────────────────────────────────────────────────────────────────

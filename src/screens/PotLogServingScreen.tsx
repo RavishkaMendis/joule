@@ -601,6 +601,10 @@ export function PotLogServingScreen() {
   const handleLogPortion = () =>
     once('log', async () => {
       if (!pot || fraction === null || saving) return;
+      if (potRepo.batchTotals(pot) === null) {
+        setErrorMessage('This pot has no ingredients yet. Add them under ⋯, Edit, then log a portion.');
+        return;
+      }
       setSaving(true);
       setErrorMessage(null);
       const ok = await runAction('log this serving', async () => {

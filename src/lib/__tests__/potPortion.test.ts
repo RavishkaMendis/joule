@@ -204,3 +204,19 @@ describe('a portion with no weight and the entry checker', () => {
     expect(scanFoodEntriesForDataHealth([entry])).toEqual([]);
   });
 });
+
+describe('a pot whose ingredient list is missing (an old or edited backup)', () => {
+  it.each(['[]', 'not json'])('ingredients %s: a portion uses the per-gram figures, never 0 kcal', async (ingredients) => {
+    const t = await setup(1200);
+    await t.db.runAsync('UPDATE pot SET ingredients = ? WHERE id = ?', [ingredients, t.pot.id]);
+    expect((await t.portion(0.5)).kcal).toBeCloseTo(900);
+  });
+
+  it('refuses to log when nothing says what is in it', async () => {
+    const t = await setup(null);
+    await t.db.runAsync("UPDATE pot SET ingredients = '[]' WHERE id = ?", [t.pot.id]);
+    await expect(t.portion(0.5)).rejects.toThrow('no ingredients');
+    expect(await foodRepo.getEntriesForDate(t.db, DATE)).toEqual([]);
+    expect(await t.left()).toBe(1);
+  });
+});

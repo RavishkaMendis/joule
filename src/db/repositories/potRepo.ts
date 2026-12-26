@@ -135,6 +135,31 @@ function sumIngredients(ingredients: PotIngredient[]): IngredientTotals {
   );
 }
 
+/**
+ * What the whole batch holds: the one figure a portion is a share of, for the
+ * preview and the write alike. From the ingredients; when they are missing or
+ * unreadable (an old or hand-edited backup) from the per-gram figures and the
+ * cooked weight. Null when neither says, so nobody logs a made-up 0 kcal.
+ */
+export function batchTotals(pot: PotRow): IngredientTotals | null {
+  let ingredients: PotIngredient[] = [];
+  try {
+    const parsed: unknown = JSON.parse(pot.ingredients);
+    if (Array.isArray(parsed)) ingredients = parsed as PotIngredient[];
+  } catch {
+    // Falls through to the per-gram figures.
+  }
+  if (ingredients.length > 0) return sumIngredients(ingredients);
+  const w = pot.total_weight_g;
+  if (w === null || !(w > 0) || pot.kcal_per_g === null) return null;
+  return {
+    kcal: pot.kcal_per_g * w,
+    protein_g: (pot.protein_per_g ?? 0) * w,
+    carbs_g: (pot.carbs_per_g ?? 0) * w,
+    fat_g: (pot.fat_per_g ?? 0) * w,
+  };
+}
+
 /** Per-gram macros from ingredient totals over a (known, positive) cooked weight — the one division this whole feature hinges on, so it lives in exactly one place shared by `createPot` and `updatePot`. */
 function derivePerGram(totals: IngredientTotals, totalWeightG: number) {
   return {
@@ -598,7 +623,8 @@ export async function logPortion(
   if (!pot.is_active) throw new Error(`logPortion: pot ${args.potId} is archived`);
   if (!(args.fraction > 0 && args.fraction <= 1)) throw new Error('logPortion: fraction must be above 0 and at most 1');
 
-  const totals = sumIngredients(JSON.parse(pot.ingredients) as PotIngredient[]);
+  const totals = batchTotals(pot);
+  if (!totals) throw new Error(`logPortion: pot ${args.potId} has no ingredients or per-gram figures`);
   const f = args.fraction;
 
   await inTransaction(db, async () => {
