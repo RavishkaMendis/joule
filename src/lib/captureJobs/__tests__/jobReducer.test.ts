@@ -64,8 +64,8 @@ describe('markInterrupted', () => {
     const job = createJob('job_1', '2026-09-05', MEAL_PHOTO_INPUT, 1000);
     const interrupted = markInterrupted(job, 5000);
     expect(interrupted.status).toBe('error');
-    expect(interrupted.errorMessage).toMatch(/interrupted/i);
-    expect(interrupted.errorMessage).toMatch(/retry/i);
+    expect(interrupted.errorMessage).toMatch(/closed before this finished/i);
+    expect(interrupted.errorMessage).toMatch(/try again/i);
   });
 
   it('is a no-op for a job that already settled — never overwrites a real result', () => {
@@ -109,7 +109,7 @@ describe('describeJob', () => {
   it.each([
     ['meal_photo' as const, 'processing' as const, /photo/i],
     ['label_ocr' as const, 'processing' as const, /label scan/i],
-    ['meal_photo' as const, 'done' as const, /photo.*ready to confirm/i],
+    ['meal_photo' as const, 'done' as const, /photo.*ready to review/i],
     ['label_ocr' as const, 'error' as const, /label scan.*failed/i],
   ])('describes a %s job in status %s', (kind, status, expected) => {
     const input: CaptureJobInput = kind === 'meal_photo' ? MEAL_PHOTO_INPUT : LABEL_INPUT;
@@ -155,14 +155,10 @@ describe('describeAiFailure', () => {
     detail,
   });
 
-  it('gives the missing-proxy message regardless of kind, naming both env vars', () => {
-    // ⚠️ 2026-09-29: this used to match /api key/i, back when a direct
-    // Google key in .env was a supported transport. There is no direct
-    // mode any more (see transport.ts), so the copy the user needs is the
-    // proxy's two env vars — assert those, not the old wording.
+  it('says photo estimates are unavailable without naming settings or files', () => {
     const message = describeAiFailure('meal_photo', failure('missing_key'));
-    expect(message).toContain('EXPO_PUBLIC_JOULE_PROXY_URL');
-    expect(message).toContain('EXPO_PUBLIC_JOULE_PROXY_TOKEN');
+    expect(message).toMatch(/aren’t available/);
+    expect(message).not.toMatch(/proxy|env|EXPO/i);
   });
 
   it('gives a photo-specific no_items message for meal_photo', () => {
@@ -173,26 +169,29 @@ describe('describeAiFailure', () => {
     expect(describeAiFailure('label_ocr', failure('no_items'))).toMatch(/nutrition panel/i);
   });
 
-  it('surfaces the real network detail rather than a generic message', () => {
-    expect(describeAiFailure('label_ocr', failure('network', 'HTTP 503: overloaded'))).toContain('HTTP 503: overloaded');
+  it.each([
+    'missing_key',
+    'consent_required',
+    'network',
+    'timeout',
+    'rate_limited',
+    'service',
+    'parse_failed',
+    'photo_unreadable',
+    'photo_too_large',
+    'proxy_unauthorized',
+    'proxy_model_not_permitted',
+  ] as const)('never shows technical detail for %s', (reason) => {
+    const message = describeAiFailure('label_ocr', failure(reason, 'HTTP 503: gemini-9000 EXPO_PUBLIC'));
+    expect(message).not.toMatch(/HTTP|proxy|token|model|EXPO|\.env/i);
   });
 
-  it('gives the parse_failed message', () => {
-    expect(describeAiFailure('meal_photo', failure('parse_failed'))).toMatch(/couldn't be understood/i);
-  });
-
-  it('gives a distinct token-specific message for proxy_unauthorized, never the generic network copy', () => {
-    const message = describeAiFailure('label_ocr', failure('proxy_unauthorized'));
-    expect(message).toMatch(/token/i);
-    expect(message).not.toMatch(/check your connection/i);
-  });
-
-  it('gives a distinct allowlist-specific message for proxy_model_not_permitted, surfacing the detail', () => {
-    const message = describeAiFailure(
-      'label_ocr',
-      failure('proxy_model_not_permitted', 'Model not permitted by this proxy: gemini-9000')
+  it('uses the agreed words for a timeout and for too many requests', () => {
+    expect(describeAiFailure('meal_photo', failure('timeout'))).toBe(
+      'This is taking too long. Check your connection and try again.'
     );
-    expect(message).toMatch(/proxy/i);
-    expect(message).toContain('gemini-9000');
+    expect(describeAiFailure('meal_photo', failure('rate_limited'))).toBe(
+      'Too many requests right now. Try again in a few minutes.'
+    );
   });
 });

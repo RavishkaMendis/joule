@@ -46,9 +46,13 @@ import { AppState } from 'react-native';
 import type { Database } from '../../db/database';
 import { createJob, describeAiFailure, markDone, markError, markInterrupted, toRetrying } from './jobReducer';
 import { addCaptureJobResponseListener, getColdStartCaptureJobId, notifyJobSettled } from './notify';
+import { cleanupCaptureFiles } from './cleanup';
 import { deleteJob, listJobs, upsertJob } from './persistence';
 import { executeCaptureJob } from './runner';
-import type { CaptureJob, CaptureJobInput } from './types';
+import { mealPhotoUris, type CaptureJob, type CaptureJobInput } from './types';
+
+/** A finished or failed scan nobody came back to is dropped after this long. */
+export const JOB_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 
 type Listener = () => void;
 
@@ -56,6 +60,8 @@ const jobs = new Map<string, CaptureJob>();
 const listeners = new Set<Listener>();
 /** Jobs whose originating screen is currently mounted and rendering their live status — see the file header's "fast path vs. background path". */
 const watchedJobIds = new Set<string>();
+/** Jobs with an AI call actually running in this process. */
+const inFlight = new Set<string>();
 
 let cachedSnapshot: CaptureJob[] | null = null;
 let hydratePromise: Promise<void> | null = null;
@@ -123,7 +129,7 @@ export function submitJob(db: Database, date: string, input: CaptureJobInput): C
   const job = createJob(generateJobId(), date, input, now);
   jobs.set(job.id, job);
   emit();
-  void upsertJob(db, job);
+  void save(db, job);
   void runJob(db, job.id);
   return job;
 }
@@ -132,13 +138,26 @@ async function runJob(db: Database, id: string): Promise<void> {
   const job = jobs.get(id);
   if (!job) return;
 
-  const result = await executeCaptureJob(job.input).catch((err: unknown) => ({
-    ok: false as const,
-    reason: 'network' as const,
-    detail: err instanceof Error ? err.message : String(err),
-  }));
+  inFlight.add(id);
+  try {
+    const result = await executeCaptureJob(job.input).catch((err: unknown) => {
+      console.error('[capture] job failed', err);
+      return { ok: false as const, reason: 'service' as const };
+    });
 
-  await settleJob(db, id, result.ok ? { ok: true, entries: result.entries } : { ok: false, message: describeAiFailure(job.input.kind, result) });
+    await settleJob(db, id, result.ok ? { ok: true, entries: result.entries } : { ok: false, message: describeAiFailure(job.input.kind, result) });
+  } finally {
+    inFlight.delete(id);
+  }
+}
+
+/** A failed write loses durability, not the result on screen. */
+async function save(db: Database, job: CaptureJob): Promise<void> {
+  try {
+    await upsertJob(db, job);
+  } catch (err) {
+    console.error('[capture] could not save job', err);
+  }
 }
 
 async function settleJob(db: Database, id: string, outcome: { ok: true; entries: CaptureJob['entries'] } | { ok: false; message: string }): Promise<void> {
@@ -148,7 +167,7 @@ async function settleJob(db: Database, id: string, outcome: { ok: true; entries:
   const now = Date.now();
   const settled = outcome.ok ? markDone(job, outcome.entries ?? [], now) : markError(job, outcome.message, now);
   jobs.set(id, settled);
-  await upsertJob(db, settled);
+  await save(db, settled);
   emit();
 
   if (!isActivelyWatched(id)) {
@@ -163,7 +182,7 @@ export function retryJob(db: Database, id: string): void {
   const retrying = toRetrying(job, Date.now());
   jobs.set(id, retrying);
   emit();
-  void upsertJob(db, retrying);
+  void save(db, retrying);
   void runJob(db, id);
 }
 
@@ -180,17 +199,45 @@ export function dismissJob(db: Database, id: string): void {
   void deleteJob(db, id);
 }
 
+/** Keeps what the person changed on a finished scan's review sheet when they close it without logging. */
+export function updateJobEntries(db: Database, id: string, entries: CaptureJob['entries']): void {
+  const job = jobs.get(id);
+  if (!job || job.status !== 'done') return;
+  const next = { ...job, entries, updatedAt: Date.now() };
+  jobs.set(id, next);
+  emit();
+  void save(db, next);
+}
+
+/** Undo for a discard. A scan that finished while discarded has no result, so it comes back retryable. */
+export function restoreJob(db: Database, job: CaptureJob): void {
+  if (jobs.has(job.id)) return;
+  const restored = inFlight.has(job.id) ? job : markInterrupted(job, Date.now());
+  jobs.set(job.id, restored);
+  emit();
+  void save(db, restored);
+}
+
 async function hydrate(db: Database): Promise<void> {
   const persisted = await listJobs(db);
   const now = Date.now();
   for (const job of persisted) {
+    // Submitted in this session while we were still reading: it is live, not interrupted.
+    if (jobs.has(job.id)) continue;
+    if (job.status !== 'processing' && now - job.updatedAt > JOB_KEEP_MS) {
+      await deleteJob(db, job.id);
+      continue;
+    }
     const settled = markInterrupted(job, now);
     jobs.set(settled.id, settled);
     if (settled !== job) {
-      void upsertJob(db, settled);
+      await save(db, settled);
     }
   }
   emit();
+  cleanupCaptureFiles(
+    Array.from(jobs.values()).flatMap((j) => (j.input.kind === 'meal_photo' ? mealPhotoUris(j.input) : [j.input.photoUri]))
+  );
 }
 
 /**
@@ -232,6 +279,7 @@ export function resetCaptureJobsStoreForTesting(): void {
   jobs.clear();
   listeners.clear();
   watchedJobIds.clear();
+  inFlight.clear();
   cachedSnapshot = null;
   hydratePromise = null;
   responseListenerSubscription?.remove();

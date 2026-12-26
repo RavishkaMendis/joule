@@ -93,12 +93,10 @@ describe('scanFoodEntriesForDataHealth', () => {
       expect(findingFor(scanFoodEntriesForDataHealth([entry]), 'fat')).toBeUndefined();
     });
 
-    it('flags positive kcal recorded against zero grams (energy from nothing) with a null suggestion (density, not macro-derivable in the usual sense, still computed if macros present)', () => {
-      const entry = makeEntry({ id: 'nograms', grams: 0, kcal: 200, protein_g: 10, carbs_g: 10, fat_g: 5 });
-      const finding = findingFor(scanFoodEntriesForDataHealth([entry]), 'nograms');
-      expect(finding?.category).toBe('implausible_density');
-      // Macros here (10/10/5) ARE non-negative/finite, so a suggestion is still derivable.
-      expect(finding?.suggestedKcal).toBe(4 * 10 + 4 * 10 + 9 * 5);
+    it('leaves entries with no weight alone: supplements and imported day totals', () => {
+      const supplement = makeEntry({ id: 'supp', grams: 0, kcal: 120, protein_g: 5, carbs_g: 0, fat_g: 0 });
+      const imported = makeEntry({ id: 'csv_import_day_2026-08-01', grams: 0, kcal: 2200, protein_g: 0, carbs_g: 0, fat_g: 0 });
+      expect(scanFoodEntriesForDataHealth([supplement, imported])).toEqual([]);
     });
 
     it('takes priority over a plain Atwater mismatch when both technically apply', () => {
@@ -152,6 +150,23 @@ describe('scanFoodEntriesForDataHealth', () => {
       const entry = makeEntry({ id: 'mismatch2', grams: 100, kcal: 400, protein_g: 25, carbs_g: 0, fat_g: 3 });
       const finding = findingFor(scanFoodEntriesForDataHealth([entry]), 'mismatch2');
       expect(finding?.message.toLowerCase()).not.toMatch(/wrong|error|bad|mistake|warning/);
+    });
+  });
+
+  describe('what a fix may do', () => {
+    it('never suggests 0 kcal for an entry with no protein, carbs or fat (a drink)', () => {
+      const entry = makeEntry({ id: 'beer', grams: 375, kcal: 150, protein_g: 0, carbs_g: 0, fat_g: 0 });
+      const finding = findingFor(scanFoodEntriesForDataHealth([entry]), 'beer');
+      expect(finding?.suggestedKcal).toBeNull();
+      expect(finding?.bulkSafe).toBe(false);
+    });
+
+    it('leaves a lowering fix out of "change all", since alcohol and fibre carry energy', () => {
+      const wine = makeEntry({ id: 'wine', grams: 150, kcal: 125, protein_g: 0, carbs_g: 4, fat_g: 0 });
+      const low = makeEntry({ id: 'kj', grams: 250, kcal: 239, protein_g: 20, carbs_g: 40, fat_g: 65 });
+      const findings = scanFoodEntriesForDataHealth([wine, low]);
+      expect(findingFor(findings, 'wine')?.bulkSafe).toBe(false);
+      expect(findingFor(findings, 'kj')?.bulkSafe).toBe(true);
     });
   });
 

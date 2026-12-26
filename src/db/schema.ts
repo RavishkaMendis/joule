@@ -1247,3 +1247,19 @@ CREATE TABLE IF NOT EXISTS workout_session_draft (
   updated_at  INTEGER NOT NULL
 );
 `;
+
+// ═══════════════════════════════════════════════════════════════════════
+// v14 — logging a pot by portion, without weighing it.
+//
+//   pot.servings            how many servings the batch makes (optional)
+//   pot.remaining_fraction  share of the batch left, 0..1. NULL on a pot not
+//                           touched since before v14: read it from grams.
+//   food_entry.pot_fraction set ONLY for a portion serving: the share of the
+//                           batch it took. NULL = weighed, so its share is
+//                           grams / the pot's cooked weight.
+// ═══════════════════════════════════════════════════════════════════════
+export const SCHEMA_V14_SQL = `
+ALTER TABLE pot ADD COLUMN servings REAL;
+ALTER TABLE pot ADD COLUMN remaining_fraction REAL;
+ALTER TABLE food_entry ADD COLUMN pot_fraction REAL;
+`;

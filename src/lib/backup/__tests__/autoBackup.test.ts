@@ -34,6 +34,9 @@ import { resetCheckInHistoryForTesting } from '../../checkInHistory';
 import { resetNotificationSettingsStoreForTesting } from '../../notifications/settingsStore';
 import { resetTargetOverrideForTesting } from '../../targetOverrideStore';
 
+// errorLog writes through the app's own database, which doesn't exist here.
+jest.mock('../../errorLog', () => ({ recordError: jest.fn() }));
+
 describe('shouldRunBackup (once-per-day throttle)', () => {
   test('runs immediately if it has never run before', () => {
     expect(shouldRunBackup(null, 1_000_000)).toBe(true);
@@ -197,6 +200,8 @@ describe.each([
   });
 
   async function setUpGrantIfNeeded(db: Database, folderName: string): Promise<void> {
+    // An empty app never replaces or prunes older backups, so give it something.
+    await db.runAsync("INSERT INTO weight_log (date, weight_kg, source) VALUES ('2026-07-01', 80, 'manual')");
     if (platform === 'android') {
       await grantAndroidFolder(db, folderName);
     }

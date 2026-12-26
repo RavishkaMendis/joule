@@ -23,7 +23,7 @@
 // "yes" — which is worse than no flag at all. So this never prompts, never
 // badges, never appears on its own: it is a line the owner reaches for
 // when they know a day is wrong, sitting where they'd already be looking
-// (the foot of that day's log). Styling is `textTertiary` at `type.small`
+// (the foot of that day's log). Styling is `type.small`
 // — present, findable, and the least prominent thing on the screen.
 //
 // The one state that is NOT quiet is the flagged state, deliberately: an
@@ -63,18 +63,17 @@ type Props = {
 export function DayCompletenessNote({ isToday, isComplete, entryCount, onSetComplete }: Props) {
   if (isComplete && entryCount === 0) return null;
 
-  const dayWord = isToday ? 'today' : 'this day';
+  const dayWord = isToday ? 'Today' : 'This day';
 
   if (!isComplete) {
     return (
       <View style={styles.partialNote}>
-        <Text style={styles.partialTitle}>Marked as not fully logged</Text>
+        <Text style={styles.partialTitle}>{dayWord} is left out</Text>
         <Text style={styles.partialBody}>
-          Joule leaves {dayWord} out of its calorie maths — a partly-logged day would otherwise read as a very low
-          one. Your weight reading still counts.
+          It won’t count towards your daily burn. A weigh-in on this day still counts.
         </Text>
         <Button
-          label="Count this day again"
+          label="Count this day"
           variant="secondary"
           size="sm"
           onPress={() => onSetComplete(true)}
@@ -88,26 +87,25 @@ export function DayCompletenessNote({ isToday, isComplete, entryCount, onSetComp
     <Pressable
       onPress={() => onSetComplete(false)}
       accessibilityRole="button"
-      accessibilityLabel={`Not everything logged ${isToday ? 'today' : 'on this day'}`}
-      accessibilityHint="Leaves this day out of Joule's calorie estimate. Your weight reading still counts."
+      accessibilityLabel="Missed some food? Leave this day out"
       hitSlop={8}
       style={styles.offer}
     >
-      <Text style={styles.offerText}>Not everything logged {isToday ? 'today' : 'on this day'}?</Text>
+      <Text style={styles.offerText}>Missed some food? Leave this day out</Text>
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
   offer: {
-    minHeight: 32,
+    minHeight: 44,
     justifyContent: 'center',
     alignItems: 'center',
     paddingVertical: spacing.sm,
   },
   offerText: {
     ...type.small,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
   },
   partialNote: {
     backgroundColor: colors.surface,
@@ -125,7 +123,7 @@ const styles = StyleSheet.create({
   },
   partialBody: {
     ...type.small,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
   },
   partialAction: {
     alignSelf: 'flex-start',

@@ -50,7 +50,7 @@ describe('parseZeppRow', () => {
     const outcome = parseZeppRow({ Date: 'not a date' }, { date: 'Date' }, 0);
     expect(outcome.ok).toBe(false);
     if (outcome.ok) return;
-    expect(outcome.failure.reason).toContain('could not parse date');
+    expect(outcome.failure.reason).toContain('could not read the date');
   });
 
   it('leaves unmapped optional fields null', () => {

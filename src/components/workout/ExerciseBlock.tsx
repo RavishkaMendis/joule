@@ -10,7 +10,7 @@
 // label.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Button, Card } from '../ui';
@@ -53,6 +53,21 @@ export function ExerciseBlock(props: Props) {
   const [noteOpen, setNoteOpen] = useState(!!props.note);
   const [noteText, setNoteText] = useState(props.note ?? '');
   useEffect(() => setNoteText(props.note ?? ''), [props.note]);
+  /** Typed and not saved yet; also saved if the screen is left mid-sentence. */
+  const unsavedNote = useRef<string | null>(null);
+  const commitNote = useRef(props.onNoteCommit);
+  commitNote.current = props.onNoteCommit;
+  const saveNote = () => {
+    if (unsavedNote.current === null) return;
+    commitNote.current(unsavedNote.current);
+    unsavedNote.current = null;
+  };
+  useEffect(
+    () => () => {
+      if (unsavedNote.current !== null) commitNote.current(unsavedNote.current);
+    },
+    []
+  );
 
   return (
     <Card style={styles.card}>
@@ -122,8 +137,12 @@ export function ExerciseBlock(props: Props) {
         <TextInput
           style={styles.note}
           value={noteText}
-          onChangeText={setNoteText}
-          onEndEditing={() => props.onNoteCommit(noteText)}
+          onChangeText={(t) => {
+            unsavedNote.current = t;
+            setNoteText(t);
+          }}
+          onEndEditing={saveNote}
+          accessibilityLabel={`Note for ${props.name}`}
           placeholder="Note for this exercise (seat height, tempo, how it felt)"
           placeholderTextColor={colors.textTertiary}
           multiline
@@ -137,7 +156,8 @@ export function ExerciseBlock(props: Props) {
           if (row.type === 'addDrop') {
             return (
               <Pressable key={row.key} onPress={() => props.onAddDrop(row)} style={styles.addDrop} accessibilityRole="button">
-                <Text style={styles.addDropText}>+ Add drop</Text>
+                <Ionicons name="add" size={16} color={colors.accent} />
+                <Text style={styles.addDropText}>Add drop</Text>
               </Pressable>
             );
           }
@@ -187,7 +207,7 @@ const styles = StyleSheet.create({
   title: { ...type.h2, color: colors.text, flexShrink: 1 },
   labelChip: {
     minWidth: 30,
-    height: 24,
+    minHeight: 24,
     paddingHorizontal: spacing.sm,
     borderRadius: radii.pill,
     backgroundColor: colors.accentSubtle,
@@ -211,7 +231,7 @@ const styles = StyleSheet.create({
     textAlignVertical: 'top',
   },
   table: { gap: spacing.xs },
-  addDrop: { minHeight: minTouchTarget, justifyContent: 'center', paddingLeft: spacing.xl },
+  addDrop: { minHeight: minTouchTarget, flexDirection: 'row', alignItems: 'center', gap: spacing.xs, paddingLeft: spacing.xl },
   addDropText: { ...type.label, color: colors.accent },
   addSet: { marginTop: spacing.xs },
 });

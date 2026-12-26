@@ -18,6 +18,8 @@ import { View, Text, StyleSheet } from 'react-native';
 import Svg, { Rect, Line } from 'react-native-svg';
 import { colors, spacing, type } from '../../lib/theme';
 import { chartCard } from './chartCard';
+import { ChartHeader } from './ChartHeader';
+import { formatNumber } from '../../lib/format';
 import { ChartGrid, CHART_GRID_LEFT } from './ChartGrid';
 import { useChartWidth } from './chartWidth';
 import { StatFigure } from '../StatFigure';
@@ -34,13 +36,14 @@ const BAR_GAP = 2;
 
 export function AdherenceChart({ series, height = 140 }: Props) {
   const width = useChartWidth();
-  const loggedCount = series.filter((d) => d.loggedKcal !== null).length;
+  const logged = series.filter((d) => d.loggedKcal !== null);
+  const loggedCount = logged.length;
 
-  if (series.length === 0) {
+  if (loggedCount === 0) {
     return (
       <View style={chartCard.container}>
-        <Text style={chartCard.title}>Intake adherence</Text>
-        <Text style={chartCard.empty}>Nothing logged in this window yet.</Text>
+        <ChartHeader title="Days logged" />
+        <Text style={chartCard.empty}>Log a meal and your days show up here.</Text>
       </View>
     );
   }
@@ -49,7 +52,7 @@ export function AdherenceChart({ series, height = 140 }: Props) {
   const plotHeight = height - CHART_PADDING.top - CHART_PADDING.bottom;
 
   const barSlotWidth = plotWidth / series.length;
-  const barWidth = Math.max(barSlotWidth - BAR_GAP, 1);
+  const barWidth = Math.max(barSlotWidth - (barSlotWidth > 4 ? BAR_GAP : 0), 1);
 
   const targetKcal = series.find((d) => d.targetKcal !== null)?.targetKcal ?? null;
   const extent = numericExtent(
@@ -58,56 +61,67 @@ export function AdherenceChart({ series, height = 140 }: Props) {
   ) ?? [0, 2500];
   const yMax = Math.max(extent[1] * 1.1, 1);
   const yScale = linearScale([0, yMax], [CHART_PADDING.top + plotHeight, CHART_PADDING.top]);
+  const anyOpen = logged.some((d) => !d.isComplete);
+  const summary =
+    `Days logged: ${loggedCount} of ${series.length}.` +
+    (targetKcal !== null ? ` Your current target is ${formatNumber(targetKcal)} kcal.` : '');
 
   return (
     <View style={chartCard.container}>
-      <View style={chartCard.headerRow}>
-        <Text style={chartCard.title}>Intake adherence</Text>
-        {/* Deliberately NOT `adherenceLabel(...)`, which formats the whole
-            "Logged 18/21 days" sentence. That helper is shared with the
-            weekly check-in's `Row`, where a sentence is right; here the
-            ratio is the figure, so it is split rather than the helper being
-            changed for both callers. */}
-        <StatFigure value={`${loggedCount}/${series.length}`} unit="days logged" />
-      </View>
-      <Svg width={width} height={height}>
-        <ChartGrid domain={[0, yMax]} yScale={yScale} width={width} right={CHART_PADDING.right} />
-        {targetKcal !== null && (
-          <Line
-            x1={CHART_PADDING.left}
-            x2={width - CHART_PADDING.right}
-            y1={yScale(targetKcal)}
-            y2={yScale(targetKcal)}
-            stroke={colors.textTertiary}
-            strokeWidth={1}
-            strokeDasharray="4,4"
-          />
-        )}
-        {series.map((day, i) => {
-          // The gap contract: no logged value at all -> render nothing for
-          // this day. This is the one branch that makes the "gaps, not
-          // zeros" requirement true; do not add an else-bar here.
-          if (day.loggedKcal === null) return null;
-
-          const x = CHART_PADDING.left + i * barSlotWidth + BAR_GAP / 2;
-          const barHeight = Math.max(yScale(0) - yScale(day.loggedKcal), 1);
-          const y = yScale(day.loggedKcal);
-
-          return (
-            <Rect
-              key={day.date}
-              x={x}
-              y={y}
-              width={barWidth}
-              height={barHeight}
-              fill={colors.accent}
-              opacity={day.isComplete ? 0.9 : 0.4}
-              rx={3}
+      <ChartHeader title="Days logged">
+        <StatFigure value={`${loggedCount}/${series.length}`} unit="days" />
+      </ChartHeader>
+      <View accessible accessibilityRole="image" accessibilityLabel={summary}>
+        <Svg width={width} height={height}>
+          <ChartGrid domain={[0, yMax]} yScale={yScale} width={width} right={CHART_PADDING.right} />
+          {targetKcal !== null && (
+            <Line
+              x1={CHART_PADDING.left}
+              x2={width - CHART_PADDING.right}
+              y1={yScale(targetKcal)}
+              y2={yScale(targetKcal)}
+              stroke={colors.textTertiary}
+              strokeWidth={1}
+              strokeDasharray="4,4"
             />
-          );
-        })}
-      </Svg>
-      <Text style={styles.hint}>Gaps are unlogged days, not zero-calorie days.</Text>
+          )}
+          {series.map((day, i) => {
+            // The gap contract: no logged value at all -> render nothing for
+            // this day. This is the one branch that makes the "gaps, not
+            // zeros" requirement true; do not add an else-bar here.
+            if (day.loggedKcal === null) return null;
+
+            const x = CHART_PADDING.left + i * barSlotWidth + (barSlotWidth - barWidth) / 2;
+            const barHeight = Math.max(yScale(0) - yScale(day.loggedKcal), 1);
+            const y = yScale(day.loggedKcal);
+
+            // Today so far and part-logged days are outlined, not just fainter.
+            return (
+              <Rect
+                key={day.date}
+                x={x}
+                y={y}
+                width={barWidth}
+                height={barHeight}
+                fill={day.isComplete ? colors.accent : 'transparent'}
+                stroke={day.isComplete ? undefined : colors.accent}
+                strokeWidth={day.isComplete ? 0 : 1}
+                opacity={0.9}
+                rx={Math.min(3, barWidth / 2)}
+              />
+            );
+          })}
+        </Svg>
+      </View>
+      <Text style={styles.hint}>
+        {[
+          targetKcal !== null ? 'Dashed line: your current target.' : null,
+          anyOpen ? 'Outlined: today so far, or a part-logged day.' : null,
+          'Blank: nothing logged.',
+        ]
+          .filter(Boolean)
+          .join(' ')}
+      </Text>
     </View>
   );
 }

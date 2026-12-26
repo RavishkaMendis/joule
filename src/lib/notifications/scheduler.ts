@@ -89,15 +89,74 @@ export async function scheduleDailyReminder(
   });
 }
 
-/** Cancels a specific previously-scheduled reminder by identifier. A no-op (not an error) if `identifier` is null or already gone. */
+/**
+ * Cancels the previously-scheduled reminder by identifier, then any other copy
+ * of it still pending (the skip-today set is seven notifications). A no-op, not
+ * an error, when there is nothing to cancel.
+ */
 export async function cancelReminder(identifier: string | null): Promise<void> {
-  if (!identifier) return;
+  if (identifier) await cancelQuietly(identifier);
+  try {
+    const pending = await Notifications.getAllScheduledNotificationsAsync();
+    for (const request of pending) {
+      if (isWeighInReminderData(request.content.data)) await cancelQuietly(request.identifier);
+    }
+  } catch {
+    // Listing failed; the identifier above was still cancelled.
+  }
+}
+
+async function cancelQuietly(identifier: string): Promise<void> {
   try {
     await Notifications.cancelScheduledNotificationAsync(identifier);
   } catch {
     // Already cancelled/expired/unknown id — nothing to do. Never let a
     // stale identifier turn "turn the reminder off" into a crash.
   }
+}
+
+/**
+ * The reminder with today's occurrence left out, for when the weight is already
+ * logged: a weekly repeat for each of the other six days, plus a single one a
+ * week from today. The next app open after today's time puts the plain daily
+ * trigger back; if the app is never opened again the six weekly ones carry on,
+ * so the reminder can't go silent for good.
+ */
+export async function scheduleReminderSkippingToday(
+  hour: number,
+  minute: number,
+  now: Date,
+  previousIdentifier: string | null
+): Promise<string> {
+  await ensureAndroidChannel();
+  await cancelReminder(previousIdentifier);
+  const content = {
+    title: WEIGH_IN_REMINDER_TITLE,
+    body: WEIGH_IN_REMINDER_BODY,
+    data: WEIGH_IN_NOTIFICATION_DATA,
+  };
+  // expo-notifications counts weekdays from 1 = Sunday.
+  for (let weekday = 1; weekday <= 7; weekday++) {
+    if (weekday === now.getDay() + 1) continue;
+    await Notifications.scheduleNotificationAsync({
+      content,
+      trigger: {
+        type: Notifications.SchedulableTriggerInputTypes.WEEKLY,
+        weekday,
+        hour,
+        minute,
+        channelId: ANDROID_CHANNEL_ID,
+      },
+    });
+  }
+  return Notifications.scheduleNotificationAsync({
+    content,
+    trigger: {
+      type: Notifications.SchedulableTriggerInputTypes.DATE,
+      date: new Date(now.getFullYear(), now.getMonth(), now.getDate() + 7, hour, minute),
+      channelId: ANDROID_CHANNEL_ID,
+    },
+  });
 }
 
 /**
@@ -142,4 +201,10 @@ export function addWeighInResponseListener(onWeighInTapped: () => void): EventSu
 export function wasLaunchedFromWeighInReminder(): boolean {
   const last = Notifications.getLastNotificationResponse();
   return last !== null && isWeighInReminderData(last.notification.request.content.data);
+}
+
+/** Everything this app has pending or showing, of any kind. For "Delete all my data". */
+export async function cancelEveryNotification(): Promise<void> {
+  await Notifications.cancelAllScheduledNotificationsAsync();
+  await Notifications.dismissAllNotificationsAsync();
 }

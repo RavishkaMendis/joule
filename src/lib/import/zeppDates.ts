@@ -34,6 +34,8 @@ export type DateParseResult = {
   ambiguityNote: string | null;
 };
 
+import { formatDate } from '../localDate';
+
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
@@ -157,7 +159,7 @@ export function parseZeppDate(raw: string): DateParseResult {
     if (isValidYmd(year, bNum, aNum)) {
       return {
         iso: toIso(year, bNum, aNum),
-        ambiguityNote: `"${trimmed}" is ambiguous (both parts <= 12) — read as DD/MM/YYYY (${toIso(year, bNum, aNum)}), not US MM/DD/YYYY.`,
+        ambiguityNote: `"${trimmed}" could be two different days. Read as day first (DD/MM/YYYY): ${formatDate(toIso(year, bNum, aNum))}.`,
       };
     }
     return { iso: null, ambiguityNote: null };

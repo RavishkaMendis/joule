@@ -56,6 +56,8 @@ import { addDaysISO } from '../engine/date';
 import { getEffectiveTargets } from './targetsStore';
 import { explainTargetChange } from './checkInLogic';
 import { activityLabel, goalLabel, sexLabel } from './profileLabels';
+import { rateSize, signedRateForGoal } from './goalRate';
+import { formatNumber } from './format';
 import {
   ENGINE_HISTORY_WINDOW_DAYS,
   filterIntakeForEngine,
@@ -121,8 +123,8 @@ export function describeProfileChanges(from: UserProfile, to: UserProfile): stri
   if (from.goal !== to.goal) {
     changes.push(`Goal: ${goalLabel(from.goal)} → ${goalLabel(to.goal)}`);
   }
-  if (from.rate_kg_per_week !== to.rate_kg_per_week) {
-    changes.push(`Target rate: ${from.rate_kg_per_week} → ${to.rate_kg_per_week} kg/week`);
+  if (to.goal !== 'maintain' && rateSize(from.rate_kg_per_week) !== rateSize(to.rate_kg_per_week)) {
+    changes.push(`Weekly change: ${rateSize(from.rate_kg_per_week)} → ${rateSize(to.rate_kg_per_week)} kg`);
   }
   if (from.activity_seed !== to.activity_seed) {
     changes.push(
@@ -178,11 +180,11 @@ export function explainProfileRetarget(input: {
     });
   }
 
-  const newKcal = Math.round(targets.targetKcal);
+  const newKcal = formatNumber(targets.targetKcal);
   const whatChanged = changes.length > 0 ? `${changes.join('. ')}.` : 'Your details.';
 
   if (previousKcal === null) {
-    return `${whatChanged} There was no target in effect yet, so this sets your first one at ${newKcal} kcal.`;
+    return `${whatChanged} This sets your first target: ${newKcal} kcal.`;
   }
 
   const delta = Math.round(targets.targetKcal - previousKcal);
@@ -190,9 +192,7 @@ export function explainProfileRetarget(input: {
     return `${whatChanged} The target works out the same: ${newKcal} kcal.`;
   }
 
-  return `${whatChanged} The target moves ${delta > 0 ? 'up' : 'down'} ${Math.abs(
-    delta
-  )} kcal, to ${newKcal} kcal.`;
+  return `${whatChanged} The target moves ${delta > 0 ? 'up' : 'down'} ${formatNumber(Math.abs(delta))} kcal, to ${newKcal} kcal.`;
 }
 
 export type ProfileRetargetPreview = {
@@ -227,9 +227,12 @@ export type ProfileRetargetPreview = {
  */
 export async function previewProfileRetarget(
   db: Database,
-  updatedProfile: UserProfile,
-  todayISO: string
+  edited: UserProfile,
+  todayISO: string,
+  /** The profile before the edit, when it has already been saved (so a new weigh-in is included). */
+  before?: UserProfile
 ): Promise<ProfileRetargetPreview> {
+  const updatedProfile: UserProfile = { ...edited, rate_kg_per_week: signedRateForGoal(edited.goal, edited.rate_kg_per_week) };
   const startDate = addDaysISO(todayISO, -ENGINE_HISTORY_WINDOW_DAYS);
 
   const [intakeRows, weightRows, stored, effective] = await Promise.all([
@@ -250,7 +253,8 @@ export async function previewProfileRetarget(
   const tdee = computeTDEE(filterIntakeForEngine(intake, todayISO), weights, updatedProfile);
   const targets = computeTargets(tdee, updatedProfile);
 
-  const changes = stored ? describeProfileChanges(toUserProfile(stored), updatedProfile) : [];
+  const from = before ?? (stored ? toUserProfile(stored) : null);
+  const changes = from ? describeProfileChanges(from, updatedProfile) : [];
   const previousKcal = effective.targets?.targetKcal ?? null;
   const overrideActive = effective.manual;
 
@@ -274,9 +278,17 @@ export async function previewProfileRetarget(
     // about the override layer. This sentence is the one that stops the
     // owner believing a tap changed their target when a number they set
     // by hand is still in charge of what Today displays.
-    explanation: overrideActive
-      ? `${explanation} Your own numbers are set in Daily targets, so this measured target won't take effect until you hand control back there.`
-      : explanation,
+    explanation: [
+      explanation,
+      updatedProfile.protein_override === null
+        ? null
+        : `Protein stays at the ${formatNumber(updatedProfile.protein_override)} g you set.`,
+      overrideActive
+        ? "You're using your own numbers in Daily targets, so this target won't take effect until you switch back there."
+        : null,
+    ]
+      .filter(Boolean)
+      .join(' '),
   };
 }
 

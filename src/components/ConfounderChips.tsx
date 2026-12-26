@@ -11,6 +11,7 @@
 import { Pressable, Text, View, StyleSheet } from 'react-native';
 import { colors, radii, spacing, type, minTouchTarget } from '../lib/theme';
 import * as haptics from '../lib/haptics';
+import { InfoButton } from './ui/InfoButton';
 import type { Confounder } from '../engine/types';
 
 /**
@@ -41,7 +42,10 @@ type Props = {
 export function ConfounderChips({ selected, onSelect }: Props) {
   return (
     <View style={styles.container}>
-      <Text style={styles.hint}>Anything that might make today&apos;s reading noisier? (optional)</Text>
+      <View style={styles.hintRow}>
+        <Text style={styles.hint}>Tag this day (optional)</Text>
+        <InfoButton id="toughDay" />
+      </View>
       <View style={styles.row}>
         {CONFOUNDER_OPTIONS.map((c) => {
           const active = selected === c.value;
@@ -68,10 +72,14 @@ export function ConfounderChips({ selected, onSelect }: Props) {
 
 const styles = StyleSheet.create({
   container: {},
+  hintRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: spacing.sm,
+  },
   hint: {
     ...type.caption,
     color: colors.textSecondary,
-    marginBottom: spacing.sm,
   },
   row: {
     flexDirection: 'row',

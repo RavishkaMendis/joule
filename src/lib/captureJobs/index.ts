@@ -7,5 +7,5 @@ export type { CaptureJob, CaptureJobInput, CaptureJobKind, CaptureJobStatus } fr
 export { captureJobKindLabel, describeJob } from './jobReducer';
 export { describeFailedJobPrompt, jobTapAction, type FailedJobPrompt, type JobTapAction } from './jobPrompt';
 export { captureJobSourceExists } from './runner';
-export { dismissJob, getJob, initCaptureJobsRuntime, retryJob, submitJob } from './store';
+export { dismissJob, getJob, initCaptureJobsRuntime, restoreJob, retryJob, submitJob, updateJobEntries } from './store';
 export { useCaptureJob, useCaptureJobsList, useWatchCaptureJob } from './useCaptureJob';

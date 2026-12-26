@@ -58,14 +58,31 @@ export function initialDuration(input: {
   finishTapAt?: number;
   lastLoggedAt?: number;
 }): number | null {
-  const stored = storedDurationMinutes(input.startedAt, input.endedAtStored);
-  if (stored !== null) return stored;
+  // A stored end is the answer, including `ended_at === started_at`, which is
+  // how "finished, duration unknown" is written (no extra column needed).
+  if (input.endedAtStored !== null) return storedDurationMinutes(input.startedAt, input.endedAtStored);
   for (const t of [input.finishTapAt, input.lastLoggedAt]) {
     if (t !== undefined && t > input.startedAt && t - input.startedAt < TWELVE_HOURS) {
       return Math.max(1, Math.round((t - input.startedAt) / MINUTE));
     }
   }
   return null;
+}
+
+const HOUR = 60 * MINUTE;
+
+/**
+ * When a workout being finished at `now` actually ended, or null when that
+ * can't be known. Sets ticked long before Finish mean the phone was left
+ * running, so the last set is the end. Sets first ticked hours after the
+ * start mean it was written up after the fact.
+ */
+export function suggestedEndAt(input: { startedAt: number; now: number; firstSetAt: number | null; lastSetAt: number | null }): number | null {
+  const { startedAt, now, firstSetAt, lastSetAt } = input;
+  if (firstSetAt !== null && firstSetAt - startedAt > 3 * HOUR) return null;
+  const end = lastSetAt !== null && now - lastSetAt > HOUR ? lastSetAt : now;
+  if (end <= startedAt || end - startedAt >= TWELVE_HOURS) return null;
+  return end;
 }
 
 /** "Today", "Yesterday" or the weekday-date. `today` is an ISO date. */

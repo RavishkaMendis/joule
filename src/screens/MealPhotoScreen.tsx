@@ -69,7 +69,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { CameraView, useCameraPermissions, type CameraCapturedPicture } from 'expo-camera';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
@@ -83,6 +83,11 @@ import * as haptics from '../lib/haptics';
 import { resolveCaptureDate } from '../lib/dateNav';
 import { getDatabase } from '../lib/db';
 import { ConfirmSheet } from '../components/ConfirmSheet';
+import { useAiConsent } from '../components/AiConsent';
+import { showToast } from '../lib/toast';
+import { useSingleFlight } from '../lib/useSingleFlight';
+import { CaptureCloseButton } from '../components/capture/CaptureCloseButton';
+import { TorchButton } from '../components/capture/TorchButton';
 import type { PendingEntry } from '../lib/pendingEntry';
 import { AI_UNAVAILABLE_MESSAGE, isAiConfigured } from '../lib/ai/transport';
 import { dismissJob, submitJob, useCaptureJob, useWatchCaptureJob, type CaptureJobInput } from '../lib/captureJobs';
@@ -94,7 +99,6 @@ import {
   draftPhotos,
   remainingPhotoSlots,
   removePhotoAt,
-  resetAfterConfirm,
   retryFromError,
   toCamera,
   toConfirming,
@@ -138,6 +142,10 @@ export function MealPhotoScreen() {
   // "which job do I apply once it settles".
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const activeJob = useCaptureJob(activeJobId);
+  const { ensureConsent, consentSheet } = useAiConsent();
+  const singleFlight = useSingleFlight();
+  const [notice, setNotice] = useState<string>();
+  const [torch, setTorch] = useState(false);
   // Suppresses the background notification while this screen is mounted
   // and tracking the job — see useCaptureJob.ts / store.ts's "fast path"
   // docs for exactly what this changes.
@@ -226,10 +234,6 @@ export function MealPhotoScreen() {
     navigation.goBack();
   }, [navigation]);
 
-  const resetToCamera = useCallback(() => {
-    void finishActiveJob();
-    setPhase(resetAfterConfirm());
-  }, [finishActiveJob]);
   const retakePhoto = useCallback(() => setPhase(toCamera()), []);
   const retryAfterError = useCallback(() => {
     // "Try again" re-shows `review` for a fresh Analyse tap (unchanged
@@ -239,6 +243,12 @@ export function MealPhotoScreen() {
     void finishActiveJob();
     setPhase((prev) => retryFromError(prev));
   }, [finishActiveJob]);
+
+  // Closing the confirm sheet keeps the finished scan on Today.
+  const keepForLater = useCallback(() => {
+    navigation.goBack();
+    showToast('Kept on Today, ready to review');
+  }, [navigation]);
 
   // Submits the review draft as a background job (src/lib/captureJobs)
   // and returns immediately — the actual AI call happens outside this
@@ -251,21 +261,31 @@ export function MealPhotoScreen() {
   // each file itself — which keeps up to four photos under the proxy's
   // body limit and is what lets a retry after this process restarted work.
   const submitAnalysis = useCallback(
-    async (draft: ReviewDraft) => {
-      setPhase((prev) => toProcessing(prev));
-      const db = await getDatabase();
+    (draft: ReviewDraft) =>
+      singleFlight('analyse', async () => {
+        try {
+          if (!(await ensureConsent())) {
+            setNotice('Nothing was sent. Allow AI features to get an estimate, or enter it yourself.');
+            return;
+          }
+          const db = await getDatabase();
+          setNotice(undefined);
+          setPhase((prev) => toProcessing(prev));
 
-      const photos = draftPhotos(draft);
-      const input: CaptureJobInput = {
-        kind: 'meal_photo',
-        photoUri: photos[0].uri,
-        photoUris: photos.map((p) => p.uri),
-        textNote: draft.textNote.trim() || undefined,
-      };
-      const job = submitJob(db, date, input);
-      setActiveJobId(job.id);
-    },
-    [date]
+          const photos = draftPhotos(draft);
+          const input: CaptureJobInput = {
+            kind: 'meal_photo',
+            photoUri: photos[0].uri,
+            photoUris: photos.map((p) => p.uri),
+            textNote: draft.textNote.trim() || undefined,
+          };
+          setActiveJobId(submitJob(db, date, input).id);
+        } catch (err) {
+          console.error('[MealPhoto] could not start', err);
+          setNotice('Couldn\u2019t start the estimate. Please try again.');
+        }
+      }),
+    [date, ensureConsent, singleFlight]
   );
 
   const capturePhotoAndReview = useCallback(async () => {
@@ -274,26 +294,32 @@ export function MealPhotoScreen() {
       // No base64: the job runner downsizes from the file, so encoding a
       // full-size frame here would only slow the shutter.
       const photo: CameraCapturedPicture = await cameraRef.takePictureAsync({ quality: 0.7 });
+      setNotice(undefined);
       setPhase(toReview({ uri: photo.uri }));
-    } catch {
-      // Camera capture failed silently — stay on the camera phase so the
-      // user can just try the shutter again rather than being bounced to
-      // an error screen for a transient capture glitch.
+    } catch (err) {
+      console.error('[MealPhoto] capture failed', err);
+      showToast('Couldn\u2019t take the photo. Try again.');
     }
   }, [cameraRef]);
 
   const pickFromGalleryAndReview = useCallback(async () => {
     // Multi-select is allowed from the start: picking three angles of a plate
     // in one go is the gallery equivalent of tapping "add angle" twice.
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      quality: 0.7,
-      allowsMultipleSelection: true,
-      selectionLimit: MAX_MEAL_PHOTOS,
-    });
-    if (result.canceled || result.assets.length === 0) return;
-    const [first, ...rest] = result.assets.map((a): CapturedPhoto => ({ uri: a.uri }));
-    setPhase(addExtraPhotos(toReview(first), rest));
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        quality: 0.7,
+        allowsMultipleSelection: true,
+        selectionLimit: MAX_MEAL_PHOTOS,
+      });
+      if (result.canceled || result.assets.length === 0) return;
+      const [first, ...rest] = result.assets.map((a): CapturedPhoto => ({ uri: a.uri }));
+      setNotice(undefined);
+      setPhase(addExtraPhotos(toReview(first), rest));
+    } catch (err) {
+      console.error('[MealPhoto] gallery failed', err);
+      showToast('Couldn\u2019t open your photos. Try again.');
+    }
   }, []);
 
   // Extra angles, added from the review phase. The OS camera (a tap-and-return,
@@ -303,27 +329,36 @@ export function MealPhotoScreen() {
   const addAngleFromCamera = useCallback(async () => {
     try {
       const permission = await ImagePicker.requestCameraPermissionsAsync();
-      if (!permission.granted) return;
+      if (!permission.granted) {
+        setNotice('Allow camera access in Settings, or add the photo from your gallery.');
+        return;
+      }
       const shot = await ImagePicker.launchCameraAsync({ quality: 0.7 });
       if (shot.canceled || shot.assets.length === 0) return;
       const added = shot.assets.map((a): CapturedPhoto => ({ uri: a.uri }));
       setPhase((prev) => addExtraPhotos(prev, added));
-    } catch {
-      // The OS camera failed to open; the draft is untouched, so just stay on review.
+    } catch (err) {
+      console.error('[MealPhoto] camera failed', err);
+      setNotice('The camera didn\u2019t open. Try again.');
     }
   }, []);
 
   const addAngleFromGallery = useCallback(async (slots: number) => {
     if (slots <= 0) return;
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      quality: 0.7,
-      allowsMultipleSelection: true,
-      selectionLimit: slots,
-    });
-    if (result.canceled || result.assets.length === 0) return;
-    const added = result.assets.map((a): CapturedPhoto => ({ uri: a.uri }));
-    setPhase((prev) => addExtraPhotos(prev, added));
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        quality: 0.7,
+        allowsMultipleSelection: true,
+        selectionLimit: slots,
+      });
+      if (result.canceled || result.assets.length === 0) return;
+      const added = result.assets.map((a): CapturedPhoto => ({ uri: a.uri }));
+      setPhase((prev) => addExtraPhotos(prev, added));
+    } catch (err) {
+      console.error('[MealPhoto] gallery failed', err);
+      setNotice('Couldn\u2019t open your photos. Try again.');
+    }
   }, []);
 
   if (!isAiConfigured()) {
@@ -348,7 +383,7 @@ export function MealPhotoScreen() {
           await finishActiveJob();
           navigation.goBack();
         }}
-        onCancel={resetToCamera}
+        onCancel={keepForLater}
         fallbackAction={undefined}
       />
     );
@@ -357,7 +392,7 @@ export function MealPhotoScreen() {
   if (phase.phase === 'error') {
     return (
       <CaptureStatusScreen
-        title="Couldn't read that photo"
+        title="Couldn't get an estimate"
         message={phase.message}
         actions={[
           { label: 'Try again', onPress: retryAfterError },
@@ -403,7 +438,9 @@ export function MealPhotoScreen() {
           onChangeTextNote={(v) => setPhase((prev) => updateTextNote(prev, v))}
           onRetake={retakePhoto}
           onAnalyse={() => void submitAnalysis(phase.draft)}
+          notice={notice}
         />
+        {consentSheet}
       </View>
     );
   }
@@ -421,12 +458,12 @@ export function MealPhotoScreen() {
         message={
           cameraPermission.canAskAgain
             ? 'Joule needs the camera to photograph your meal.'
-            : 'Camera permission was denied. You can still log this food manually, or pick a photo from your gallery.'
+            : 'Camera access is off for Joule. Turn it on in your phone settings, pick a photo from your gallery, or enter the food yourself.'
         }
         actions={[
-          ...(cameraPermission.canAskAgain
-            ? [{ label: 'Grant camera access', onPress: () => void requestCameraPermission() }]
-            : []),
+          cameraPermission.canAskAgain
+            ? { label: 'Allow camera access', onPress: () => void requestCameraPermission() }
+            : { label: 'Open settings', onPress: () => void Linking.openSettings() },
           { label: 'Pick from gallery instead', onPress: () => void pickFromGalleryAndReview(), variant: 'secondary' as const },
           { label: 'Enter manually instead', onPress: goToManualEntry, variant: 'secondary' as const },
         ]}
@@ -436,10 +473,11 @@ export function MealPhotoScreen() {
 
   return (
     <View style={styles.screen}>
-      <CameraView style={StyleSheet.absoluteFill} facing="back" ref={setCameraRef} />
-      <View style={[styles.overlay, { paddingTop: insets.top + spacing.lg, paddingBottom: insets.bottom + spacing.lg }]}>
+      <CameraView style={StyleSheet.absoluteFill} facing="back" ref={setCameraRef} enableTorch={torch} />
+      <CaptureCloseButton />
+      <View style={[styles.overlay, { paddingTop: insets.top + spacing.xxxl, paddingBottom: insets.bottom + spacing.lg }]}>
         <CaptureDateBanner date={date} />
-        <CaptureHint>Photograph the plate — you'll add context after</CaptureHint>
+        <CaptureHint>Photograph the plate. You can add a note next.</CaptureHint>
 
         {showPotNudge && (
           <Pressable
@@ -451,7 +489,7 @@ export function MealPhotoScreen() {
             accessibilityRole="button"
           >
             <Text style={styles.potNudgeText}>Log from your pot instead — it&apos;s more accurate</Text>
-            <Pressable onPress={dismissPotNudgeBanner} hitSlop={12} accessibilityRole="button" accessibilityLabel="Dismiss">
+            <Pressable onPress={dismissPotNudgeBanner} hitSlop={14} accessibilityRole="button" accessibilityLabel="Dismiss">
               <Ionicons name="close" size={18} color={colors.textSecondary} />
             </Pressable>
           </Pressable>
@@ -463,6 +501,7 @@ export function MealPhotoScreen() {
           onShutterPress={() => void capturePhotoAndReview()}
           onGalleryPress={() => void pickFromGalleryAndReview()}
           onManualEntryPress={goToManualEntry}
+          leadingAccessory={<TorchButton on={torch} onToggle={() => setTorch((v) => !v)} />}
         />
       </View>
     </View>

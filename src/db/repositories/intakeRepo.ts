@@ -17,6 +17,7 @@
 // columns.
 // ═══════════════════════════════════════════════════════════════════════
 
+import { inTransaction } from '../../lib/transaction';
 import type { Database } from '../database';
 import type { SQLBindValue } from '../database';
 import type { DayIntakeRow } from '../types';
@@ -133,7 +134,13 @@ export type RecomputeAllResult = {
  * single transaction — O(1) SELECT round-trips and O(days / batch size)
  * write round-trips, not O(days) of both.
  */
-export async function recomputeAllDays(db: Database): Promise<RecomputeAllResult> {
+export function recomputeAllDays(db: Database): Promise<RecomputeAllResult> {
+  // The reads are inside too: totals summed before a save lands would
+  // otherwise overwrite that save's day.
+  return inTransaction(db, () => rebuildRollups(db));
+}
+
+async function rebuildRollups(db: Database): Promise<RecomputeAllResult> {
   const [sumRows, existingRows] = await Promise.all([
     db.getAllAsync<{ date: string } & SumRow>(
       `SELECT date, SUM(kcal) as kcal, SUM(protein_g) as protein_g, SUM(carbs_g) as carbs_g, SUM(fat_g) as fat_g
@@ -151,40 +158,33 @@ export async function recomputeAllDays(db: Database): Promise<RecomputeAllResult
     return { daysTouched: 0 };
   }
 
-  await db.execAsync('BEGIN');
-  try {
-    for (let i = 0; i < allDates.length; i += RECOMPUTE_ALL_BATCH_SIZE) {
-      const batch = allDates.slice(i, i + RECOMPUTE_ALL_BATCH_SIZE);
-      const valuesSql = batch.map(() => '(?, ?, ?, ?, ?, ?)').join(', ');
-      const params: SQLBindValue[] = [];
-      for (const date of batch) {
-        const sums = sumsByDate.get(date);
-        params.push(
-          date,
-          sums?.kcal ?? 0,
-          sums?.protein_g ?? 0,
-          sums?.carbs_g ?? 0,
-          sums?.fat_g ?? 0,
-          completeByDate.get(date) ?? 1
-        );
-      }
-
-      await db.runAsync(
-        `INSERT INTO day_intake (date, kcal, protein_g, carbs_g, fat_g, is_complete)
-         VALUES ${valuesSql}
-         ON CONFLICT(date) DO UPDATE SET
-           kcal = excluded.kcal,
-           protein_g = excluded.protein_g,
-           carbs_g = excluded.carbs_g,
-           fat_g = excluded.fat_g,
-           is_complete = excluded.is_complete`,
-        params
+  for (let i = 0; i < allDates.length; i += RECOMPUTE_ALL_BATCH_SIZE) {
+    const batch = allDates.slice(i, i + RECOMPUTE_ALL_BATCH_SIZE);
+    const valuesSql = batch.map(() => '(?, ?, ?, ?, ?, ?)').join(', ');
+    const params: SQLBindValue[] = [];
+    for (const date of batch) {
+      const sums = sumsByDate.get(date);
+      params.push(
+        date,
+        sums?.kcal ?? 0,
+        sums?.protein_g ?? 0,
+        sums?.carbs_g ?? 0,
+        sums?.fat_g ?? 0,
+        completeByDate.get(date) ?? 1
       );
     }
-    await db.execAsync('COMMIT');
-  } catch (e) {
-    await db.execAsync('ROLLBACK');
-    throw e;
+
+    await db.runAsync(
+      `INSERT INTO day_intake (date, kcal, protein_g, carbs_g, fat_g, is_complete)
+       VALUES ${valuesSql}
+       ON CONFLICT(date) DO UPDATE SET
+         kcal = excluded.kcal,
+         protein_g = excluded.protein_g,
+         carbs_g = excluded.carbs_g,
+         fat_g = excluded.fat_g,
+         is_complete = excluded.is_complete`,
+      params
+    );
   }
 
   return { daysTouched: allDates.length };

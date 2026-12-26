@@ -22,6 +22,7 @@ import type { CoachResponse } from './coachPrompt';
 import {
   callOpenRouterStructuredTyped,
   OPENROUTER_MODELS,
+  TIMEOUT_MESSAGE,
   type CallError,
   type InlineMediaPart,
   type StructuredContract,
@@ -164,17 +165,20 @@ export async function callCoach(input: CoachCallInput, fetchImpl: typeof fetch =
 export function describeCoachError(error: CallError): string {
   switch (error.kind) {
     case 'missing_key':
-      return "The coach isn't available in this build — the Joule AI service isn't set up.";
+      return "The coach isn't available in this version of Joule.";
     case 'unauthorized':
-      return "The Joule AI service didn't accept this app's access token.";
     case 'model_not_permitted':
-      return "The Joule AI service doesn't currently allow the model the coach uses.";
+      return 'The coach is turned off for this version of Joule. Update the app.';
+    case 'consent_required':
+      return 'Allow AI features to use the coach.';
     case 'network_error':
-      return "Couldn't reach the AI service. Check your connection.";
+      if (error.message === TIMEOUT_MESSAGE) return "The coach didn't answer in time.";
+      return "Couldn't reach the coach. Check your connection.";
     case 'http_error':
-      if (error.status === 429) return 'The AI service is busy or over its limit right now (HTTP 429).';
-      return `The AI service returned an error (HTTP ${error.status}).`;
+      if (error.status === 429) return 'The coach is busy right now. Try again in a few minutes.';
+      if (error.status === 413) return 'That was too much to send. Attach fewer photos.';
+      return 'The coach had a problem answering.';
     case 'parse_failed_twice':
-      return "The coach's reply came back unreadable twice, so nothing was shown.";
+      return "The coach's reply didn't come through properly.";
   }
 }

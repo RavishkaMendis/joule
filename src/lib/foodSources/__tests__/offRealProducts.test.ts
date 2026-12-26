@@ -118,7 +118,7 @@ describe('genuinely inconsistent source data still flags', () => {
     expect(r.status).toBe('mismatch');
     if (r.status !== 'mismatch') return;
     const note = formatAtwaterNote(r);
-    expect(note).toMatch(/^Calories don't match the macros: 4P\+4C\+9F\+2×fibre ≈ \d+ kcal, but this entry says 454 kcal\./);
+    expect(note).toMatch(/^Calories don't match the protein, carbs and fat \(about \d+ kcal\)\./);
   });
 });
 

@@ -607,3 +607,28 @@ describe('searchOpenFoodFacts (network layer, mocked fetch)', () => {
     expect(result.results[0].kcal).toBeCloseTo(250, 0);
   });
 });
+
+describe('a slow or missing connection', () => {
+  afterEach(() => jest.useRealTimers());
+  const never = new Promise<never>(() => {});
+
+  it.each(['headers', 'body'])('gives up on a lookup stalled at the %s, and does not call it not found', async (stage) => {
+    jest.useFakeTimers();
+    const fetchImpl = jest.fn(() =>
+      stage === 'headers' ? never : Promise.resolve({ ok: true, status: 200, json: () => never })
+    ) as unknown as typeof fetch;
+
+    const lookup = lookupBarcode('123', fetchImpl);
+    const search = searchOpenFoodFacts('oats', fetchImpl);
+    await jest.advanceTimersByTimeAsync(15_001);
+
+    await expect(lookup).resolves.toEqual({ ok: false, reason: 'network_error' });
+    await expect(search).resolves.toEqual({ ok: false, reason: 'network_error' });
+  });
+
+  it('does not send a personal account name in the User-Agent', async () => {
+    const fetchImpl = jest.fn().mockResolvedValue({ ok: false, status: 500 });
+    await lookupBarcode('123', fetchImpl as unknown as typeof fetch);
+    expect(fetchImpl.mock.calls[0][1].headers['User-Agent']).toBe('Joule/1.2 (nutrition app)');
+  });
+});

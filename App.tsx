@@ -31,10 +31,14 @@
 // no backup folder has been granted, and swallows every failure
 // internally — see that file's header for why none of this may ever
 // delay startup or surface as a crash/modal.
+//
+// The splash screen stays up until the database is open (or has failed, which
+// shows StartupError with "Try again" and a way to get the data out).
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useEffect, useRef, useState } from 'react';
-import { AppState, type AppStateStatus, StyleSheet, Text, View } from 'react-native';
+import { AppState, type AppStateStatus, StyleSheet, View } from 'react-native';
+import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { NavigationContainer, DarkTheme, createNavigationContainerRef } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
@@ -60,8 +64,15 @@ import {
   addWeighInResponseListener,
   wasLaunchedFromWeighInReminder,
 } from './src/lib/notifications/scheduler';
+import { syncWeighInReminder } from './src/lib/notifications/reminderActions';
+import { clearSharedFiles } from './src/lib/exportActions';
+import { recordError } from './src/lib/errorLog';
+import type { Database } from './src/db/database';
 
 import { ErrorBoundary } from './src/components/ErrorBoundary';
+import { StartupError } from './src/components/StartupError';
+import { AboutScreen } from './src/screens/AboutScreen';
+import { PrivacyScreen } from './src/screens/PrivacyScreen';
 import { TodayScreen } from './src/screens/TodayScreen';
 import { TrendsScreen } from './src/screens/TrendsScreen';
 import { FoodsScreen } from './src/screens/FoodsScreen';
@@ -118,10 +129,23 @@ const Stack = createNativeStackNavigator<RootStackParamList>();
 const navigationRef = createNavigationContainerRef<RootStackParamList>();
 
 function navigateToWeightEntry(): void {
-  if (navigationRef.isReady()) {
-    navigationRef.navigate('WeightEntry');
-  }
+  if (!navigationRef.isReady()) return;
+  // Not over the welcome or first-run questions (a reminder left from before).
+  const current = navigationRef.getCurrentRoute()?.name;
+  if (current === 'RestoreOffer' || current === 'Onboarding') return;
+  navigationRef.navigate('WeightEntry');
 }
+
+// Held until the database has opened or failed to.
+void SplashScreen.preventAutoHideAsync().catch(() => {});
+
+/** Upkeep on open and on return to the app. Each part fails on its own, quietly. */
+function runUpkeep(db: Database): void {
+  void runAutoBackupIfDue(db);
+  syncWeighInReminder(db).catch((e: unknown) => recordError('reminder', e));
+}
+
+type Startup = { phase: 'loading' } | { phase: 'ready'; hasProfile: boolean } | { phase: 'failed'; error: unknown };
 
 const NAV_THEME = {
   ...DarkTheme,
@@ -211,7 +235,8 @@ function TabNavigator() {
 const FONT_TIMEOUT_MS = 3000;
 
 export default function App() {
-  const [checkingProfile, setCheckingProfile] = useState(true);
+  const [startup, setStartup] = useState<Startup>({ phase: 'loading' });
+  const [attempt, setAttempt] = useState(0);
   // Fonts gate the first real render so there is no flash of unstyled
   // text. `fontsError` and the timeout both release the gate: a font
   // failure must degrade to the system font, never to a blank screen.
@@ -227,28 +252,34 @@ export default function App() {
     return () => clearTimeout(timer);
   }, []);
   const fontsReady = fontsLoaded || fontsError !== null || fontsTimedOut;
-  const [hasProfile, setHasProfile] = useState(false);
   const appState = useRef<AppStateStatus>(AppState.currentState);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const db = await getDatabase();
-      const profile = await profileRepo.getProfile(db);
-      if (!cancelled) {
-        setHasProfile(profile !== null);
-        setCheckingProfile(false);
+      try {
+        const db = await getDatabase();
+        const profile = await profileRepo.getProfile(db);
+        if (cancelled) return;
+        setStartup({ phase: 'ready', hasProfile: profile !== null });
+        clearSharedFiles();
+        // Fire-and-forget: nothing here may delay first paint.
+        runUpkeep(db);
+      } catch (error) {
+        console.error('[startup]', error);
+        recordError('startup', error);
+        if (!cancelled) setStartup({ phase: 'failed', error });
       }
-      // Fire-and-forget: throttled to once/day internally, silent on any
-      // failure, no-op if no backup folder has been granted yet (see
-      // src/lib/backup/autoBackup.ts). Deliberately not awaited — must
-      // never delay first paint.
-      void runAutoBackupIfDue(db);
     })();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [attempt]);
+
+  const settled = startup.phase !== 'loading' && fontsReady;
+  useEffect(() => {
+    if (settled) void SplashScreen.hideAsync().catch(() => {});
+  }, [settled]);
 
   // Weigh-in reminder wiring (morning-reminder task) — this effect owns
   // exactly two things: (1) the in-foreground presentation config, so the
@@ -270,24 +301,31 @@ export default function App() {
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
       if (appState.current.match(/inactive|background/) && nextState === 'active') {
-        void (async () => {
-          const db = await getDatabase();
-          void runAutoBackupIfDue(db);
-        })();
+        // A failed open is already on screen; nothing more to do here.
+        getDatabase().then(runUpkeep, () => {});
       }
       appState.current = nextState;
     });
     return () => subscription.remove();
   }, []);
 
-  if (checkingProfile || !fontsReady) {
+  if (startup.phase !== 'ready' || !fontsReady) {
     return (
       <SafeAreaProvider>
         <ErrorBoundary>
-          <View style={styles.loadingScreen}>
-            <Text style={styles.loadingText}>Loading…</Text>
-          </View>
+          {startup.phase === 'failed' && fontsReady ? (
+            <StartupError
+              error={startup.error}
+              onRetry={() => {
+                setStartup({ phase: 'loading' });
+                setAttempt((n) => n + 1);
+              }}
+            />
+          ) : (
+            <View style={styles.loadingScreen} />
+          )}
         </ErrorBoundary>
+        <StatusBar style="light" />
       </SafeAreaProvider>
     );
   }
@@ -321,7 +359,7 @@ export default function App() {
           }}
         >
           <Stack.Navigator
-            initialRouteName={hasProfile ? 'Tabs' : 'RestoreOffer'}
+            initialRouteName={startup.hasProfile ? 'Tabs' : 'RestoreOffer'}
             screenOptions={STACK_HEADER_OPTIONS}
           >
             <Stack.Screen name="Tabs" component={TabNavigator} options={{ headerShown: false }} />
@@ -342,6 +380,8 @@ export default function App() {
             <Stack.Screen name="RestoreOffer" component={RestoreOfferScreen} options={{ headerShown: false, gestureEnabled: false }} />
             <Stack.Screen name="Settings" component={SettingsScreen} options={LARGE_TITLE} />
             <Stack.Screen name="Backup" component={BackupScreen} options={LARGE_TITLE} />
+            <Stack.Screen name="About" component={AboutScreen} options={LARGE_TITLE} />
+            <Stack.Screen name="Privacy" component={PrivacyScreen} options={LARGE_TITLE} />
             <Stack.Screen name="Profile" component={ProfileScreen} options={LARGE_TITLE} />
             <Stack.Screen name="DataHealth" component={DataHealthScreen} options={LARGE_TITLE} />
             <Stack.Screen name="Nutrients" component={NutrientsScreen} options={LARGE_TITLE} />
@@ -406,10 +446,5 @@ const styles = StyleSheet.create({
   loadingScreen: {
     flex: 1,
     backgroundColor: colors.background,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  loadingText: {
-    color: colors.textSecondary,
   },
 });

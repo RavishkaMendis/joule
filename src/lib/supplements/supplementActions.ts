@@ -137,6 +137,11 @@ export async function logDoseAndFood(
   loggedAt: number = Date.now()
 ): Promise<{ log: SupplementLogRow; entry: FoodEntryRow }> {
   const existingLog = await supplementRepo.getLog(db, supplement.id, date);
+  // Already in the food log for this day: hand that back, don't add it twice.
+  if (existingLog?.food_entry_id) {
+    const already = await db.getFirstAsync<FoodEntryRow>('SELECT * FROM food_entry WHERE id = ?', [existingLog.food_entry_id]);
+    if (already) return { log: existingLog, entry: already };
+  }
   const log = existingLog ?? (await supplementRepo.logDose(db, generateId('supplog'), supplement.id, date, loggedAt));
 
   const { entry } = await logManualEntry(

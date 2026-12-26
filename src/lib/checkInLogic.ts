@@ -18,100 +18,122 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import type { TDEEResult } from '../engine/types';
-import type { TargetResult } from '../engine/targets';
+import { computeTargets, type TargetResult } from '../engine/targets';
+import type { UserProfile } from '../engine/types';
+import { expectedWeeklyChangeKg } from './goalRate';
+import { isUnderweight } from './profileLimits';
+import { formatKcal, formatNumber, formatSigned } from './format';
+import { formatDate } from './localDate';
+import { addDaysISO } from '../engine/date';
 
 export type CheckInComparison = {
   previousTdee: TDEEResult | null;
   newTdee: TDEEResult;
   previousTargetKcal: number | null;
   newTargets: TargetResult;
-  /** Desired weekly rate from the profile, positive = loss magnitude (see targets.ts). */
+  /** Signed weekly rate from the profile, engine convention: positive = losing (goalRate.ts). */
   goalRateKgPerWeek: number;
+  /** The signed rate recorded at the last check-in, when there was one. */
+  previousGoalRateKgPerWeek?: number | null;
 };
+
+/**
+ * The target a check-in may offer. Underweight with a "lose weight" goal gets
+ * a maintenance target instead: Joule won't set a weight-loss one.
+ */
+export function checkInTargets(tdee: TDEEResult, profile: UserProfile): { targets: TargetResult; underweightHold: boolean } {
+  const underweightHold = profile.goal === 'cut' && isUnderweight(tdee.smoothedWeightKg, profile.height_cm);
+  const basis: UserProfile = underweightHold ? { ...profile, goal: 'maintain', rate_kg_per_week: 0 } : profile;
+  return { targets: computeTargets(tdee, basis), underweightHold };
+}
+
+/** A visible warning when this week's data is too thin to say much about this week. */
+export function checkInDataNote(input: { loggedDaysInLast7: number; lastWeighInISO: string | null; todayISO: string }): string | null {
+  const notes: string[] = [];
+  if (input.loggedDaysInLast7 === 0) notes.push('No food was logged in the last 7 days, so this is based on earlier weeks.');
+  if (input.lastWeighInISO !== null && input.lastWeighInISO < addDaysISO(input.todayISO, -7)) {
+    notes.push(`Your last weigh-in was ${formatDate(input.lastWeighInISO)}. Weigh in again for a better number.`);
+  }
+  return notes.length > 0 ? notes.join(' ') : null;
+}
 
 const TDEE_NOISE_FLOOR_KCAL = 15;
 const TREND_NOISE_FLOOR_KG_PER_WEEK = 0.03;
 
 /**
- * Generate a one-sentence, data-grounded explanation of why the target
- * moved (PRD §9.3). Picks the dominant driver among:
- *  - TDEE estimate itself moved (measured expenditure changed)
- *  - Weight trend diverged from the goal rate (adherence/behaviour signal)
- *  - A safety rail clamped the requested number
- *  - Nothing meaningfully changed (target held essentially flat)
- *
- * Never a generic "Your target has been updated" placeholder — every
- * branch below is computed from the actual before/after numbers passed in.
+ * One sentence saying why the target moved (PRD §9.3), computed from the real
+ * before/after numbers. Order: a safety limit, still learning, first target,
+ * no change, a changed goal or rate, daily burn, weight trend.
  */
 export function explainTargetChange(cmp: CheckInComparison): string {
-  const { previousTdee, newTdee, previousTargetKcal, newTargets, goalRateKgPerWeek } = cmp;
+  const { previousTdee, newTdee, previousTargetKcal, newTargets, goalRateKgPerWeek, previousGoalRateKgPerWeek } = cmp;
+  const newKcal = formatKcal(newTargets.targetKcal);
 
   const railReason = newTargets.railReason;
   if (railReason) {
     if (railReason.rail === 'deficit_cap') {
-      return `Your goal rate would need a deficit deeper than ${Math.round(
+      return `Your weekly rate would mean eating more than ${Math.round(
         railReason.maxDeficitFraction * 100
-      )}% of TDEE, so the target is capped at ${Math.round(railReason.cappedKcal)} kcal rather than the ${Math.round(
+      )}% below your daily burn, so the target is limited to ${formatKcal(railReason.cappedKcal)} instead of ${formatKcal(
         railReason.requestedKcal
-      )} kcal your rate implies.`;
+      )}.`;
     }
-    return `Your requested rate would drop below the ${Math.round(
-      railReason.floorKcal
-    )} kcal safety floor, so the target is held at ${Math.round(railReason.cappedKcal)} kcal instead.`;
+    return `Your target would go below the safe minimum of ${formatKcal(railReason.floorKcal)}, so it is held at ${formatKcal(
+      railReason.cappedKcal
+    )}.`;
   }
 
   if (newTdee.dataQuality === 'seeding') {
-    return `Still estimating from your onboarding details — not enough logged days yet to measure TDEE directly, so the target is based on the seed estimate.`;
+    return `Joule is still learning your daily burn, so this target comes from your height, weight, age and activity.`;
   }
 
   if (previousTdee === null || previousTargetKcal === null) {
-    return `First measured target: TDEE is ${Math.round(newTdee.tdee)} kcal (±${Math.round(
-      (newTdee.confidenceHigh - newTdee.confidenceLow) / 2
-    )}), so your target is set to ${Math.round(newTargets.targetKcal)} kcal for your goal rate.`;
+    return `This is your first measured target: you burn about ${formatKcal(newTdee.tdee)} a day, so your target is ${newKcal}.`;
   }
 
   const tdeeDelta = newTdee.tdee - previousTdee.tdee;
-  // Change in the measured trend week-over-week (kg/week). This is the
-  // signal that actually explains a target move driven by "you lost
-  // faster/slower than expected" — NOT trend-vs-goal-rate, which doesn't
-  // tell you what changed since last week.
-  const trendChangeKgPerWeek = newTdee.trendKgPerWeek - previousTdee.trendKgPerWeek;
   const targetDelta = newTargets.targetKcal - previousTargetKcal;
 
   if (Math.abs(targetDelta) < 1) {
-    return `TDEE and your weight trend both held steady this week, so the target stays at ${Math.round(
-      newTargets.targetKcal
-    )} kcal.`;
+    return `Your daily burn and weight trend held steady, so the target stays at ${newKcal}.`;
   }
 
   const direction = targetDelta > 0 ? 'rose' : 'fell';
-  const magnitude = Math.round(Math.abs(targetDelta));
+  const magnitude = formatKcal(Math.abs(targetDelta));
 
-  // kcal-equivalent of the trend CHANGE, so it's directly comparable in
-  // magnitude to tdeeDelta (both in kcal/day) when picking the dominant driver.
-  const trendChangeKcalEquivalent = (trendChangeKgPerWeek * 7700) / 7;
-
-  if (Math.abs(tdeeDelta) >= TDEE_NOISE_FLOOR_KCAL && Math.abs(tdeeDelta) >= Math.abs(trendChangeKcalEquivalent)) {
-    const tdeeDirection = tdeeDelta > 0 ? 'rose' : 'fell';
-    return `TDEE ${tdeeDirection} ${Math.round(Math.abs(tdeeDelta))} kcal because your measured expenditure ${
-      tdeeDelta > 0 ? 'came in higher' : 'came in lower'
-    } than last week's estimate, so the target ${direction} ${magnitude} kcal.`;
+  // A lower signed rate (less loss, or more gain) means more food.
+  const rateDelta = previousGoalRateKgPerWeek == null ? 0 : previousGoalRateKgPerWeek - goalRateKgPerWeek;
+  if (Math.abs(rateDelta) > 0.001 && Math.sign(rateDelta) === Math.sign(targetDelta)) {
+    const aim =
+      goalRateKgPerWeek === 0
+        ? 'maintaining your weight'
+        : `${goalRateKgPerWeek > 0 ? 'losing' : 'gaining'} ${formatNumber(Math.abs(goalRateKgPerWeek), 2)} kg a week`;
+    return `The target ${direction} ${magnitude} to match your goal of ${aim}.`;
   }
 
-  if (Math.abs(trendChangeKgPerWeek) >= TREND_NOISE_FLOOR_KG_PER_WEEK) {
-    // trendKgPerWeek convention: negative = losing. A trend that became
-    // LESS negative (moved toward/above zero) means weight loss slowed —
-    // "flattened". A trend that became MORE negative means loss sped up.
-    const trendDescription =
-      trendChangeKgPerWeek > 0 ? 'your weight trend flattened' : 'your weight trend picked up pace';
-    return `The target ${direction} ${magnitude} kcal because ${trendDescription} while intake ${
-      Math.abs(tdeeDelta) < TDEE_NOISE_FLOOR_KCAL ? 'held roughly steady' : 'also shifted'
-    } (trend now ${Math.abs(newTdee.trendKgPerWeek).toFixed(2)} kg/wk vs. a ${goalRateKgPerWeek.toFixed(
-      2
-    )} kg/wk goal).`;
+  // Change in the measured trend since the last check-in (kg/week), and the
+  // same thing in kcal/day so it can be compared with the burn change.
+  const trendChange = newTdee.trendKgPerWeek - previousTdee.trendKgPerWeek;
+  const trendChangeKcal = (trendChange * 7700) / 7;
+
+  if (
+    Math.abs(tdeeDelta) >= TDEE_NOISE_FLOOR_KCAL &&
+    Math.abs(tdeeDelta) >= Math.abs(trendChangeKcal) &&
+    Math.sign(tdeeDelta) === Math.sign(targetDelta)
+  ) {
+    return `Your daily burn came out ${formatKcal(Math.abs(tdeeDelta))} ${
+      tdeeDelta > 0 ? 'higher' : 'lower'
+    } than at your last check-in, so the target ${direction} ${magnitude}.`;
   }
 
-  return `The target ${direction} ${magnitude} kcal from small movements in both the measured TDEE and weight trend — nothing large enough to call out on its own.`;
+  if (Math.abs(trendChange) >= TREND_NOISE_FLOOR_KG_PER_WEEK) {
+    const aim = expectedWeeklyChangeKg(goalRateKgPerWeek > 0 ? 'cut' : goalRateKgPerWeek < 0 ? 'gain' : 'maintain', goalRateKgPerWeek);
+    return `The target ${direction} ${magnitude} because your weight trend moved ${
+      trendChange > 0 ? 'up' : 'down'
+    } (now ${formatSigned(newTdee.trendKgPerWeek, 2)} kg a week, aiming for ${formatSigned(aim, 2)}).`;
+  }
+
+  return `The target ${direction} ${magnitude} from small changes in your daily burn and weight trend.`;
 }
 
 /** Neutral "N/7 days logged" label — never framed as a streak or a failure (PRD §10). */

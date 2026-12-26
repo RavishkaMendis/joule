@@ -18,6 +18,9 @@ import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/th
 import { getDatabase } from '../lib/db';
 import { FoodBasisFields } from '../components/FoodBasisFields';
 import { Button, Card, ListRow, SectionHeader } from '../components/ui';
+import { runAction } from '../lib/runAction';
+import { useSingleFlight } from '../lib/useSingleFlight';
+import { formatGrams, formatKcal, formatNumber } from '../lib/format';
 import * as foodRepo from '../db/repositories/foodRepo';
 import type { SavedFoodRow } from '../db/types';
 import {
@@ -29,7 +32,7 @@ import {
   validateTemplateDraft,
   type TemplateItemDraft,
 } from '../lib/mealTemplateActions';
-import { basisFromTexts, textsFromBasis, type FoodBasisTexts } from '../lib/savedFoodActions';
+import { basisKeepingExact, textsFromBasis, type FoodBasisTexts } from '../lib/savedFoodActions';
 
 let nextKey = 0;
 const newKey = () => `new-${nextKey++}`;
@@ -41,7 +44,8 @@ type Route = RouteProp<RootStackParamList, 'MealTemplateEdit'>;
 type EditableItem = { key: string; base: TemplateItemDraft; texts: FoodBasisTexts };
 
 function toDraft(item: EditableItem): TemplateItemDraft {
-  const b = basisFromTexts(item.texts);
+  // Untouched fields keep their exact stored values (NaN for a new blank row).
+  const b = basisKeepingExact(item.texts, item.base);
   return {
     ...item.base,
     name: b.name,
@@ -59,6 +63,7 @@ export function MealTemplateEditScreen() {
   const [name, setName] = useState<string | null>(null);
   const [items, setItems] = useState<EditableItem[]>([]);
   const [saving, setSaving] = useState(false);
+  const singleFlight = useSingleFlight();
   // "Add item" picker: closed (null) or open with a search query and its saved-food matches.
   const [picker, setPicker] = useState<{ query: string; results: SavedFoodRow[] } | null>(null);
 
@@ -84,19 +89,19 @@ export function MealTemplateEditScreen() {
   const problem = name === null ? null : validateTemplateDraft(name, drafts);
   const totals = templateTotals(drafts.filter((d) => Number.isFinite(d.grams) && Number.isFinite(d.kcal_per_100g)));
 
-  const handleSave = useCallback(async () => {
-    if (name === null || problem) return;
-    setSaving(true);
-    try {
-      const db = await getDatabase();
-      await updateTemplate(db, templateId, name, items.map(toDraft));
-      navigation.goBack();
-    } catch (e) {
-      Alert.alert('Could not save', e instanceof Error ? e.message : String(e));
-    } finally {
-      setSaving(false);
-    }
-  }, [name, problem, templateId, items, navigation]);
+  const handleSave = useCallback(
+    () =>
+      singleFlight('save', async () => {
+        if (name === null || problem) return;
+        setSaving(true);
+        const ok = await runAction('save this meal', async () =>
+          updateTemplate(await getDatabase(), templateId, name, items.map(toDraft))
+        );
+        setSaving(false);
+        if (ok) navigation.goBack();
+      }),
+    [singleFlight, name, problem, templateId, items, navigation]
+  );
 
   const searchFoods = useCallback(async (query: string) => {
     const db = await getDatabase();
@@ -146,16 +151,14 @@ export function MealTemplateEditScreen() {
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',
-        onPress: () => {
-          void (async () => {
-            const db = await getDatabase();
-            await deleteTemplate(db, templateId);
-            navigation.goBack();
-          })();
-        },
+        onPress: () =>
+          void singleFlight('delete', async () => {
+            const ok = await runAction('delete this meal', async () => deleteTemplate(await getDatabase(), templateId));
+            if (ok) navigation.goBack();
+          }),
       },
     ]);
-  }, [templateId, navigation]);
+  }, [singleFlight, templateId, navigation]);
 
   if (name === null) return <View style={styles.screen} />;
 
@@ -163,7 +166,7 @@ export function MealTemplateEditScreen() {
     <KeyboardAvoidingView style={styles.screen} behavior={SCREEN_KEYBOARD_BEHAVIOR}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Text style={styles.label}>Meal name</Text>
-        <TextInput style={styles.input} value={name} onChangeText={setName} placeholder="Meal name" placeholderTextColor={colors.textTertiary} />
+        <TextInput style={styles.input} value={name} onChangeText={setName} accessibilityLabel="Meal name" maxLength={120} placeholder="Meal name" placeholderTextColor={colors.textTertiary} />
 
         {items.map((item, index) => (
           <Card key={item.key} style={styles.itemCard}>
@@ -194,7 +197,8 @@ export function MealTemplateEditScreen() {
               style={[styles.input, styles.pickerSearch]}
               value={picker.query}
               onChangeText={(t) => void searchFoods(t)}
-              placeholder="Search your saved foods…"
+              accessibilityLabel="Search saved foods"
+              placeholder="Search saved foods"
               placeholderTextColor={colors.textTertiary}
               returnKeyType="search"
               autoFocus
@@ -207,8 +211,8 @@ export function MealTemplateEditScreen() {
                   <ListRow
                     key={food.id}
                     title={food.name}
-                    subtitle={`${Math.round(food.kcal_per_100g)} kcal/100g`}
-                    value={`${Math.round(food.default_grams)}g`}
+                    subtitle={`${formatNumber(food.kcal_per_100g)} kcal per 100 g`}
+                    value={formatGrams(food.default_grams)}
                     divider={i < picker.results.length - 1}
                     onPress={() => addSavedFood(food)}
                     accessibilityHint={`Add ${food.name} to this meal`}
@@ -227,9 +231,9 @@ export function MealTemplateEditScreen() {
 
         <SectionHeader title="Whole meal" />
         <Text style={styles.total}>
-          {Math.round(totals.kcal)} kcal · P{Math.round(totals.protein_g)} C{Math.round(totals.carbs_g)} F{Math.round(totals.fat_g)}
+          {formatKcal(totals.kcal)} · P{formatNumber(totals.protein_g)} C{formatNumber(totals.carbs_g)} F{formatNumber(totals.fat_g)}
         </Text>
-        <Text style={styles.note}>Changes apply the next time you log this meal. Anything you already logged keeps the numbers it was logged with.</Text>
+        <Text style={styles.note}>Meals you’ve already logged don’t change.</Text>
         {problem && <Text style={styles.problem}>{problem}</Text>}
 
         <View style={styles.actions}>

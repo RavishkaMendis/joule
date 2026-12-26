@@ -59,7 +59,7 @@ const OPTIONS: Option[] = [
     // on a tab bar.
     method: 'saved',
     icon: 'bookmark-outline',
-    label: 'Saved',
+    label: 'Saved foods',
     hint: 'A food or pot you saved before',
     needsAi: false,
   },
@@ -83,17 +83,24 @@ const OPTIONS: Option[] = [
   { method: 'barcode', icon: 'barcode-outline', label: 'Barcode', hint: 'Scan a packet', needsAi: false },
   { method: 'label', icon: 'document-text-outline', label: 'Nutrition label', hint: 'Photo of the panel', needsAi: true },
   { method: 'photo', icon: 'camera-outline', label: 'Meal photo', hint: 'Estimate from a plate', needsAi: true },
-  { method: 'manual', icon: 'create-outline', label: 'Manual', hint: 'Search or type it in', needsAi: false },
+  { method: 'manual', icon: 'create-outline', label: 'Type it in', hint: 'Search or enter the numbers', needsAi: false },
 ];
+
+const AI_OFF = 'AI features aren\u2019t available right now.';
 
 export function InputMethodMenu({ visible, onSelect, onClose }: Props) {
   const aiReady = isAiConfigured();
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Close menu">
-        {/* Inner press swallows taps so they don't dismiss the sheet. */}
-        <Pressable style={styles.sheet} onPress={() => {}}>
+      <View style={styles.backdrop}>
+        <Pressable
+          style={StyleSheet.absoluteFill}
+          onPress={onClose}
+          accessibilityRole="button"
+          accessibilityLabel="Close menu"
+        />
+        <View style={styles.sheet} accessibilityViewIsModal>
           <View style={styles.grabber} />
           {OPTIONS.map((opt) => {
             const disabled = opt.needsAi && !aiReady;
@@ -109,20 +116,20 @@ export function InputMethodMenu({ visible, onSelect, onClose }: Props) {
                 accessibilityRole="button"
                 accessibilityState={{ disabled }}
                 accessibilityLabel={opt.label}
-                accessibilityHint={disabled ? 'Needs the Joule AI proxy' : opt.hint}
+                accessibilityHint={disabled ? AI_OFF : opt.hint}
               >
                 <View style={styles.iconTile}>
                   <Ionicons name={opt.icon} size={22} color={disabled ? colors.textTertiary : colors.accent} />
                 </View>
                 <View style={styles.rowText}>
                   <Text style={[styles.rowLabel, disabled && styles.dimmed]}>{opt.label}</Text>
-                  <Text style={styles.rowHint}>{disabled ? 'Needs the Joule AI proxy' : opt.hint}</Text>
+                  <Text style={styles.rowHint}>{disabled ? AI_OFF : opt.hint}</Text>
                 </View>
               </Pressable>
             );
           })}
-        </Pressable>
-      </Pressable>
+        </View>
+      </View>
     </Modal>
   );
 }

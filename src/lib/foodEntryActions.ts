@@ -21,11 +21,18 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import type { Database } from '../db/database';
-import type { FoodEntryRow, SavedFoodRow } from '../db/types';
+import type { FoodEntryRow, MealType, SavedFoodRow } from '../db/types';
 import * as foodRepo from '../db/repositories/foodRepo';
 import * as nutrientRepo from '../db/repositories/nutrientRepo';
 import type { MicrosPer100g, MicrosSource } from './nutrients';
 import { generateId } from './ids';
+import { macroStringsFromBasis, scaleFromBasis, type FoodFormValues } from './foodFormRecalc';
+import { parseRequiredNumber } from './numericInput';
+import { defaultMealTypeForNow } from './mealType';
+import { findSavedFoodByName } from './savedFoodActions';
+import { runAction } from './runAction';
+import { showToast } from './toast';
+import { inTransaction } from './transaction';
 import { scaleFromPer100g, type PendingEntry } from './pendingEntry';
 
 /**
@@ -64,7 +71,18 @@ export async function logQuickAdd(
   db: Database,
   savedFood: SavedFoodRow,
   date: string,
-  loggedAt: number = Date.now()
+  loggedAt: number = Date.now(),
+  mealType: MealType = defaultMealTypeForNow(new Date(loggedAt))
+): Promise<FoodEntryRow> {
+  return inTransaction(db, () => writeQuickAdd(db, savedFood, date, loggedAt, mealType));
+}
+
+async function writeQuickAdd(
+  db: Database,
+  savedFood: SavedFoodRow,
+  date: string,
+  loggedAt: number,
+  mealType: MealType
 ): Promise<FoodEntryRow> {
   const grams = savedFood.default_grams;
   const scale = grams / 100;
@@ -81,6 +99,7 @@ export async function logQuickAdd(
     fat_g: savedFood.fat_per_100g * scale,
     source: 'manual',
     confidence: savedFood.confidence ?? LEGACY_SAVED_FOOD_CONFIDENCE,
+    meal_type: mealType,
   });
 
   await foodRepo.incrementUse(db, savedFood.id, loggedAt);
@@ -190,6 +209,10 @@ export type ManualEntryInput = {
    */
   microsPer100g?: MicrosPer100g;
   microsSource?: MicrosSource;
+  /** Defaults to the meal for the time of day; `null` leaves it unsorted. */
+  mealType?: MealType | null;
+  /** Editing only: a meal change moves every item of this group, not just the one opened. */
+  mealGroupId?: string | null;
 };
 
 /**
@@ -203,6 +226,15 @@ export async function logManualEntry(
   input: ManualEntryInput,
   loggedAt: number = Date.now()
 ): Promise<{ entry: FoodEntryRow; savedFood: SavedFoodRow | null }> {
+  // Entry, rollup, nutrients and saved food land together or not at all.
+  return inTransaction(db, () => writeManualEntry(db, input, loggedAt));
+}
+
+async function writeManualEntry(
+  db: Database,
+  input: ManualEntryInput,
+  loggedAt: number
+): Promise<{ entry: FoodEntryRow; savedFood: SavedFoodRow | null }> {
   const entry = await foodRepo.addEntry(db, {
     id: generateId('entry'),
     date: input.date,
@@ -215,13 +247,15 @@ export async function logManualEntry(
     fat_g: input.fat_g,
     source: input.source ?? 'manual',
     confidence: input.confidence ?? 'exact',
+    meal_type: input.mealType === undefined ? defaultMealTypeForNow(new Date(loggedAt)) : input.mealType,
   });
   if (input.microsPer100g) {
     await nutrientRepo.setForEntry(db, entry.id, input.microsPer100g, input.microsSource ?? 'label');
   }
 
   let savedFood: SavedFoodRow | null = null;
-  if (input.saveToMyFoods && input.grams > 0) {
+  // Already in the library under this name: keep that one, don't pile up copies.
+  if (input.saveToMyFoods && input.grams > 0 && !(await findSavedFoodByName(db, input.name))) {
     const scale = 100 / input.grams;
     savedFood = await foodRepo.addSavedFood(db, {
       id: generateId('food'),
@@ -244,6 +278,33 @@ export async function logManualEntry(
   return { entry, savedFood };
 }
 
+export type FormNumberField = 'grams' | 'kcal' | 'protein_g' | 'carbs_g' | 'fat_g';
+/** What the form was filled with: the strings it showed and the figures behind them. */
+export type FormPrefill = { fields: FoodFormValues; exact: Record<FormNumberField, number> };
+
+/**
+ * The number to store for one field of the food form. The form shows figures
+ * to 1 dp; storing what it shows would change them when only the name was
+ * edited. So a field still showing what it was filled with keeps the exact
+ * figure, one still showing the grams recalculation keeps the exact product,
+ * and only a typed value is taken as typed. NaN when blank or unreadable.
+ */
+export function exactFormNumber(field: FormNumberField, fields: FoodFormValues, prefill: FormPrefill | null): number {
+  if (prefill && fields[field] === prefill.fields[field]) {
+    // Macros only stay exact while the grams they belong to are unchanged.
+    if (field === 'grams' || fields.grams === prefill.fields.grams) return prefill.exact[field];
+  }
+  const typed = parseRequiredNumber(fields[field]);
+  if (!typed.valid) return NaN;
+  if (field !== 'grams' && fields.per100g) {
+    const grams = exactFormNumber('grams', fields, prefill);
+    if (grams > 0 && fields[field] === macroStringsFromBasis(fields.per100g, grams)[field]) {
+      return scaleFromBasis(fields.per100g, grams)[field];
+    }
+  }
+  return typed.value;
+}
+
 export type ManualEntryEditInput = Partial<ManualEntryInput>;
 
 /** Edit an existing entry — works identically for today or any past day (PRD §10). */
@@ -252,19 +313,70 @@ export async function editFoodEntry(
   id: string,
   patch: ManualEntryEditInput
 ): Promise<FoodEntryRow> {
-  return foodRepo.updateEntry(db, id, {
-    date: patch.date,
-    name: patch.name,
-    grams: patch.grams,
-    kcal: patch.kcal,
-    protein_g: patch.protein_g,
-    carbs_g: patch.carbs_g,
-    fat_g: patch.fat_g,
+  await inTransaction(db, async () => {
+    await foodRepo.applyEntryPatch(db, id, {
+      date: patch.date,
+      name: patch.name,
+      grams: patch.grams,
+      kcal: patch.kcal,
+      protein_g: patch.protein_g,
+      carbs_g: patch.carbs_g,
+      fat_g: patch.fat_g,
+      meal_type: patch.mealType ?? undefined,
+    });
+    if (patch.mealType && patch.mealGroupId) {
+      for (const member of await foodRepo.getEntriesByGroup(db, patch.mealGroupId)) {
+        await foodRepo.applyEntryPatch(db, member.id, { meal_type: patch.mealType });
+      }
+    }
+  });
+  const row = await foodRepo.getEntry(db, id);
+  if (!row) throw new Error(`editFoodEntry: no food_entry ${id}`);
+  return row;
+}
+
+/** Moves one row or a whole meal to another meal. */
+export async function changeMealType(db: Database, entryIds: string[], mealType: MealType): Promise<void> {
+  await inTransaction(db, async () => {
+    for (const id of entryIds) await foodRepo.applyEntryPatch(db, id, { meal_type: mealType });
   });
 }
 
+// Screens that stay mounted while a toast's "Undo" runs have no focus event
+// to reload on, so they listen here.
+type LogListener = () => void;
+const logListeners = new Set<LogListener>();
+export function subscribeLogChanges(listener: LogListener): () => void {
+  logListeners.add(listener);
+  return () => {
+    logListeners.delete(listener);
+  };
+}
+export function notifyLogChanged(): void {
+  logListeners.forEach((l) => l());
+}
+
+function offerUndo(db: Database, deleted: foodRepo.DeletedEntries, label: string): void {
+  showToast(`Deleted ${label}`, {
+    actionLabel: 'Undo',
+    onAction: async () => {
+      if (await runAction('bring that back', () => foodRepo.restoreDeleted(db, deleted))) notifyLogChanged();
+    },
+  });
+}
+
+const shortName = (name: string) => (name.length > 32 ? `${name.slice(0, 31)}…` : name);
+
 export async function deleteFoodEntry(db: Database, id: string): Promise<void> {
-  await foodRepo.deleteEntry(db, id);
+  const deleted = await foodRepo.deleteEntry(db, id);
+  if (deleted) offerUndo(db, deleted, shortName(deleted.entries[0].name));
+}
+
+export async function deleteMealGroup(db: Database, mealGroupId: string): Promise<void> {
+  const deleted = await foodRepo.deleteGroup(db, mealGroupId);
+  if (!deleted) return;
+  const n = deleted.entries.length;
+  offerUndo(db, deleted, n === 1 ? shortName(deleted.entries[0].name) : `${n} items`);
 }
 
 /**

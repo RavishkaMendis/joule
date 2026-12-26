@@ -117,6 +117,10 @@ module.exports = tseslint.config(
         Buffer: 'readonly',
         fetch: 'readonly',
         console: 'readonly',
+        AbortController: 'readonly',
+        AbortSignal: 'readonly',
+        setTimeout: 'readonly',
+        clearTimeout: 'readonly',
       },
     },
   },
@@ -140,6 +144,24 @@ module.exports = tseslint.config(
         afterAll: 'readonly',
         global: 'writable',
       },
+    },
+  },
+  {
+    // Expo config plugins and the Jest suites beside them and the proxy are
+    // plain CommonJS run by Node.
+    files: ['plugins/**/*.js', 'proxy/**/__tests__/**/*.js'],
+    languageOptions: {
+      globals: {
+        require: 'readonly',
+        module: 'writable',
+        __dirname: 'readonly',
+        process: 'readonly',
+        it: 'readonly',
+        expect: 'readonly',
+      },
+    },
+    rules: {
+      '@typescript-eslint/no-require-imports': 'off',
     },
   }
 );

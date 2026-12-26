@@ -25,15 +25,18 @@ import * as workoutSessionRepo from '../db/repositories/workoutSessionRepo';
 import { computeExerciseProgression, type ExerciseProgression } from '../lib/training/progression';
 import { computeExerciseRecords, computeRepRecords, type ExerciseRecords, type RepRecord } from '../lib/training/records';
 import { kindOfSet } from '../lib/training/setKind';
-import { formatKg } from '../lib/training/finishSummary';
+import { formatLoadKg, formatNumber } from '../lib/format';
+import { runAction } from '../lib/runAction';
 import { formatPerformance, parseSecondaryMuscles } from '../lib/training/exerciseType';
-import { formatSessionDate } from '../lib/training/sessionTitle';
+import { formatDate } from '../lib/localDate';
 import { OneRepMaxTrendChart } from '../components/training/OneRepMaxTrendChart';
 import { TrendBadge } from '../components/training/TrendBadge';
 import type { ExerciseRow } from '../db/types';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'WorkoutExerciseHistory'>;
 type Route = RouteProp<RootStackParamList, 'WorkoutExerciseHistory'>;
+
+const PAGE = 20;
 
 type SessionBlock = { sessionId: string; date: string; startedAt: number; lines: string[]; volume: number };
 
@@ -45,8 +48,10 @@ export function WorkoutExerciseHistoryScreen() {
   const [records, setRecords] = useState<ExerciseRecords | null>(null);
   const [repRecords, setRepRecords] = useState<RepRecord[]>([]);
   const [sessions, setSessions] = useState<SessionBlock[]>([]);
+  const [shown, setShown] = useState(PAGE);
+  const [ready, setReady] = useState(false);
 
-  const load = useCallback(async () => {
+  const read = useCallback(async () => {
     const db = await getDatabase();
     const ex = await workoutExerciseRepo.getExercise(db, exerciseId);
     setExercise(ex);
@@ -75,12 +80,17 @@ export function WorkoutExerciseHistoryScreen() {
       const kind = kindOfSet(s);
       const tag = kind === 'warmup' ? 'W ' : kind === 'drop' ? 'D ' : kind === 'failure' ? 'F ' : '';
       const segs = segments.filter((g) => g.workout_set_id === s.id).sort((a, b) => a.segment_index - b.segment_index);
-      const text = [`${tag}${formatPerformance(exType, s.weight_kg, s.reps)}`, ...segs.map((g) => formatPerformance(exType, g.weight_kg, g.reps))].join(' → ');
+      const text = [`${tag}${formatPerformance(exType, s.weight_kg, s.reps)}`, ...segs.map((g) => formatPerformance(exType, g.weight_kg, g.reps))].join(', then ');
       block.lines.push(text);
       if (kind !== 'warmup') block.volume += s.weight_kg * s.reps + segs.reduce((a, g) => a + g.weight_kg * g.reps, 0);
     }
     setSessions([...bySession.values()].sort((a, b) => (a.date === b.date ? b.startedAt - a.startedAt : b.date.localeCompare(a.date))));
+    setReady(true);
   }, [exerciseId]);
+
+  const load = useCallback(async () => {
+    await runAction('load this history', read);
+  }, [read]);
 
   useFocusEffect(
     useCallback(() => {
@@ -96,6 +106,15 @@ export function WorkoutExerciseHistoryScreen() {
 
   // For reps-only / timed exercises the record is the best single effort.
   const bestEffort = records?.repsAtWeight.find((r) => r.weightKg === 0) ?? null;
+
+  if (ready && !exercise) {
+    return (
+      <View style={[styles.screen, styles.content]}>
+        <Text style={styles.muted}>This exercise is no longer here.</Text>
+        <Button label="Go back" variant="secondary" onPress={() => navigation.goBack()} />
+      </View>
+    );
+  }
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
@@ -119,7 +138,9 @@ export function WorkoutExerciseHistoryScreen() {
         style={styles.header}
       />
 
-      {empty ? (
+      {!ready ? (
+        <Text style={styles.muted}>Loading…</Text>
+      ) : empty ? (
         <Text style={styles.muted}>No sets logged for this exercise yet.</Text>
       ) : (
         <>
@@ -128,9 +149,9 @@ export function WorkoutExerciseHistoryScreen() {
               <SectionHeader title="Records" style={styles.inCardHeader} />
               {loaded ? (
                 <>
-                  <Record label="Heaviest weight" value={records.heaviest ? `${formatKg(records.heaviest.weightKg)} kg × ${records.heaviest.reps}` : '—'} onPress={records.heaviest ? () => open(records.heaviest!.sessionId) : undefined} />
-                  <Record label="Best estimated 1RM" value={records.bestE1rm ? `${formatKg(Math.round(records.bestE1rm.value * 10) / 10)} kg` : '—'} onPress={records.bestE1rm ? () => open(records.bestE1rm!.sessionId) : undefined} />
-                  <Record label="Best session volume" value={records.bestSessionVolume ? `${Math.round(records.bestSessionVolume.value).toLocaleString()} kg` : '—'} onPress={records.bestSessionVolume ? () => open(records.bestSessionVolume!.sessionId) : undefined} last />
+                  <Record label="Heaviest weight" value={records.heaviest ? `${formatLoadKg(records.heaviest.weightKg)} × ${records.heaviest.reps}` : '—'} onPress={records.heaviest ? () => open(records.heaviest!.sessionId) : undefined} />
+                  <Record label="Best est. one-rep max" value={records.bestE1rm ? formatLoadKg(Math.round(records.bestE1rm.value * 10) / 10) : '—'} onPress={records.bestE1rm ? () => open(records.bestE1rm!.sessionId) : undefined} />
+                  <Record label="Most volume in a workout" value={records.bestSessionVolume ? `${formatNumber(records.bestSessionVolume.value)} kg` : '—'} onPress={records.bestSessionVolume ? () => open(records.bestSessionVolume!.sessionId) : undefined} last />
                 </>
               ) : (
                 <Record
@@ -145,21 +166,20 @@ export function WorkoutExerciseHistoryScreen() {
 
           {loaded && repRecords.length > 0 && (
             <>
-              <SectionHeader title="Best weight at a rep count" />
+              <SectionHeader title="Best weight at a rep count" info="repRecords" />
               <Card padded={false}>
                 {repRecords.map((r, i) => (
                   <ListRow
                     key={r.reps}
                     title={`${r.reps} ${r.reps === 1 ? 'rep' : 'reps'}`}
-                    subtitle={`${formatSessionDate(r.date)}${r.actualReps > r.reps ? ` · did ${r.actualReps}` : ''}`}
-                    value={`${formatKg(r.weightKg)} kg`}
+                    subtitle={`${formatDate(r.date)}${r.actualReps > r.reps ? ` · did ${r.actualReps}` : ''}`}
+                    value={formatLoadKg(r.weightKg)}
                     divider={i < repRecords.length - 1}
                     onPress={() => open(r.sessionId)}
                     accessibilityHint="Opens the workout this record came from"
                   />
                 ))}
               </Card>
-              <Text style={styles.footnote}>The heaviest weight lifted for at least that many reps. Warm-ups never count.</Text>
             </>
           )}
 
@@ -170,7 +190,7 @@ export function WorkoutExerciseHistoryScreen() {
                 {records.repsAtWeight.slice(0, 6).map((r, i, arr) => (
                   <ListRow
                     key={r.weightKg}
-                    title={r.weightKg === 0 ? 'Bodyweight' : `${formatKg(r.weightKg)} kg`}
+                    title={r.weightKg === 0 ? 'Bodyweight' : formatLoadKg(r.weightKg)}
                     value={`${r.reps} reps`}
                     divider={i < arr.length - 1}
                     onPress={() => open(r.sessionId)}
@@ -182,28 +202,27 @@ export function WorkoutExerciseHistoryScreen() {
 
           {loaded && progression && progression.history.length > 0 && (
             <>
-              <SectionHeader title="Estimated 1RM" />
+              <SectionHeader title="Est. one-rep max" info="estimatedOneRepMax" />
               <Card>
                 <TrendBadge progression={progression} />
                 <OneRepMaxTrendChart history={progression.history} />
-                <Text style={styles.footnote}>Epley estimate from your best working set each session. Sets of more than 12 reps are shown faded and never count as a record.</Text>
               </Card>
             </>
           )}
 
           <SectionHeader title="History" />
           <Card padded={false}>
-            {sessions.map((s, i) => (
+            {sessions.slice(0, shown).map((s, i) => (
               <Pressable
                 key={s.sessionId}
                 onPress={() => open(s.sessionId)}
                 accessibilityRole="button"
-                accessibilityLabel={`${formatSessionDate(s.date)}, ${s.lines.join(', ')}`}
-                style={({ pressed }) => [styles.session, i < sessions.length - 1 && styles.sessionDivider, pressed && styles.sessionPressed]}
+                accessibilityLabel={`${formatDate(s.date)}, ${s.lines.join(', ')}`}
+                style={({ pressed }) => [styles.session, i < Math.min(shown, sessions.length) - 1 && styles.sessionDivider, pressed && styles.sessionPressed]}
               >
                 <View style={styles.sessionHead}>
-                  <Text style={styles.sessionDate}>{formatSessionDate(s.date)}</Text>
-                  {loaded ? <Text style={styles.sessionVol}>{Math.round(s.volume).toLocaleString()} kg</Text> : null}
+                  <Text style={styles.sessionDate}>{formatDate(s.date)}</Text>
+                  {loaded ? <Text style={styles.sessionVol}>{formatNumber(s.volume)} kg</Text> : null}
                 </View>
                 {s.lines.map((l, k) => (
                   <Text key={k} style={styles.line}>
@@ -213,6 +232,7 @@ export function WorkoutExerciseHistoryScreen() {
               </Pressable>
             ))}
           </Card>
+          {sessions.length > shown && <Button label="Show more" variant="ghost" fullWidth onPress={() => setShown((n) => n + PAGE)} />}
         </>
       )}
     </ScrollView>
@@ -236,5 +256,4 @@ const styles = StyleSheet.create({
   sessionDate: { ...type.label, color: colors.text },
   sessionVol: { ...type.caption, ...numeric, color: colors.textSecondary },
   line: { ...type.body, ...numeric, color: colors.textSecondary },
-  footnote: { ...type.small, color: colors.textSecondary, marginTop: spacing.xs },
 });

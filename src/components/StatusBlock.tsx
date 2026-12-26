@@ -5,7 +5,7 @@
 //   │ 1,847 / 2,240 kcal                │
 //   │ 393 left                          │
 //   │ ━━━━━━━━━━━━━━━━━━━━━━━           │   slim bar, clamps at full
-//   │ Expenditure   2,510 ± 90 · −0.42  │
+//   │ Daily burn    2,510 ± 90 · −0.42  │
 //   └───────────────────────────────────┘
 //   [ manual-targets card, when it applies ]
 //   [ Protein ] [ Carbs ] [ Fat ]           macro tiles, macro hues
@@ -33,7 +33,8 @@ import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/th
 import type { TDEEResult } from '../engine/types';
 import type { StoredTargets } from '../lib/targetsStore';
 import { MacroTiles } from './MacroTiles';
-import { Card, HeroCard, ListRow, StatNumber } from './ui';
+import { Card, HeroCard, InfoButton, ListRow, StatNumber } from './ui';
+import { formatNumber, formatSigned } from '../lib/format';
 
 type MacroTotals = {
   kcal: number;
@@ -62,14 +63,10 @@ type Props = {
   tdee: TDEEResult | null;
 };
 
-function round(n: number): number {
-  return Math.round(n);
-}
-
-/** TDEE dataQuality -> plain-language label. Never implies a bare/measured number while seeding. */
-function tdeeQualityLabel(quality: TDEEResult['dataQuality']): string | null {
-  if (quality === 'seeding') return 'Estimated — collecting data';
-  if (quality === 'converging') return 'Converging';
+/** Data quality -> plain-language label. Never implies a measured number while it is still an estimate. */
+function burnQualityLabel(quality: TDEEResult['dataQuality']): string | null {
+  if (quality === 'seeding') return 'First estimate';
+  if (quality === 'converging') return 'Still learning';
   return null;
 }
 
@@ -85,22 +82,24 @@ export function StatusBlock({
   const targetKcal = targets?.targetKcal ?? null;
   const remaining = targetKcal !== null ? targetKcal - totals.kcal : null;
   const fill = targetKcal !== null && targetKcal > 0 ? Math.min(1, Math.max(0, totals.kcal / targetKcal)) : null;
-  const quality = tdee ? tdeeQualityLabel(tdee.dataQuality) : null;
+  const quality = tdee ? burnQualityLabel(tdee.dataQuality) : null;
+  // With fewer than two weigh-ins the trend is exactly 0: say nothing rather than "+0.00".
+  const hasTrend = tdee !== null && Math.abs(tdee.trendKgPerWeek) >= 0.005;
 
   return (
     <View style={styles.container}>
       <HeroCard>
         <StatNumber
           size="hero"
-          value={round(totals.kcal).toLocaleString()}
-          unit={targetKcal !== null ? `/ ${round(targetKcal).toLocaleString()} kcal` : 'kcal'}
+          value={formatNumber(totals.kcal)}
+          unit={targetKcal !== null ? `/ ${formatNumber(targetKcal)} kcal` : 'kcal'}
         />
 
         {remaining !== null && (
           <Text style={styles.remaining}>
             {remaining >= 0
-              ? `${round(remaining).toLocaleString()} left`
-              : `${round(Math.abs(remaining)).toLocaleString()} over`}
+              ? `${formatNumber(remaining)} left`
+              : `${formatNumber(Math.abs(remaining))} over`}
           </Text>
         )}
 
@@ -114,7 +113,7 @@ export function StatusBlock({
 
         {!targets && (
           <Text style={styles.noTargetsHint}>
-            No target yet — log a few days of food and a morning weigh-in, and your first weekly check-in will set one.
+            No target yet. Log a few days of food and weigh in, and your first weekly check-in will set one.
           </Text>
         )}
 
@@ -124,15 +123,26 @@ export function StatusBlock({
           // stay a single right-aligned run rather than separate columns.
           <View style={styles.tdeeRow}>
             <View style={styles.tdeeLine}>
-              <Text style={styles.tdeeLabel}>Expenditure</Text>
+              <View style={styles.tdeeName}>
+                <Text style={styles.tdeeLabel}>Daily burn</Text>
+                <InfoButton id="dailyBurn" />
+              </View>
               <Text style={styles.tdeeText}>
-                {round(tdee.tdee).toLocaleString()} ±{round((tdee.confidenceHigh - tdee.confidenceLow) / 2)}
-                <Text style={styles.tdeeSeparator}>{'  ·  '}</Text>
-                {tdee.trendKgPerWeek >= 0 ? '+' : '−'}
-                {Math.abs(tdee.trendKgPerWeek).toFixed(2)} kg/wk
+                {formatNumber(tdee.tdee)} ±{formatNumber((tdee.confidenceHigh - tdee.confidenceLow) / 2)} kcal
+                {hasTrend && (
+                  <>
+                    <Text style={styles.tdeeSeparator}>{'  ·  '}</Text>
+                    {formatSigned(tdee.trendKgPerWeek, 2)} kg/wk
+                  </>
+                )}
               </Text>
             </View>
-            {quality && <Text style={styles.tdeeQuality}>{quality}</Text>}
+            {quality && (
+              <View style={styles.tdeeName}>
+                <Text style={styles.tdeeQuality}>{quality}</Text>
+                {tdee.dataQuality === 'seeding' && <InfoButton id="firstEstimate" />}
+              </View>
+            )}
           </View>
         )}
       </HeroCard>
@@ -145,14 +155,14 @@ export function StatusBlock({
           disabled={!onManualTargetsPress}
           style={({ pressed }) => [styles.manualCard, pressed && styles.manualCardPressed]}
           accessibilityRole="button"
-          accessibilityLabel="Manual targets are in effect. Open Daily targets."
+          accessibilityLabel="Using your own targets. Open Daily targets."
         >
           <View style={styles.manualText}>
-            <Text style={styles.manualTitle}>Manual targets in use</Text>
+            <Text style={styles.manualTitle}>Using your own targets</Text>
             <Text style={styles.manualBody}>
               {measuredKcal !== null && Math.round(measuredKcal) !== Math.round(targets.targetKcal)
-                ? `These are your numbers, not the measured ${round(measuredKcal).toLocaleString()} kcal. Tap to review or switch back.`
-                : 'These are your numbers, not a measured target. Tap to review or switch back.'}
+                ? `Joule’s own target is ${formatNumber(measuredKcal)} kcal. Tap to review or switch back.`
+                : 'You set these. Tap to review or switch back.'}
             </Text>
           </View>
           <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
@@ -210,9 +220,14 @@ const styles = StyleSheet.create({
   },
   tdeeLine: {
     flexDirection: 'row',
-    alignItems: 'baseline',
+    flexWrap: 'wrap',
+    alignItems: 'center',
     justifyContent: 'space-between',
-    gap: spacing.md,
+    columnGap: spacing.md,
+  },
+  tdeeName: {
+    flexDirection: 'row',
+    alignItems: 'center',
   },
   tdeeLabel: {
     ...type.caption,
@@ -229,7 +244,6 @@ const styles = StyleSheet.create({
   tdeeQuality: {
     ...type.small,
     color: colors.textSecondary,
-    marginTop: spacing.xs,
   },
   manualCard: {
     marginTop: spacing.sm,

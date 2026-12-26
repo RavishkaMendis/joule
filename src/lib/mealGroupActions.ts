@@ -12,6 +12,7 @@ import type { Database } from '../db/database';
 import type { FoodEntryRow } from '../db/types';
 import * as foodRepo from '../db/repositories/foodRepo';
 import type { MealGroup } from './mealGrouping';
+import { inTransaction } from './transaction';
 
 /**
  * What a group row should be called. A standalone entry, a group of two, or a
@@ -30,7 +31,9 @@ export function groupDisplayLabel(group: Pick<MealGroup, 'mealGroupId' | 'displa
 export async function renameMealGroup(db: Database, members: FoodEntryRow[], name: string): Promise<void> {
   const trimmed = name.trim();
   if (trimmed.length === 0) throw new Error('Give the meal a name.');
-  for (const m of members) {
-    await foodRepo.updateEntry(db, m.id, { meal_name: trimmed });
-  }
+  await inTransaction(db, async () => {
+    for (const m of members) {
+      await foodRepo.applyEntryPatch(db, m.id, { meal_name: trimmed });
+    }
+  });
 }

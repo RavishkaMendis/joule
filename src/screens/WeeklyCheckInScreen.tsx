@@ -1,38 +1,14 @@
 // ═══════════════════════════════════════════════════════════════════════
-// WeeklyCheckInScreen — PRD §9.3. Full-screen, single card, feels like an
-// event. Layout follows the PRD nearly verbatim:
+// WeeklyCheckInScreen — PRD §9.3. The weekly moment where a new target is
+// offered, with one sentence saying why it moved.
 //
-//   Week 6
-//   Measured TDEE   2,510 ±190  (was 2,470)
-//   Weight trend    −0.42 kg/wk  (target −0.5)
-//   Logged          6/7 days
-//
-//   New target: 2,240 kcal  (+60)
-//
-//   [Accept]  [Keep current]  [Adjust rate]
-//
-// The new-target line renders as an inverted StatCard (see the call site) —
-// the same figure and the same sentence as the PRD sketch above, with the
-// emphasis carried by scale and inversion. The delta is a supporting figure
-// under the card rather than the parenthesised aside it used to be.
-//
-// Hard requirements from the task brief:
-//  - THIS is (with Settings → Your details) a screen that writes targets (via
-//    src/lib/targetsStore.ts's saveAcceptedTargets). "Accept" is the only
-//    button that calls it with the newly computed targets; "Keep current"
-//    re-saves the EXISTING targets' numbers as a fresh snapshot (so the
-//    weekLabel/acceptedAt reflect "reviewed and kept", not silently
-//    ignored) — either way, still this screen making the write, never
-//    Today.
-//  - Always explain why the number moved, in one sentence
-//    (src/lib/checkInLogic.ts's explainTargetChange — generated from the
-//    real before/after numbers, not a canned string).
-//  - The measured estimate is shown as a RANGE (± half-width), never a
-//    bare point value — this is the screen the target decision is made
-//    on, so CLAUDE.md's "always report TDEE as a range" applies here most
-//    of all. Same half-width formula as StatusBlock's TDEE row.
-//  - No auto-accept after N days of being ignored (PRD §14 open question)
-//    — deliberately NOT implemented; noted in the UI copy below.
+//  - One of the two writers of the accepted target (the other is Your
+//    details). Every write goes through src/lib/checkInActions.ts, each in
+//    one transaction.
+//  - Close writes nothing. Nothing is ever auto-accepted.
+//  - "Keep" only exists when there is a current target to keep.
+//  - Underweight with a lose-weight goal: maintenance is offered, never a cut.
+//  - The daily burn is shown as a range.
 //
 // Date semantics (audited when Today gained a date switcher/back-fill —
 // see TodayScreen.tsx): this screen deliberately takes NO date parameter
@@ -54,32 +30,53 @@
 // day's week."
 // ═══════════════════════════════════════════════════════════════════════
 
-import { useCallback, useEffect, useState } from 'react';
-import { KeyboardAvoidingView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useCallback, useState } from 'react';
+import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
 import type { RootStackParamList } from '../lib/navigation';
-import { colors, numeric, radii, spacing, type } from '../lib/theme';
+import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
 import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
-import { Button, Card, HeroCard, StatNumber } from '../components/ui';
-import { todayLocalISO } from '../lib/localDate';
+import { Button, Card, HeroCard, InfoButton, StatNumber } from '../components/ui';
+import { useToday } from '../lib/useToday';
 import { addDaysISO } from '../engine/date';
 import * as intakeRepo from '../db/repositories/intakeRepo';
 import * as weightRepo from '../db/repositories/weightRepo';
 import * as profileRepo from '../db/repositories/profileRepo';
 import { computeTDEE } from '../engine/tdee';
 import type { TDEEResult, UserProfile } from '../engine/types';
-import { computeTargets, type TargetResult } from '../engine/targets';
-import { getAcceptedTargets, saveAcceptedTargets, type StoredTargets } from '../lib/targetsStore';
+import type { TargetResult } from '../engine/targets';
+import { getAcceptedTargets, type StoredTargets } from '../lib/targetsStore';
 import { getTargetOverride, type TargetOverride } from '../lib/targetOverrideStore';
-import { acceptCheckIn, overrideChoiceLabels, type OverrideChoice } from '../lib/checkInActions';
-import { getLastCheckIn, recordCheckIn, type CheckInHistoryEntry } from '../lib/checkInHistory';
-import { explainTargetChange, adherenceLabel, weekLabelFromDaysOfData } from '../lib/checkInLogic';
+import {
+  acceptCheckIn,
+  adjustCheckInRate,
+  keepCurrentTargets,
+  overrideChoiceLabels,
+  type OverrideChoice,
+} from '../lib/checkInActions';
+import { getLastCheckIn, type CheckInHistoryEntry } from '../lib/checkInHistory';
+import {
+  adherenceLabel,
+  checkInDataNote,
+  checkInTargets,
+  explainTargetChange,
+  weekLabelFromDaysOfData,
+} from '../lib/checkInLogic';
 import { parseRequiredNumber } from '../lib/numericInput';
+import { rateProblem, UNDERWEIGHT_CUT_MESSAGE } from '../lib/profileLimits';
+import { expectedWeeklyChangeKg, rateSize, signedRateForGoal } from '../lib/goalRate';
+import { formatKcal, formatNumber, formatSigned } from '../lib/format';
+import { runAction } from '../lib/runAction';
+import { showToast } from '../lib/toast';
+import { useSingleFlight } from '../lib/useSingleFlight';
 import {
   ENGINE_HISTORY_WINDOW_DAYS,
   filterIntakeForEngine,
+  storedDetailsProblem,
   toDayIntake,
   toUserProfile,
   toWeightLog,
@@ -89,341 +86,356 @@ type Nav = NativeStackNavigationProp<RootStackParamList, 'WeeklyCheckIn'>;
 
 const ADHERENCE_WINDOW_DAYS = 7;
 
-
-
-
-type LoadedState = {
+type ReadyState = {
+  kind: 'ready';
   tdee: TDEEResult;
   previousTargets: StoredTargets | null;
   previousCheckIn: CheckInHistoryEntry | null;
   newTargets: TargetResult;
+  underweightHold: boolean;
   profile: UserProfile;
   loggedDaysInLast7: number;
-  /**
-   * The user's hand-set targets, when they have some (targetOverrideStore.ts).
-   * A check-in measures and records regardless, but an active override
-   * means the number accepted here is not the number Joule will actually
-   * use — which this screen has to say out loud rather than let the user
-   * believe they just changed their target.
-   */
+  lastWeighInISO: string;
+  /** The user's own numbers, when set: the target offered here is then not in effect unless chosen. */
   override: TargetOverride | null;
 };
 
+type LoadState =
+  | { kind: 'loading' }
+  | { kind: 'failed' }
+  | { kind: 'details'; message: string }
+  | { kind: 'noWeight' }
+  | ReadyState;
+
+async function loadCheckIn(today: string): Promise<LoadState> {
+  const db = await getDatabase();
+  const startDate = addDaysISO(today, -ENGINE_HISTORY_WINDOW_DAYS);
+  const weekStartDate = addDaysISO(today, -(ADHERENCE_WINDOW_DAYS - 1));
+
+  const [intakeRows, weightRows, profileRow, previousTargets, previousCheckIn, override] = await Promise.all([
+    intakeRepo.getRange(db, startDate, today),
+    weightRepo.getRange(db, startDate, today),
+    profileRepo.getProfile(db),
+    getAcceptedTargets(db),
+    getLastCheckIn(db),
+    getTargetOverride(db),
+  ]);
+
+  if (!profileRow) return { kind: 'details', message: 'Joule needs your details before it can set a target.' };
+  const profile = toUserProfile(profileRow);
+  const weights = weightRows.map(toWeightLog);
+  if (weights.length === 0) return { kind: 'noWeight' };
+  const problem = storedDetailsProblem(profile, weights[weights.length - 1].weight_kg);
+  if (problem) return { kind: 'details', message: problem };
+
+  // Today's half-finished log never reaches the engine (engineInput.ts).
+  const tdee = computeTDEE(filterIntakeForEngine(intakeRows.map(toDayIntake), today), weights, profile);
+  const plan = checkInTargets(tdee, profile);
+  const loggedDaysInLast7 = intakeRows.filter(
+    (r) => r.date >= weekStartDate && ((r.kcal ?? 0) > 0 || r.is_complete === 0)
+  ).length;
+
+  return {
+    kind: 'ready',
+    tdee,
+    previousTargets,
+    previousCheckIn,
+    newTargets: plan.targets,
+    underweightHold: plan.underweightHold,
+    profile,
+    loggedDaysInLast7,
+    lastWeighInISO: weights[weights.length - 1].date,
+    override,
+  };
+}
+
 export function WeeklyCheckInScreen() {
   const navigation = useNavigation<Nav>();
-  const [state, setState] = useState<LoadedState | null>(null);
-  const [loading, setLoading] = useState(true);
+  const insets = useSafeAreaInsets();
+  const today = useToday();
+  const singleFlight = useSingleFlight();
+  const [state, setState] = useState<LoadState>({ kind: 'loading' });
   const [saving, setSaving] = useState(false);
   const [adjusting, setAdjusting] = useState(false);
   const [rateText, setRateText] = useState('');
 
   const load = useCallback(async () => {
-    setLoading(true);
-    const db = await getDatabase();
-    const today = todayLocalISO();
-    const startDate = addDaysISO(today, -ENGINE_HISTORY_WINDOW_DAYS);
-    const weekStartDate = addDaysISO(today, -(ADHERENCE_WINDOW_DAYS - 1));
+    try {
+      const next = await loadCheckIn(today);
+      setState(next);
+      if (next.kind === 'ready') setRateText(String(rateSize(next.profile.rate_kg_per_week)));
+    } catch (e) {
+      console.error('[check-in] load', e);
+      setState({ kind: 'failed' });
+    }
+  }, [today]);
 
-    const [intakeRows, weightRows, profileRow, previousTargets, previousCheckIn, weekIntakeRows, override] = await Promise.all([
-      intakeRepo.getRange(db, startDate, today),
-      weightRepo.getRange(db, startDate, today),
-      profileRepo.getProfile(db),
-      getAcceptedTargets(db),
-      getLastCheckIn(db),
-      intakeRepo.getRange(db, weekStartDate, today),
-      getTargetOverride(db),
-    ]);
-
-    const profile: UserProfile = profileRow
-      ? toUserProfile(profileRow)
-      : {
-          height_cm: 170,
-          birth_year: 1995,
-          sex: 'male',
-          goal: 'maintain',
-          rate_kg_per_week: 0,
-          activity_seed: 'sedentary',
-          protein_override: null,
-          units: 'metric',
-        };
-
-    const intake = intakeRows.map(toDayIntake);
-    const weights = weightRows.map(toWeightLog);
-    // See src/lib/engineInput.ts: today's still-in-progress rollup and
-    // any phantom empty rollup must not reach computeTDEE, here either —
-    // a check-in run mid-day is exactly as exposed to the "today reads as
-    // a complete 400 kcal day" defect as the Today screen is.
-    const tdee = computeTDEE(filterIntakeForEngine(intake, today), weights, profile);
-    const newTargets = computeTargets(tdee, profile);
-    const loggedDaysInLast7 = weekIntakeRows.filter((r) => (r.kcal ?? 0) > 0 || r.is_complete === 0).length;
-
-    setState({ tdee, previousTargets, previousCheckIn, newTargets, profile, loggedDaysInLast7, override });
-    setRateText(String(profile.rate_kg_per_week));
-    setLoading(false);
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  // Accept (no override live) and both override choices share one path:
-  // `acceptCheckIn` (src/lib/checkInActions.ts), which refuses to run with an
-  // override live unless the caller names a choice. That is the point — the
-  // owner's report was a plain Accept that silently left their manual number
-  // in front of the one they just accepted. With an override live this
-  // screen never offers a bare Accept; it offers the two outcomes by name.
-  const handleAccept = useCallback(
-    async (overrideChoice?: OverrideChoice) => {
-      if (!state) return;
-      setSaving(true);
-      try {
-        const db = await getDatabase();
-        await acceptCheckIn(db, {
-          newTargets: state.newTargets,
-          tdee: state.tdee,
-          goalRateKgPerWeek: state.profile.rate_kg_per_week,
-          weekLabel: weekLabelFromDaysOfData(state.tdee.daysOfData),
-          overrideChoice,
-        });
-        navigation.goBack();
-      } finally {
-        setSaving(false);
-      }
-    },
-    [state, navigation]
+  // On focus, so a goal changed in Your details is picked up on the way back.
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load])
   );
 
-  const handleKeepCurrent = useCallback(async () => {
-    if (!state) return;
-    setSaving(true);
-    try {
-      const db = await getDatabase();
-      const toKeep: TargetResult = state.previousTargets
-        ? {
-            targetKcal: state.previousTargets.targetKcal,
-            proteinG: state.previousTargets.proteinG,
-            fatG: state.previousTargets.fatG,
-            carbsG: state.previousTargets.carbsG,
-            railReason: state.previousTargets.railReason,
-          }
-        : state.newTargets;
-      await saveAcceptedTargets(db, toKeep, {
-        weekLabel: weekLabelFromDaysOfData(state.tdee.daysOfData),
-      });
-      // Still record THIS week's measured TDEE (not the kept target's
-      // implied one) — "Keep current" means the target didn't change,
-      // not that the measurement didn't happen, so the next check-in's
-      // "was X" comparison should be against what was actually measured
-      // today.
-      await recordCheckIn(db, state.tdee, state.profile.rate_kg_per_week);
+  // Every button shares one guard: the first tap wins, whichever it was.
+  const write = (what: string, done: string, action: () => Promise<unknown>) =>
+    void singleFlight('write', async () => {
+      setSaving(true);
+      const ok = await runAction(what, action);
+      // Close first: this screen is a native modal and would cover the toast.
+      if (!ok) {
+        setSaving(false);
+        return;
+      }
       navigation.goBack();
-    } finally {
-      setSaving(false);
-    }
-  }, [state, navigation]);
+      showToast(done);
+    });
 
-  // A blank field parses to 0 in JS (`Number('') === 0`), which is finite —
-  // parseRequiredNumber's blank check stops a cleared input from silently
-  // saving a 0 kg/wk rate instead of blocking the save, corrupting the
-  // profile's goal rate. (0 itself is legitimate — see maintain's fixed
-  // rate elsewhere — this only rejects BLANK/invalid text, not zero.)
-  const parsedRate = parseRequiredNumber(rateText);
-  const canAdjustRate = parsedRate.valid;
-
-  const handleAdjustRate = useCallback(async () => {
-    if (!state) return;
-    const parsed = parseRequiredNumber(rateText);
-    if (!parsed.valid) return;
-
-    setSaving(true);
-    try {
-      const db = await getDatabase();
-      const updatedProfile: UserProfile = { ...state.profile, rate_kg_per_week: parsed.value };
-      await profileRepo.upsertProfile(db, {
-        height_cm: updatedProfile.height_cm,
-        birth_year: updatedProfile.birth_year,
-        sex: updatedProfile.sex,
-        goal: updatedProfile.goal,
-        rate_kg_per_week: updatedProfile.rate_kg_per_week,
-        activity_seed: updatedProfile.activity_seed,
-        protein_override: updatedProfile.protein_override,
-        units: updatedProfile.units,
-      });
-      const adjustedTargets = computeTargets(state.tdee, updatedProfile);
-      await saveAcceptedTargets(db, adjustedTargets, {
-        weekLabel: weekLabelFromDaysOfData(state.tdee.daysOfData),
-      });
-      await recordCheckIn(db, state.tdee, parsed.value);
-      navigation.goBack();
-    } finally {
-      setSaving(false);
-    }
-  }, [state, rateText, navigation]);
-
-  if (loading || !state) {
-    return (
-      <View style={styles.screen}>
-        <Text style={styles.loadingText}>Loading…</Text>
-      </View>
-    );
-  }
-
-  const { tdee, previousTargets, previousCheckIn, newTargets, loggedDaysInLast7, profile, override } = state;
-  const targetDelta = previousTargets ? newTargets.targetKcal - previousTargets.targetKcal : null;
-
-  const explanation = explainTargetChange({
-    // The exact TDEEResult recorded at the last accepted check-in (see
-    // src/lib/checkInHistory.ts) — not reconstructed from targetKcal and
-    // the CURRENT rate, which would be wrong after any "Adjust rate" in
-    // between (it would use today's rate to back-solve yesterday's TDEE).
-    previousTdee: previousCheckIn?.tdee ?? null,
-    newTdee: tdee,
-    previousTargetKcal: previousTargets?.targetKcal ?? null,
-    newTargets,
-    goalRateKgPerWeek: profile.rate_kg_per_week,
-  });
-
-  return (
+  const frame = (children: React.ReactNode) => (
     <KeyboardAvoidingView style={styles.screen} behavior={MODAL_KEYBOARD_BEHAVIOR}>
+      <View style={[styles.topBar, { paddingTop: insets.top + spacing.xs }]}>
+        <Pressable
+          onPress={() => navigation.goBack()}
+          style={styles.close}
+          accessibilityRole="button"
+          accessibilityLabel="Close without changing anything"
+        >
+          <Ionicons name="close" size={26} color={colors.textSecondary} />
+        </Pressable>
+      </View>
       <ScrollView
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + spacing.xl }]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
       >
-        <View>
-          <Text style={styles.weekLabel} accessibilityRole="header">
-            {weekLabelFromDaysOfData(tdee.daysOfData)}
-          </Text>
-          <Text style={styles.weekSub}>Your weekly check-in</Text>
-
-          <Card style={styles.statsCard}>
-          <Row
-            label="Measured TDEE"
-            value={`${Math.round(tdee.tdee).toLocaleString()} ±${Math.round((tdee.confidenceHigh - tdee.confidenceLow) / 2)}`}
-            sub={previousCheckIn ? `was ${Math.round(previousCheckIn.tdee.tdee).toLocaleString()}` : undefined}
-          />
-          <Row
-            label="Weight trend"
-            value={`${tdee.trendKgPerWeek >= 0 ? '+' : '−'}${Math.abs(tdee.trendKgPerWeek).toFixed(2)} kg/wk`}
-            sub={`target −${profile.rate_kg_per_week.toFixed(2)}`}
-          />
-          <Row label="Logged" value={adherenceLabel(loggedDaysInLast7, ADHERENCE_WINDOW_DAYS)} last />
-          </Card>
-
-          {/* The app's highest-trust moment — when the target moves and the
-              owner decides whether to believe it — so it is the app's other
-              inverted card.
-
-              ⚠️ The drama comes from SCALE and INVERSION, never from colour.
-              The obvious move is to tint this green when the target falls
-              and red when it rises; that is exactly the banned verdict, and
-              it would be wrong twice over here, because a cut and a bulk are
-              both legitimate goals and a rising target is not a failure. A
-              cut and a bulk render identically. Same for the delta figure
-              below. Do not "fix" this later.
-
-              `prominent` keeps `radii.lg`, matching the sheet-level card
-              this sits inside rather than `surfaceCard`'s `radii.md` — the
-              check-in is a moment, not an inline panel. A later
-              "consistency" pass must not flatten it. */}
-          <HeroCard style={styles.hero}>
-            <StatNumber
-              label="New target"
-              value={Math.round(newTargets.targetKcal).toLocaleString()}
-              unit="kcal"
-              size="hero"
-            />
-            {targetDelta !== null ? (
-              <Text style={styles.heroDelta}>
-                {`${targetDelta >= 0 ? '+' : '−'}${Math.round(Math.abs(targetDelta))} kcal change`}
-              </Text>
-            ) : null}
-          </HeroCard>
-
-          {/* "Always explain why the target moved, in one sentence"
-              (PRD §9.3) — directly beneath the number it explains, and
-              OUTSIDE the inverted card: the card is the figure, the sentence
-              is the reasoning, and running body text in dark-on-light
-              through a bright block would make the explanation shout as
-              loudly as the number. */}
-          <Text style={styles.explanation}>{explanation}</Text>
-
-          {newTargets.railReason && (
-            <Text style={styles.railNote}>
-              A safety rail capped this number — see the explanation above for why.
-            </Text>
-          )}
-
-          {override && (
-            <View style={styles.overrideBlock}>
-              <Text style={styles.overrideNote}>
-                You&apos;re using targets you set by hand ({Math.round(override.targetKcal).toLocaleString()} kcal,{' '}
-                {Math.round(override.proteinG)}P / {Math.round(override.carbsG)}C / {Math.round(override.fatG)}F). The
-                measured target above only takes effect if you choose it here.
-              </Text>
-            </View>
-          )}
-
-          {override ? (
-            <View style={styles.actions}>
-              <Button
-                label={overrideChoiceLabels(override, newTargets).useMeasured}
-                onPress={() => void handleAccept('use_measured')}
-                disabled={saving}
-                fullWidth
-              />
-              <Button
-                label={overrideChoiceLabels(override, newTargets).keepManual}
-                variant="secondary"
-                onPress={() => void handleAccept('keep_manual')}
-                disabled={saving}
-                fullWidth
-              />
-            </View>
-          ) : !adjusting ? (
-            <View style={styles.actions}>
-              <Button label="Accept" onPress={() => void handleAccept()} disabled={saving} fullWidth />
-              <Button label="Keep current" variant="secondary" onPress={() => void handleKeepCurrent()} disabled={saving} fullWidth />
-              <Button label="Adjust rate" variant="ghost" onPress={() => setAdjusting(true)} disabled={saving} fullWidth />
-            </View>
-          ) : (
-            <View style={styles.adjustSection}>
-              <Text style={styles.adjustLabel}>New goal rate (kg/week, positive = losing)</Text>
-              <TextInput
-                style={styles.rateInput}
-                value={rateText}
-                onChangeText={setRateText}
-                keyboardType="decimal-pad"
-                placeholder="0.5"
-                placeholderTextColor={colors.textTertiary}
-                selectTextOnFocus
-                returnKeyType="done"
-                onSubmitEditing={() => void handleAdjustRate()}
-                autoFocus
-              />
-              <View style={styles.actions}>
-                <Button label="Save new rate" onPress={() => void handleAdjustRate()} loading={saving} disabled={!canAdjustRate} fullWidth />
-                <Button label="Cancel" variant="ghost" onPress={() => setAdjusting(false)} disabled={saving} fullWidth />
-              </View>
-            </View>
-          )}
-
-          <Text style={styles.footnote}>
-            This check-in doesn&apos;t auto-accept if you skip it — Joule&apos;s measured target changes here, and
-            only when you choose one of the options above. Your own hand-set targets, if you have any, are changed only
-            from Settings → Daily targets, or by choosing the measured target here. To change your goal rate while using
-            manual targets, use Settings → Your details.
-          </Text>
-        </View>
+        {children}
       </ScrollView>
     </KeyboardAvoidingView>
   );
+
+  const notice = (message: string, action?: { label: string; onPress: () => void }) =>
+    frame(
+      <>
+        <Text style={styles.weekLabel} accessibilityRole="header">
+          Weekly check-in
+        </Text>
+        <Text style={styles.explanation}>{message}</Text>
+        {action ? (
+          <View style={styles.actions}>
+            <Button label={action.label} onPress={action.onPress} fullWidth />
+          </View>
+        ) : null}
+      </>
+    );
+
+  if (state.kind === 'loading') return notice('Loading…');
+  if (state.kind === 'failed') {
+    return notice('Couldn’t load your check-in.', { label: 'Try again', onPress: () => void load() });
+  }
+  if (state.kind === 'details') {
+    return notice(`Check your details. ${state.message}`, {
+      label: 'Open Your details',
+      onPress: () => navigation.navigate('Profile'),
+    });
+  }
+  if (state.kind === 'noWeight') {
+    return notice('Add a weigh-in first, so there is something to work from.', {
+      label: 'Log your weight',
+      onPress: () => navigation.navigate('WeightEntry'),
+    });
+  }
+
+  const { tdee, previousTargets, previousCheckIn, newTargets, underweightHold, profile, override } = state;
+  const targetDelta = previousTargets ? newTargets.targetKcal - previousTargets.targetKcal : null;
+  const weekLabel = weekLabelFromDaysOfData(tdee.daysOfData);
+  const goalRate = profile.rate_kg_per_week;
+
+  const explanation = underweightHold
+    ? `${UNDERWEIGHT_CUT_MESSAGE} This target is for staying where you are.`
+    : explainTargetChange({
+        previousTdee: previousCheckIn?.tdee ?? null,
+        newTdee: tdee,
+        previousTargetKcal: previousTargets?.targetKcal ?? null,
+        newTargets,
+        goalRateKgPerWeek: goalRate,
+        previousGoalRateKgPerWeek: previousCheckIn?.goalRateKgPerWeek ?? null,
+      });
+  const dataNote = checkInDataNote({
+    loggedDaysInLast7: state.loggedDaysInLast7,
+    lastWeighInISO: state.lastWeighInISO,
+    todayISO: today,
+  });
+
+  const accept = (overrideChoice?: OverrideChoice) =>
+    write('save your target', 'Check-in saved', async () =>
+      acceptCheckIn(await getDatabase(), {
+        newTargets,
+        tdee,
+        goalRateKgPerWeek: goalRate,
+        weekLabel,
+        overrideChoice,
+      })
+    );
+
+  const keep = () =>
+    write('keep your target', 'Target kept', async () =>
+      keepCurrentTargets(await getDatabase(), { tdee, goalRateKgPerWeek: goalRate, weekLabel })
+    );
+
+  const rateError = rateProblem(rateText);
+  const parsedRate = parseRequiredNumber(rateText);
+  const ratePreview =
+    !rateError && parsedRate.valid
+      ? checkInTargets(tdee, { ...profile, rate_kg_per_week: signedRateForGoal(profile.goal, parsedRate.value) }).targets
+      : null;
+  const saveRate = () => {
+    if (rateError || !parsedRate.valid) return;
+    write('save your new rate', 'Weekly rate saved', async () =>
+      adjustCheckInRate(await getDatabase(), { rateSizeKg: parsedRate.value, tdee, weekLabel })
+    );
+  };
+  const canChangeRate = profile.goal !== 'maintain' && !underweightHold;
+
+  return frame(
+    <>
+      <Text style={styles.weekLabel} accessibilityRole="header">
+        {weekLabel}
+      </Text>
+      <Text style={styles.weekSub}>Your weekly check-in</Text>
+
+      <Card style={styles.statsCard}>
+        <Row
+          label="Daily burn"
+          info={<InfoButton id="dailyBurn" />}
+          value={`${formatNumber(tdee.tdee)} ±${formatNumber((tdee.confidenceHigh - tdee.confidenceLow) / 2)}`}
+          sub={previousCheckIn ? `was ${formatNumber(previousCheckIn.tdee.tdee)}` : undefined}
+        />
+        <Row
+          label="Weight trend"
+          value={`${formatSigned(tdee.trendKgPerWeek, 2)} kg a week`}
+          sub={`goal ${formatSigned(expectedWeeklyChangeKg(profile.goal, goalRate), 2)}`}
+        />
+        <Row label="Logged" value={adherenceLabel(state.loggedDaysInLast7, ADHERENCE_WINDOW_DAYS)} last />
+      </Card>
+      {dataNote ? <Text style={styles.note}>{dataNote}</Text> : null}
+
+      {/* Emphasis comes from size and inversion, never colour: a cut and a
+          gain look identical, and a rising target is not a failure. */}
+      <HeroCard style={styles.hero}>
+        <StatNumber label="New target" value={formatNumber(newTargets.targetKcal)} unit="kcal" size="hero" />
+        {targetDelta !== null ? (
+          <Text style={styles.heroDelta}>{`${formatSigned(targetDelta)} kcal change`}</Text>
+        ) : null}
+      </HeroCard>
+
+      <Text style={styles.explanation}>{explanation}</Text>
+      {newTargets.railReason ? (
+        <View style={styles.inline}>
+          <Text style={styles.note}>A limit changed this number.</Text>
+          <InfoButton id="targetRate" />
+        </View>
+      ) : null}
+
+      {override ? (
+        <View style={styles.overrideBlock}>
+          <Text style={styles.overrideNote}>
+            You’re using your own numbers ({formatKcal(override.targetKcal)}). Choosing the new target replaces them.
+          </Text>
+        </View>
+      ) : null}
+
+      {override ? (
+        <View style={styles.actions}>
+          <Button
+            label={overrideChoiceLabels(override, newTargets).useMeasured}
+            onPress={() => accept('use_measured')}
+            disabled={saving}
+            fullWidth
+          />
+          <Button
+            label={overrideChoiceLabels(override, newTargets).keepManual}
+            variant="secondary"
+            onPress={() => accept('keep_manual')}
+            disabled={saving}
+            fullWidth
+          />
+        </View>
+      ) : !adjusting || !canChangeRate ? (
+        <View style={styles.actions}>
+          <Button label={`Use ${formatKcal(newTargets.targetKcal)}`} onPress={() => accept()} disabled={saving} fullWidth />
+          {previousTargets && !underweightHold ? (
+            <Button
+              label={`Keep ${formatKcal(previousTargets.targetKcal)}`}
+              variant="secondary"
+              onPress={keep}
+              disabled={saving}
+              fullWidth
+            />
+          ) : null}
+          {canChangeRate ? (
+            <Button label="Change weekly rate" variant="ghost" onPress={() => setAdjusting(true)} disabled={saving} fullWidth />
+          ) : null}
+          {underweightHold ? (
+            <Button label="Change my goal" variant="ghost" onPress={() => navigation.navigate('Profile')} disabled={saving} fullWidth />
+          ) : null}
+        </View>
+      ) : (
+        <View style={styles.adjustSection}>
+          <Text style={styles.adjustLabel}>
+            {profile.goal === 'gain' ? 'Kilograms to gain per week' : 'Kilograms to lose per week'}
+          </Text>
+          <TextInput
+            style={styles.rateInput}
+            value={rateText}
+            onChangeText={setRateText}
+            keyboardType="decimal-pad"
+            placeholder="0.5"
+            placeholderTextColor={colors.textTertiary}
+            accessibilityLabel={profile.goal === 'gain' ? 'Kilograms to gain per week' : 'Kilograms to lose per week'}
+            selectTextOnFocus
+            returnKeyType="done"
+            onSubmitEditing={saveRate}
+            autoFocus
+          />
+          <Text style={styles.note}>
+            {ratePreview
+              ? `Target at this rate: ${formatKcal(ratePreview.targetKcal)}.${ratePreview.railReason ? ' A limit applies.' : ''}`
+              : rateError}
+          </Text>
+          <View style={styles.actions}>
+            <Button label="Save rate and target" onPress={saveRate} loading={saving} disabled={!ratePreview} fullWidth />
+            <Button label="Cancel" variant="ghost" onPress={() => setAdjusting(false)} disabled={saving} fullWidth />
+          </View>
+        </View>
+      )}
+
+      <View style={styles.inline}>
+        <Text style={styles.footnote}>Nothing changes until you choose.</Text>
+        <InfoButton id="weeklyCheckIn" />
+      </View>
+    </>
+  );
 }
 
-function Row({ label, value, sub, last }: { label: string; value: string; sub?: string; last?: boolean }) {
+function Row({
+  label,
+  info,
+  value,
+  sub,
+  last,
+}: {
+  label: string;
+  info?: React.ReactNode;
+  value: string;
+  sub?: string;
+  last?: boolean;
+}) {
   return (
     <View style={[styles.row, last && styles.rowLast]}>
-      <Text style={styles.rowLabel}>{label}</Text>
+      <View style={styles.inline}>
+        <Text style={styles.rowLabel}>{label}</Text>
+        {info}
+      </View>
       <View style={styles.rowValueGroup}>
         <Text style={styles.rowValue}>{value}</Text>
         {sub && <Text style={styles.rowSub}> ({sub})</Text>}
@@ -437,16 +449,30 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.background,
   },
-  loadingText: {
-    ...type.body,
+  topBar: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    paddingHorizontal: spacing.sm,
+  },
+  close: {
+    width: minTouchTarget,
+    height: minTouchTarget,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inline: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  note: {
+    ...type.caption,
     color: colors.textSecondary,
-    padding: spacing.lg,
+    marginTop: spacing.sm,
+    flexShrink: 1,
   },
   scrollContent: {
     flexGrow: 1,
-    justifyContent: 'center',
     paddingHorizontal: spacing.gutter,
-    paddingVertical: spacing.xl,
   },
   weekLabel: {
     ...type.title,
@@ -471,8 +497,9 @@ const styles = StyleSheet.create({
   },
   row: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
-    alignItems: 'baseline',
+    alignItems: 'center',
     marginBottom: spacing.md,
   },
   rowLast: {
@@ -500,11 +527,6 @@ const styles = StyleSheet.create({
     ...type.body,
     color: colors.textSecondary,
     marginTop: spacing.md,
-  },
-  railNote: {
-    ...type.caption,
-    color: colors.textTertiary,
-    marginTop: spacing.sm,
   },
   overrideBlock: {
     marginTop: spacing.lg,
@@ -539,6 +561,6 @@ const styles = StyleSheet.create({
   footnote: {
     ...type.small,
     color: colors.textTertiary,
-    marginTop: spacing.lg,
+    flexShrink: 1,
   },
 });

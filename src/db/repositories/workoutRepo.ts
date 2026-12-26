@@ -327,3 +327,36 @@ export async function getRecentlyUsedExerciseIds(db: Database, limit: number): P
   );
   return rows.map((r) => r.exercise_id);
 }
+
+// ─── bulk reads (history list and stats) ────────────────────────────────
+
+/** Every set with its session's date, oldest first: one query for the whole stats screen. */
+export async function getAllSetsWithDate(db: Database): Promise<WorkoutSetWithDate[]> {
+  return db.getAllAsync<WorkoutSetWithDate>(
+    `SELECT ws.*, s.date as date
+     FROM workout_set ws
+     JOIN workout_session s ON s.id = ws.session_id
+     ORDER BY s.date ASC, ws.logged_at ASC, ws.set_index ASC`
+  );
+}
+
+export async function getAllSegments(db: Database): Promise<WorkoutSetSegmentRow[]> {
+  return db.getAllAsync<WorkoutSetSegmentRow>('SELECT * FROM workout_set_segment ORDER BY workout_set_id, segment_index');
+}
+
+/** Sets and drop segments for a page of sessions, in two queries. */
+export async function getSetsAndSegmentsForSessions(
+  db: Database,
+  sessionIds: string[]
+): Promise<{ sets: WorkoutSetRow[]; segments: WorkoutSetSegmentRow[] }> {
+  if (sessionIds.length === 0) return { sets: [], segments: [] };
+  const marks = sessionIds.map(() => '?').join(',');
+  const sets = await db.getAllAsync<WorkoutSetRow>(`SELECT * FROM workout_set WHERE session_id IN (${marks})`, sessionIds);
+  const segments = await db.getAllAsync<WorkoutSetSegmentRow>(
+    `SELECT wss.* FROM workout_set_segment wss
+     JOIN workout_set ws ON ws.id = wss.workout_set_id
+     WHERE ws.session_id IN (${marks})`,
+    sessionIds
+  );
+  return { sets, segments };
+}

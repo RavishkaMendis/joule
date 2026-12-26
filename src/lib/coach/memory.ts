@@ -24,6 +24,8 @@ export type MemoryApplyResult = {
   removed: number;
   /** Updates that changed nothing: unknown id, duplicate, empty, or store full. */
   ignored: number;
+  /** Set when something new was dropped because the memory is full. */
+  full?: boolean;
 };
 
 function cleanMemoryText(text: string): string {
@@ -60,6 +62,7 @@ export async function applyMemoryUpdates(
 
     const text = cleanMemoryText(update.text);
     if (text.length === 0 || seen.has(text.toLowerCase()) || count >= MAX_MEMORY_ITEMS) {
+      if (text.length > 0 && !seen.has(text.toLowerCase())) result.full = true;
       result.ignored += 1;
       continue;
     }

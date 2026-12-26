@@ -140,3 +140,32 @@ describe('inTransaction', () => {
     expect(rows).toHaveLength(0);
   });
 });
+
+describe('overlapping transactions on the shared connection', () => {
+  const day = (date: string, kcal: number) => (db: Database) => async () => {
+    await db.runAsync('INSERT INTO day_intake (date, kcal) VALUES (?, ?)', [date, kcal]);
+    await new Promise((r) => setTimeout(r, 5));
+    await db.runAsync('UPDATE day_intake SET protein_g = 1 WHERE date = ?', [date]);
+  };
+
+  test('two saves started together both land', async () => {
+    const db = await freshDb();
+    await Promise.all([inTransaction(db, day('2026-01-01', 1)(db)), inTransaction(db, day('2026-01-02', 2)(db))]);
+    expect(await db.getAllAsync('SELECT date, kcal, protein_g FROM day_intake ORDER BY date')).toEqual([
+      expect.objectContaining({ date: '2026-01-01', kcal: 1, protein_g: 1 }),
+      expect.objectContaining({ date: '2026-01-02', kcal: 2, protein_g: 1 }),
+    ]);
+  });
+
+  test('one failing neither blocks nor undoes the next', async () => {
+    const db = await freshDb();
+    const bad = inTransaction(db, async () => {
+      await db.runAsync("INSERT INTO day_intake (date, kcal) VALUES ('2026-01-01', 1)");
+      throw new Error('boom');
+    });
+    const good = inTransaction(db, day('2026-01-02', 2)(db));
+    await expect(bad).rejects.toThrow('boom');
+    await good;
+    expect(await db.getAllAsync('SELECT date FROM day_intake')).toEqual([{ date: '2026-01-02' }]);
+  });
+});

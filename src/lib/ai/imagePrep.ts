@@ -4,7 +4,7 @@
 //
 // Why: a phone camera frame is 12 MP / 2–5 MB as JPEG; base64 inflates it by
 // a third. One such photo is fine, four is not — the proxy rejects bodies
-// over 12 MB (proxy/api/ai.js MAX_BODY_BYTES), and a vision model gains
+// over 4 MB (proxy/api/ai.js MAX_BODY_BYTES), and a vision model gains
 // nothing from pixels beyond ~1280 px on the long edge (it tiles/downsamples
 // internally). Capping the long edge and re-encoding at JPEG 0.7 makes a food
 // photo ~150–300 KB, so four angles are ~1 MB on the wire.
@@ -68,7 +68,10 @@ function release(obj: Releasable | undefined): void {
  * `AI_IMAGE_MAX_EDGE`, and returns JPEG base64. Throws if the file cannot be
  * decoded — callers (captureJobs/runner.ts) decide what to fall back to.
  */
-export async function prepareImageForAi(uri: string, opts?: { guide?: GuidePlacement }): Promise<PreparedImage> {
+export async function prepareImageForAi(
+  uri: string,
+  opts?: { guide?: GuidePlacement; maxEdge?: number }
+): Promise<PreparedImage> {
   const loader = ImageManipulator.manipulate(uri);
   let decoded: Awaited<ReturnType<typeof loader.renderAsync>> | undefined;
   let working: ReturnType<typeof ImageManipulator.manipulate> | undefined;
@@ -85,7 +88,7 @@ export async function prepareImageForAi(uri: string, opts?: { guide?: GuidePlace
       w = crop.width;
       h = crop.height;
     }
-    const target = computeResizeTarget(w, h);
+    const target = computeResizeTarget(w, h, opts?.maxEdge);
     if (target) working.resize(target);
 
     rendered = await working.renderAsync();

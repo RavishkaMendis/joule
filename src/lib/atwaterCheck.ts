@@ -159,6 +159,7 @@ export type AtwaterCheckResult =
 // reasoning. Everything BELOW this line — the tolerance, the verdict, the
 // wording — is app-layer policy and stays here.
 import { expectedKcalFromMacros } from '../engine/atwater';
+import { formatNumber } from './format';
 
 export {
   KCAL_PER_G_CARB,
@@ -255,23 +256,11 @@ export function checkAtwaterConsistency(input: AtwaterInput): AtwaterCheckResult
 }
 
 /**
- * The one neutral, factual note surfaced for a mismatch (PRD §10: no red,
- * no guilt — information, never an accusation). It says WHAT doesn't add
- * up (both numbers, and the sum that produced the expected one) and WHAT
- * to do about it, and never claims which figure is right: the human, not
- * the app, decides. The formula names only the terms that were actually
- * counted, so "4P+4C+9F" is never printed for a sum that included alcohol.
+ * The one neutral note shown for a mismatch (PRD §10: no red, no guilt). It
+ * gives the figure the macros come to; the screen already shows the stated
+ * one, and the how and why sit behind the ⓘ (infoCopy `caloriesDontMatch`).
+ * The human, not the app, decides which is right.
  */
 export function formatAtwaterNote(result: Extract<AtwaterCheckResult, { status: 'mismatch' }>): string {
-  const stated = Math.round(result.statedKcal);
-  const expected = Math.round(result.expectedKcal);
-  const t = result.terms;
-  const formula =
-    '4P+4C+9F' + (t?.alcohol ? '+7×alcohol' : '') + (t?.fiber ? '+2×fibre' : '') + (t?.polyols ? '+2.4×sugar alcohol' : '');
-  const lead = `Calories don't match the macros: ${formula} ≈ ${expected} kcal, but this entry says ${stated} kcal.`;
-  const hint =
-    result.statedKcal < result.expectedKcal
-      ? "Check the label's kJ figure (kcal = kJ ÷ 4.184)."
-      : 'Alcohol, sugar alcohols and fibre carry energy too — if it has any, check the label.';
-  return `${lead} ${hint}`;
+  return `Calories don't match the protein, carbs and fat (about ${formatNumber(result.expectedKcal)} kcal).`;
 }

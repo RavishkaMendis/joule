@@ -33,6 +33,7 @@ import { getTargetOverride } from '../targetOverrideStore';
 import { getHouseholdPrefs } from '../onboardingActions';
 import { getLastCheckIn } from '../checkInHistory';
 import { getNotificationPrefs } from '../notifications/settingsStore';
+import { UserError } from '../userError';
 
 /** Raw row shapes for the three app-level tables, as stored in SQLite. */
 export type AppTargetSnapshotRow = {
@@ -193,27 +194,66 @@ export function serializeSnapshot(snapshot: BackupSnapshot): string {
   return JSON.stringify(snapshot, null, 2);
 }
 
+/** Made by a newer Joule. Restoring it would silently lose whatever that version added. */
+export class NewerBackupError extends UserError {
+  constructor() {
+    super('This backup was made by a newer version of Joule. Update Joule first, then restore it.');
+    this.name = 'NewerBackupError';
+  }
+}
+
+export function assertSnapshotSupported(snapshot: { schema_version?: unknown; backup_format_version?: unknown }): void {
+  const { schema_version: schema, backup_format_version: format } = snapshot;
+  if (
+    (typeof schema === 'number' && schema > LATEST_SCHEMA_VERSION) ||
+    (typeof format === 'number' && format > BACKUP_FORMAT_VERSION)
+  ) {
+    throw new NewerBackupError();
+  }
+}
+
+/** A backup is one JSON file; past this it is certainly the wrong file, and reading it could run out of memory. */
+export const MAX_IMPORT_BYTES = 100 * 1024 * 1024;
+
+export function assertFileSize(bytes: number | null | undefined): void {
+  if (typeof bytes === 'number' && bytes > MAX_IMPORT_BYTES) {
+    throw new UserError('That file is too big to be from Joule (over 100 MB). Choose a different file.');
+  }
+}
+
 /**
- * Parse and minimally validate backup file text. Throws a descriptive
- * error rather than a cryptic JSON.parse/undefined-property failure if
- * the file isn't a Joule backup at all (e.g. the user picked the wrong
- * file from their Drive folder).
+ * Parse and minimally validate backup file text. Throws a readable error if
+ * the file isn't a Joule backup at all (e.g. the user picked the wrong file).
+ *
+ * Also accepts the file older builds shared from "Share a backup file": a bare
+ * table dump with no `backup_format_version` and no `app_*` tables. People
+ * have those, so they restore what they hold.
  */
 export function parseSnapshot(text: string): BackupSnapshot {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
   } catch {
-    throw new Error('This file is not valid JSON — it does not look like a Joule backup.');
+    throw new UserError('This isn’t a Joule backup file, or it is damaged. Choose a different file.');
   }
 
-  if (typeof parsed !== 'object' || parsed === null) {
-    throw new Error('This file does not look like a Joule backup (expected a JSON object).');
+  const obj = (typeof parsed === 'object' && parsed !== null ? parsed : {}) as Record<string, unknown>;
+  const current = typeof obj.backup_format_version === 'number';
+  const olderShare = obj.backup_format_version === undefined && typeof obj.schema_version === 'number';
+  const hasCoreTables = ['day_intake', 'weight_log', 'food_entry', 'saved_food', 'pot', 'supplement', 'user_profile'].every(
+    (table) => Array.isArray(obj[table])
+  );
+  if (!(current || olderShare) || !hasCoreTables) {
+    throw new UserError('This isn’t a Joule backup file. Choose a different file.');
   }
-  const obj = parsed as Record<string, unknown>;
-  if (typeof obj.backup_format_version !== 'number' || !Array.isArray(obj.day_intake) || !Array.isArray(obj.weight_log)) {
-    throw new Error('This file does not look like a Joule backup (missing expected fields).');
-  }
+  assertSnapshotSupported(obj);
 
   return parsed as BackupSnapshot;
+}
+
+/** Whether there is anything a person would miss. An empty app must not push out good backups. */
+export function snapshotHasUserData(s: BackupSnapshot): boolean {
+  return [s.food_entry, s.weight_log, s.workout_session, s.saved_food, s.coach_message, s.supplement_log].some(
+    (rows) => (rows?.length ?? 0) > 0
+  );
 }

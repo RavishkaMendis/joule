@@ -210,7 +210,6 @@ describe('formatAtwaterNote', () => {
     expect(result.status).toBe('mismatch');
     if (result.status !== 'mismatch') return;
     const note = formatAtwaterNote(result);
-    expect(note).toContain('64 kcal');
     expect(note).toContain('268 kcal');
     // PRD §10: no guilt language.
     expect(note.toLowerCase()).not.toMatch(/wrong|error|bad|warning|incorrect|mistake/);
@@ -225,7 +224,6 @@ describe('formatAtwaterNote', () => {
       toleranceKcal: 53.6,
     };
     const note = formatAtwaterNote(fake);
-    expect(note).toContain('64 kcal');
     expect(note).toContain('268 kcal');
   });
 });
@@ -278,28 +276,11 @@ describe('energy outside P/C/F — alcohol, sugar alcohols, fibre', () => {
   });
 });
 
-describe('formatAtwaterNote — specific and calm', () => {
-  it('names the sum, both figures, and the kJ action for an under-stated energy', () => {
+describe('formatAtwaterNote — one plain sentence', () => {
+  it('says what does not match and what the macros come to, with no formula', () => {
     const r = checkAtwaterConsistency({ kcal: 64, protein_g: 0, carbs_g: 67, fat_g: 0 });
     if (r.status !== 'mismatch') throw new Error('expected mismatch');
-    expect(formatAtwaterNote(r)).toBe(
-      "Calories don't match the macros: 4P+4C+9F ≈ 268 kcal, but this entry says 64 kcal. Check the label's kJ figure (kcal = kJ ÷ 4.184)."
-    );
-  });
-
-  it('names only the terms that were counted', () => {
-    const r = checkAtwaterConsistency({ kcal: 900, protein_g: 3, carbs_g: 25, fat_g: 13, alcohol_g: 13.4, fiber_g: 2 });
-    if (r.status !== 'mismatch') throw new Error('expected mismatch');
-    const note = formatAtwaterNote(r);
-    expect(note).toContain('4P+4C+9F+7×alcohol+2×fibre ≈');
-    expect(note).not.toContain('+2.4×sugar alcohol');
-  });
-
-  it('points at alcohol/fibre/sugar alcohols when the stated energy is the higher one', () => {
-    const r = checkAtwaterConsistency({ kcal: 600, protein_g: 5, carbs_g: 20, fat_g: 10 });
-    if (r.status !== 'mismatch') throw new Error('expected mismatch');
-    expect(formatAtwaterNote(r)).toMatch(/Alcohol, sugar alcohols and fibre carry energy too/);
-    expect(formatAtwaterNote(r)).not.toMatch(/kJ/);
+    expect(formatAtwaterNote(r)).toBe("Calories don't match the protein, carbs and fat (about 268 kcal).");
   });
 
   it('uses no accusing words (PRD §10)', () => {

@@ -126,11 +126,15 @@
 
 import type { Database } from '../../db/database';
 import * as intakeRepo from '../../db/repositories/intakeRepo';
-import type { BackupSnapshot } from './snapshot';
+import { assertSnapshotSupported, type BackupSnapshot } from './snapshot';
+import { sanitizeSnapshot } from './sanitize';
+import { inTransaction } from '../transaction';
 
 export type RestoreResult = {
   tablesRestored: string[];
   rowCounts: Record<string, number>;
+  /** Rows in the file that couldn't be used and were left out. */
+  skippedRows: number;
 };
 
 async function deleteAll(db: Database, table: string): Promise<void> {
@@ -196,6 +200,13 @@ CREATE TABLE IF NOT EXISTS app_target_override (
   carbs_g       REAL NOT NULL,
   updated_at    INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS app_notification_prefs (
+  id                    INTEGER PRIMARY KEY CHECK (id = 1),
+  enabled               INTEGER NOT NULL DEFAULT 0,
+  hour                  INTEGER NOT NULL DEFAULT 7,
+  minute                INTEGER NOT NULL DEFAULT 0,
+  scheduled_identifier  TEXT
+);
 `;
 
 /**
@@ -210,21 +221,22 @@ CREATE TABLE IF NOT EXISTS app_target_override (
  * explicit user confirmation before calling this — this function itself
  * does not prompt.
  */
-export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot): Promise<RestoreResult> {
+export async function restoreFromSnapshot(db: Database, file: BackupSnapshot): Promise<RestoreResult> {
+  // Both checks run before a single row is deleted.
+  assertSnapshotSupported(file);
+  await db.execAsync(ENSURE_APP_TABLES_SQL);
+  const { snapshot, skipped } = await sanitizeSnapshot(db, file);
+  /** A share from an older build: it holds no app_* tables, so this phone's are left as they are. */
+  const olderShare = file.backup_format_version === undefined;
+
   const rowCounts: Record<string, number> = {};
   /** ids of food_entry rows actually inserted — food_nutrient rows may only reference these (a row skipped by the numeric guard has no parent). */
   const restoredEntryIds = new Set<string>();
   /** food_entry rows dropped by the numeric guard below rather than imported with an invented zero-calorie figure. */
   let foodEntrySkipped = 0;
 
-  // Guarantee the three app_* tables exist (idempotent — see
-  // ENSURE_APP_TABLES_SQL's comment above for why this duplicates rather
-  // than calls into targetsStore/onboardingActions/checkInHistory) before
-  // `DELETE FROM app_target_snapshot` etc. below runs.
-  await db.execAsync(ENSURE_APP_TABLES_SQL);
-
-  await db.execAsync('BEGIN');
-  try {
+  // One transaction, taking its turn behind any save already running.
+  await inTransaction(db, async () => {
     // ─── Core PRD §3 tables (src/db/export.ts's FullExport shape) ───
     await deleteAll(db, 'day_intake');
     await deleteAll(db, 'weight_log');
@@ -402,8 +414,8 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
       restoredEntryIds.add(row.id);
       await db.runAsync(
         `INSERT INTO food_entry
-           (id, date, logged_at, name, grams, kcal, protein_g, carbs_g, fat_g, source, confidence, pot_id, raw_input, meal_type, meal_group_id, meal_name, tare_g, photo_scale)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, date, logged_at, name, grams, kcal, protein_g, carbs_g, fat_g, source, confidence, pot_id, raw_input, meal_type, meal_group_id, meal_name, tare_g, photo_scale, pot_fraction)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           row.id,
           row.date,
@@ -423,6 +435,7 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
           mealName,
           tareG,
           photoScale,
+          finiteOrNull(row.pot_fraction),
         ]
       );
     }
@@ -494,8 +507,9 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
     for (const row of snapshot.pot) {
       await db.runAsync(
         `INSERT INTO pot
-           (id, name, created_at, total_weight_g, remaining_g, kcal_per_g, protein_per_g, carbs_per_g, fat_per_g, ingredients, is_active)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, name, created_at, total_weight_g, remaining_g, kcal_per_g, protein_per_g, carbs_per_g, fat_per_g, ingredients, is_active,
+            servings, remaining_fraction)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           row.id,
           row.name,
@@ -508,6 +522,9 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
           row.fat_per_g,
           row.ingredients,
           row.is_active,
+          // Absent from a backup made before v14.
+          row.servings ?? null,
+          row.remaining_fraction ?? null,
         ]
       );
     }
@@ -879,10 +896,32 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
     rowCounts.day_intake = new Set([...snapshotDates, ...entryDates]).size;
 
     // ─── App-level tables (src/lib/*, not src/db/schema.ts) ───
-    await deleteAll(db, 'app_target_snapshot');
-    await deleteAll(db, 'app_household_prefs');
-    await deleteAll(db, 'app_checkin_history');
-    await deleteAll(db, 'app_target_override');
+    if (!olderShare) {
+      await deleteAll(db, 'app_target_snapshot');
+      await deleteAll(db, 'app_household_prefs');
+      await deleteAll(db, 'app_checkin_history');
+      await deleteAll(db, 'app_target_override');
+    }
+
+    // The reminder's on/off and time. The OS handle stays this phone's own;
+    // the caller reschedules after the restore.
+    const reminder = snapshot.app_notification_prefs;
+    if (
+      reminder &&
+      Number.isInteger(reminder.hour) &&
+      reminder.hour >= 0 &&
+      reminder.hour < 24 &&
+      Number.isInteger(reminder.minute) &&
+      reminder.minute >= 0 &&
+      reminder.minute < 60
+    ) {
+      await db.runAsync(
+        `INSERT INTO app_notification_prefs (id, enabled, hour, minute, scheduled_identifier)
+         VALUES (1, ?, ?, ?, NULL)
+         ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, hour = excluded.hour, minute = excluded.minute`,
+        [reminder.enabled ? 1 : 0, reminder.hour, reminder.minute]
+      );
+    }
 
     if (snapshot.app_target_snapshot) {
       const t = snapshot.app_target_snapshot;
@@ -933,12 +972,7 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
         ]
       );
     }
-
-    await db.execAsync('COMMIT');
-  } catch (e) {
-    await db.execAsync('ROLLBACK');
-    throw e;
-  }
+  });
 
   return {
     tablesRestored: [
@@ -974,5 +1008,6 @@ export async function restoreFromSnapshot(db: Database, snapshot: BackupSnapshot
       'app_target_override',
     ],
     rowCounts,
+    skippedRows: skipped + foodEntrySkipped,
   };
 }

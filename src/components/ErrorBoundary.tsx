@@ -28,26 +28,16 @@
 // "already handled" rejections from real ones, and would fight React
 // Native's own dev-mode redbox while doing it.
 //
-// ── WHY THE COPY SAYS THE DATA IS SAFE ─────────────────────────────────
-//
-// Because it is, and because that is the first thing anyone worries about
-// when an app dies mid-use. Every write in this app goes to `expo-sqlite`
-// on the device; nothing about a rendering failure touches it, and no
-// in-flight save is left half-applied (every multi-row write is now
-// transactional). Saying so plainly is the difference between a user
-// waiting calmly and a user reinstalling. It is a true statement, not
-// reassurance-by-default — if that ever stops being true, this copy has to
-// change with it.
-//
-// Styling follows the rest of the app: neutral surface, no red (PRD §10's
-// no-red rule is about the user's eating, but a boundary that shouts is no
-// more useful than one that apologises — it just needs to be legible and
-// to offer the one action that helps).
+// The copy says the data is safe because it is: a drawing error touches nothing
+// on disk, and multi-row writes are transactional. Change it if that stops
+// being true.
 // ═══════════════════════════════════════════════════════════════════════
 
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import * as SplashScreen from 'expo-splash-screen';
 import { colors, radii, spacing, type } from '../lib/theme';
+import { recordError } from '../lib/errorLog';
 
 type Props = {
   children: ReactNode;
@@ -69,6 +59,9 @@ export class ErrorBoundary extends Component<Props, State> {
     // the only record of what happened. In a dev build this is what makes
     // the failure diagnosable rather than merely survivable.
     console.error('ErrorBoundary caught a render error:', error, info.componentStack);
+    recordError('screen', error);
+    // A crash during startup must not be hidden behind the splash image.
+    void SplashScreen.hideAsync().catch(() => {});
   }
 
   handleRetry = (): void => {
@@ -87,10 +80,7 @@ export class ErrorBoundary extends Component<Props, State> {
     return (
       <View style={styles.screen}>
         <Text style={styles.title}>Something went wrong</Text>
-        <Text style={styles.body}>
-          Joule hit an unexpected error drawing this screen. Your log, your weight history and your settings are
-          stored on this device and are not affected — nothing was lost.
-        </Text>
+        <Text style={styles.body}>Your data is safe on this phone. Try again, or close Joule and open it.</Text>
         <Text style={styles.detail} selectable>
           {error.message || String(error)}
         </Text>
@@ -103,10 +93,6 @@ export class ErrorBoundary extends Component<Props, State> {
           <Text style={styles.buttonText}>Try again</Text>
         </Pressable>
 
-        <Text style={styles.hint}>
-          If this keeps happening, reopening the app will get you back to your log — the error is in drawing a screen,
-          not in the data underneath it.
-        </Text>
       </View>
     );
   }
@@ -132,7 +118,7 @@ const styles = StyleSheet.create({
   },
   detail: {
     ...type.small,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
     backgroundColor: colors.surface,
     borderRadius: radii.md,
     padding: spacing.md,
@@ -154,10 +140,5 @@ const styles = StyleSheet.create({
   buttonText: {
     ...type.button,
     color: colors.onAccent,
-  },
-  hint: {
-    ...type.caption,
-    color: colors.textTertiary,
-    marginTop: spacing.md,
   },
 });

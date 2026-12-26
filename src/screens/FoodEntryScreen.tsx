@@ -60,14 +60,29 @@ import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, macroColors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
 import * as haptics from '../lib/haptics';
-import { Button, Card, ScreenHeader } from '../components/ui';
+import { Button, Card, InfoButton, Pill, ScreenHeader } from '../components/ui';
 import { getDatabase } from '../lib/db';
 import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
 import { relativeDayLabel } from '../lib/localDate';
 import { resolveCaptureDate } from '../lib/dateNav';
 import * as foodRepo from '../db/repositories/foodRepo';
-import type { SavedFoodRow } from '../db/types';
-import { logManualEntry, logQuickAdd, editFoodEntry, deleteFoodEntry } from '../lib/foodEntryActions';
+import type { EntryConfidence, FoodEntryRow, MealType, SavedFoodRow } from '../db/types';
+import { PotPortionEdit } from '../components/pot/PotPortionEdit';
+import {
+  logManualEntry,
+  logQuickAdd,
+  editFoodEntry,
+  deleteFoodEntry,
+  exactFormNumber,
+  recordSavedFoodUse,
+  LEGACY_SAVED_FOOD_CONFIDENCE,
+  type FormPrefill,
+} from '../lib/foodEntryActions';
+import * as nutrientRepo from '../db/repositories/nutrientRepo';
+import { runAction } from '../lib/runAction';
+import { useSingleFlight } from '../lib/useSingleFlight';
+import { defaultMealTypeForNow, MEAL_TYPES, MEAL_TYPE_LABEL } from '../lib/mealType';
+import { formatNumber } from '../lib/format';
 import { searchLocal, searchRemote, afcdToEntry } from '../lib/foodSources/searchCascade';
 import type { AfcdFoodRow } from '../lib/foodSources/afcd';
 import { parseRequiredNumber } from '../lib/numericInput';
@@ -75,6 +90,7 @@ import {
   applyFormGramsEdit,
   applyFormMacroEdit,
   basisFromLoggedNumbers,
+  formatDerivedNumber,
   macroStringsFromBasis,
   type FoodFormValues,
 } from '../lib/foodFormRecalc';
@@ -142,6 +158,15 @@ export function FoodEntryScreen() {
   const [micros, setMicros] = useState<{ per100g: MicrosPer100g; source: MicrosSource } | null>(null);
   const [saving, setSaving] = useState(false);
   const [loaded, setLoaded] = useState(!isEditing);
+  const singleFlight = useSingleFlight();
+  const [prefill, setPrefill] = useState<FormPrefill | null>(null);
+  /** How trustworthy the numbers in the form are; only typing over them makes them "exact". */
+  const [confidence, setConfidence] = useState<EntryConfidence>('exact');
+  const [mealType, setMealType] = useState<MealType | null>(() => (isEditing ? null : defaultMealTypeForNow()));
+  /** The entry as stored, when editing. */
+  const [original, setOriginal] = useState<FoodEntryRow | null>(null);
+  // A pot portion is edited as a portion (see PotPortionEdit), not in grams.
+  const [potPortion, setPotPortion] = useState<FoodEntryRow | null>(null);
 
   // Pre-fill from the existing entry when editing.
   useEffect(() => {
@@ -150,28 +175,38 @@ export function FoodEntryScreen() {
     (async () => {
       const db = await getDatabase();
       const existing = await foodRepo.getEntry(db, entryId);
+      if (!cancelled && existing?.pot_fraction) setPotPortion(existing);
       if (!cancelled && existing) {
+        setOriginal(existing);
+        setMealType(existing.meal_type);
         setName(existing.name);
-        // The entry being edited keeps its own numbers verbatim — this is
-        // an edit form, so nothing here is a derived figure to round.
-        // `per100g` is derived from those numbers (basisFromLoggedNumbers)
-        // so that changing grams on an ALREADY-LOGGED entry recalculates
-        // exactly the way changing grams on a fresh scan does — that was
-        // the owner-reported gap ("same for all logged food"). A 0 g entry
-        // yields no basis and simply behaves as it always did.
+        // A basis from the entry's own numbers, so changing the grams of an
+        // ALREADY-LOGGED entry recalculates like a fresh scan does. A 0 g
+        // entry yields none.
         const basis = basisFromLoggedNumbers(existing.grams, {
           kcal: existing.kcal,
           protein_g: existing.protein_g,
           carbs_g: existing.carbs_g,
           fat_g: existing.fat_g,
         });
-        setFields({
-          grams: String(existing.grams),
-          kcal: String(Math.round(existing.kcal)),
-          protein_g: String(Math.round(existing.protein_g)),
-          carbs_g: String(Math.round(existing.carbs_g)),
-          fat_g: String(Math.round(existing.fat_g)),
+        const shown: FoodFormValues = {
+          grams: formatDerivedNumber(existing.grams),
+          kcal: formatDerivedNumber(existing.kcal),
+          protein_g: formatDerivedNumber(existing.protein_g),
+          carbs_g: formatDerivedNumber(existing.carbs_g),
+          fat_g: formatDerivedNumber(existing.fat_g),
           per100g: basis ?? undefined,
+        };
+        setFields(shown);
+        setPrefill({
+          fields: shown,
+          exact: {
+            grams: existing.grams,
+            kcal: existing.kcal,
+            protein_g: existing.protein_g,
+            carbs_g: existing.carbs_g,
+            fat_g: existing.fat_g,
+          },
         });
       }
       if (!cancelled) setLoaded(true);
@@ -184,8 +219,10 @@ export function FoodEntryScreen() {
   // ── Tier 1 + 2: saved_food + AFCD. Both are local and effectively
   // instant, so they run on every keystroke with no debounce — comfortably
   // under the 10-second test (PRD §9.1).
+  const localRequestId = useRef(0);
   const runLocalSearch = useCallback(async (text: string) => {
     if (isEditing) return;
+    const requestId = ++localRequestId.current;
     if (text.trim().length === 0) {
       setSavedResults([]);
       setAfcdResults([]);
@@ -193,6 +230,7 @@ export function FoodEntryScreen() {
     }
     const db = await getDatabase();
     const { savedFood, afcd } = await searchLocal(db, text.trim());
+    if (requestId !== localRequestId.current) return;
     setSavedResults(savedFood);
     setAfcdResults(afcd);
   }, [isEditing]);
@@ -244,8 +282,13 @@ export function FoodEntryScreen() {
    * entry "manual" again, so provenance and the basis move together.
    */
   const setField = (field: NumField, value: string) => {
-    setSelectedFood(null);
-    setEntrySource('manual');
+    // A new weight is the same food at another amount. A new figure is the
+    // person's own, so it stops being the picked food's.
+    if (field !== 'grams') {
+      setSelectedFood(null);
+      setEntrySource('manual');
+      setConfidence('exact');
+    }
     // Typing into a macro the source never supplied makes it known.
     if (energyBasis?.unknownMacros?.includes(field as 'protein_g' | 'carbs_g' | 'fat_g')) {
       setEnergyBasis({
@@ -260,7 +303,9 @@ export function FoodEntryScreen() {
     setSelectedFood(food);
     setEnergyBasis(null);
     setMicros(null);
+    setSaveToMyFoods(false);
     setEntrySource('manual'); // saved_food entries always log via logQuickAdd/manual, never re-tagged afcd/barcode
+    setConfidence(food.confidence ?? LEGACY_SAVED_FOOD_CONFIDENCE);
     setName(food.name);
     const grams = food.default_grams;
     const per100g = {
@@ -269,20 +314,21 @@ export function FoodEntryScreen() {
       carbs_g: food.carbs_per_100g,
       fat_g: food.fat_per_100g,
     };
-    setFields({
-      grams: String(grams),
-      ...macroStringsFromBasis(per100g, grams),
-      // The saved food's REAL per-100g values, so editing grams here
-      // rescales exactly (same convention as pendingEntryFromSavedFood).
-      per100g,
-    });
+    // The saved food's REAL per-100g values, so editing grams here rescales exactly.
+    setFields({ grams: String(grams), ...macroStringsFromBasis(per100g, grams), per100g });
+    setPrefill(null);
     clearSearch();
+    void runAction('load this food', async () => {
+      const stored = await nutrientRepo.getForSavedFood(await getDatabase(), food.id);
+      if (stored) setMicros({ per100g: stored.micros, source: stored.source });
+    });
   };
 
   /** Shared by AFCD and Open Food Facts taps — both hand over a PendingEntry on a 100g basis. */
   const applyPendingEntry = (entry: PendingEntry, source: 'afcd' | 'barcode') => {
     setSelectedFood(null);
     setEntrySource(source);
+    setConfidence(entry.confidence);
     setName(entry.name);
     setEnergyBasis(entry.energyBasis ?? null);
     setMicros(entry.microsPer100g ? { per100g: entry.microsPer100g, source: entry.microsSource ?? 'label' } : null);
@@ -298,13 +344,24 @@ export function FoodEntryScreen() {
         carbs_g: entry.carbs_g,
         fat_g: entry.fat_g,
       });
-    setFields({
-      grams: String(entry.grams),
-      kcal: String(Math.round(entry.kcal)),
-      protein_g: String(Math.round(entry.protein_g)),
-      carbs_g: String(Math.round(entry.carbs_g)),
-      fat_g: String(Math.round(entry.fat_g)),
+    const shown: FoodFormValues = {
+      grams: formatDerivedNumber(entry.grams),
+      kcal: formatDerivedNumber(entry.kcal),
+      protein_g: formatDerivedNumber(entry.protein_g),
+      carbs_g: formatDerivedNumber(entry.carbs_g),
+      fat_g: formatDerivedNumber(entry.fat_g),
       per100g: basis ?? undefined,
+    };
+    setFields(shown);
+    setPrefill({
+      fields: shown,
+      exact: {
+        grams: entry.grams,
+        kcal: entry.kcal,
+        protein_g: entry.protein_g,
+        carbs_g: entry.carbs_g,
+        fat_g: entry.fat_g,
+      },
     });
     clearSearch();
   };
@@ -385,10 +442,12 @@ export function FoodEntryScreen() {
       ? checkEnergyDensity(kcalField.value as number, gramsField.value as number)
       : null;
 
+  // A supplement or an unweighed pot serving has no weight; it must stay editable.
+  const zeroGramsAllowed = original !== null && original.grams === 0;
+  const gramsOk = gramsField.valid && ((gramsField.value as number) > 0 || (zeroGramsAllowed && gramsField.value === 0));
   const canSave =
     name.trim().length > 0 &&
-    num('grams').valid &&
-    (num('grams').value as number) > 0 &&
+    gramsOk &&
     densityProblem === null &&
     isNonNegative('kcal') &&
     isNonNegative('protein_g') &&
@@ -401,67 +460,66 @@ export function FoodEntryScreen() {
   const showEmptyState =
     !isEditing && query.trim().length > 0 && !hasAnyResults && offStatus !== 'loading';
 
-  const handleSave = async () => {
-    if (!canSave) return;
-    // canSave already guarantees every field below parsed successfully.
-    const grams = num('grams').value as number;
-    const kcal = num('kcal').value as number;
-    const protein_g = num('protein_g').value as number;
-    const carbs_g = num('carbs_g').value as number;
-    const fat_g = num('fat_g').value as number;
+  const handleSave = () =>
+    singleFlight('save', async () => {
+      if (!canSave) return;
+      // canSave already guarantees every field below parses.
+      const value = (field: NumField) => exactFormNumber(field, fields, prefill);
+      const grams = value('grams');
+      const numbers = {
+        name: name.trim(),
+        grams,
+        kcal: value('kcal'),
+        protein_g: value('protein_g'),
+        carbs_g: value('carbs_g'),
+        fat_g: value('fat_g'),
+      };
 
-    setSaving(true);
-    try {
-      const db = await getDatabase();
-
-      if (isEditing && entryId) {
-        await editFoodEntry(db, entryId, {
-          date,
-          name: name.trim(),
-          grams,
-          kcal,
-          protein_g,
-          carbs_g,
-          fat_g,
-        });
-      } else if (selectedFood && !gramsChangedFromDefault(selectedFood, grams)) {
-        // Fast path: unmodified quick-add-equivalent tap on a search result.
-        await logQuickAdd(db, selectedFood, date);
-      } else {
-        await logManualEntry(db, {
-          date,
-          name: name.trim(),
-          grams,
-          kcal,
-          protein_g,
-          carbs_g,
-          fat_g,
-          confidence: 'exact',
-          source: entrySource,
-          saveToMyFoods,
-          microsPer100g: micros?.per100g,
-          microsSource: micros?.source,
-        });
-      }
-      navigation.goBack();
-    } finally {
+      setSaving(true);
+      const ok = await runAction('save this food', async () => {
+        const db = await getDatabase();
+        if (isEditing && entryId) {
+          const mealChanged = mealType !== null && mealType !== original?.meal_type;
+          await editFoodEntry(db, entryId, {
+            date,
+            ...numbers,
+            mealType: mealChanged ? mealType : undefined,
+            mealGroupId: mealChanged ? original?.meal_group_id : undefined,
+          });
+        } else if (selectedFood && !gramsChangedFromDefault(selectedFood, grams) && name.trim() === selectedFood.name) {
+          await logQuickAdd(db, selectedFood, date, Date.now(), mealType ?? undefined);
+        } else {
+          await logManualEntry(db, {
+            date,
+            ...numbers,
+            confidence,
+            source: entrySource,
+            saveToMyFoods: saveToMyFoods && !selectedFood,
+            mealType,
+            microsPer100g: micros?.per100g,
+            microsSource: micros?.source,
+          });
+          if (selectedFood) await recordSavedFoodUse(db, selectedFood.id);
+        }
+      });
       setSaving(false);
-    }
-  };
-
-  const handleDelete = async () => {
-    if (!entryId) return;
-    setSaving(true);
-    try {
-      const db = await getDatabase();
-      await deleteFoodEntry(db, entryId);
+      if (!ok) return;
+      haptics.success();
       navigation.goBack();
-    } finally {
+    });
+
+  // The delete shows its own "Undo" toast.
+  const handleDelete = () =>
+    singleFlight('save', async () => {
+      if (!entryId) return;
+      setSaving(true);
+      const ok = await runAction('delete that', async () => deleteFoodEntry(await getDatabase(), entryId));
       setSaving(false);
-    }
-  };
+      if (ok) navigation.goBack();
+    });
 
   if (!loaded) return <View style={styles.screen} />;
+  if (potPortion) return <PotPortionEdit entry={potPortion} />;
 
   const saveDisabled = !canSave;
 
@@ -483,6 +541,7 @@ export function FoodEntryScreen() {
             <TextInput
               style={styles.searchInput}
               value={query}
+              maxLength={120}
               onChangeText={(text) => {
                 setQuery(text);
                 // Carry the typed text straight into Name as it's typed
@@ -493,6 +552,7 @@ export function FoodEntryScreen() {
                 setEnergyBasis(null);
                 setMicros(null);
                 setEntrySource('manual');
+                setPrefill(null);
                 setName(text);
               }}
               placeholder="Search foods… e.g. sushi, rice, chicken breast"
@@ -502,11 +562,11 @@ export function FoodEntryScreen() {
 
             {savedResults.length > 0 && (
               <ResultGroup
-                label="My foods"
+                label="Saved foods"
                 rows={savedResults.map((food) => ({
                   key: food.id,
                   name: food.name,
-                  meta: `${Math.round(food.kcal_per_100g)} kcal/100g`,
+                  meta: `${formatNumber(food.kcal_per_100g)} kcal per 100 g`,
                   onPress: () => applySavedFood(food),
                 }))}
               />
@@ -514,11 +574,11 @@ export function FoodEntryScreen() {
 
             {afcdResults.length > 0 && (
               <ResultGroup
-                label="Generic (AFCD)"
+                label="Australian food database"
                 rows={afcdResults.map((food) => ({
                   key: food.id,
                   name: food.name,
-                  meta: `${Math.round(food.kcal_per_100g)} kcal/100g`,
+                  meta: `${formatNumber(food.kcal_per_100g)} kcal per 100 g`,
                   onPress: () => applyPendingEntry(afcdToEntry(food), 'afcd'),
                 }))}
               />
@@ -528,11 +588,11 @@ export function FoodEntryScreen() {
               <ResultGroup
                 label="Open Food Facts"
                 loading={offStatus === 'loading'}
-                errorText={offStatus === 'error' ? "Couldn't reach Open Food Facts — try again or enter manually." : undefined}
+                errorText={offStatus === 'error' ? "Couldn't reach Open Food Facts. Try again, or type the numbers in below." : undefined}
                 rows={offResults.map((entry, i) => ({
                   key: entry.barcode ?? `${entry.name}-${i}`,
                   name: entry.name,
-                  meta: `${Math.round(entry.kcal)} kcal/100g`,
+                  meta: `${formatNumber(entry.kcal)} kcal per 100 g`,
                   onPress: () => applyPendingEntry(entry, 'barcode'),
                 }))}
               />
@@ -540,7 +600,7 @@ export function FoodEntryScreen() {
 
             {showEmptyState && (
               <Text style={styles.emptyState}>
-                No matches for &ldquo;{query.trim()}&rdquo; — enter it manually below.
+                No matches for &ldquo;{query.trim()}&rdquo;. Type the numbers in below.
               </Text>
             )}
           </>
@@ -553,11 +613,9 @@ export function FoodEntryScreen() {
           <TextInput
             style={styles.textInput}
             value={name}
-            onChangeText={(v) => {
-              setSelectedFood(null);
-              setEntrySource('manual');
-              setName(v);
-            }}
+            onChangeText={setName}
+            accessibilityLabel="Name"
+            maxLength={120}
             placeholder="e.g. Chicken breast"
             placeholderTextColor={colors.textTertiary}
           />
@@ -587,18 +645,20 @@ export function FoodEntryScreen() {
             />
           </View>
 
-          {/* Says out loud what the form is doing: with a per-100g rate known,
-              changing the grams field rewrites the calories and macros below
-              it (foodFormRecalc.ts). The owner's report was that the
-              recalculation "doesn't calculate at all" — showing the rate it
-              calculates FROM is the honest, checkable version of that claim.
-              Quiet and factual, not an alert (PRD §10). */}
+          {/* The rate the grams field recalculates from. */}
           {fields.per100g && (
             <Text style={styles.basisNote}>
-              {Math.round(fields.per100g.kcal)} kcal/100 g — change the grams and the calories and macros recalculate.
+              {formatNumber(fields.per100g.kcal)} kcal per 100 g. Change the grams and the rest recalculates.
             </Text>
           )}
         </Card>
+
+        <View style={styles.mealRow}>
+          {MEAL_TYPES.map((t) => (
+            <Pill key={t} label={MEAL_TYPE_LABEL[t]} selected={t === mealType} onPress={() => setMealType(t)} />
+          ))}
+        </View>
+        {original?.meal_group_id && <Text style={styles.mealHint}>Changing this moves the whole meal.</Text>}
 
         {/* Blocking, unlike the Atwater note below it, and the difference
             is deliberate. Atwater compares two of the user's own numbers
@@ -619,9 +679,12 @@ export function FoodEntryScreen() {
 
         {atwater.status === 'mismatch' && (
           <View style={styles.note}>
-            <Text style={styles.noteText}>{formatAtwaterNote(atwater)}</Text>
+            <View style={styles.noteRow}>
+              <Text style={[styles.noteText, styles.noteFlex]}>{formatAtwaterNote(atwater)}</Text>
+              <InfoButton id="caloriesDontMatch" />
+            </View>
             <Button
-              label={`Use ${Math.round(atwater.expectedKcal)} kcal instead`}
+              label={`Use ${formatNumber(atwater.expectedKcal)} kcal instead`}
               variant="ghost"
               size="sm"
               onPress={() => setField('kcal', String(Math.round(atwater.expectedKcal)))}
@@ -631,7 +694,7 @@ export function FoodEntryScreen() {
           </View>
         )}
 
-        {!isEditing && (
+        {!isEditing && !selectedFood && (
           <Card style={styles.saveToggleCard}>
             {/* Same words as ConfirmSheet's identical control — one action,
                 one vocabulary. It names the destination because Foods
@@ -639,7 +702,7 @@ export function FoodEntryScreen() {
                 "Saved" is otherwise a place the user has never been. */}
             <View style={styles.saveToggleText}>
               <Text style={styles.saveLabel}>Save for next time</Text>
-              <Text style={styles.saveToggleHint}>Log it in one tap from ＋ → Saved</Text>
+              <Text style={styles.saveToggleHint}>Find it later with + under Saved foods</Text>
             </View>
             <Switch
               value={saveToMyFoods}
@@ -648,11 +711,13 @@ export function FoodEntryScreen() {
                 setSaveToMyFoods(v);
               }}
               trackColor={{ false: colors.borderStrong, true: colors.accent }}
+              accessibilityLabel="Save for next time"
             />
           </Card>
         )}
 
         <View style={styles.actions}>
+          {!canSave && <Text style={styles.mealHint}>Enter a name, grams above 0, and calories and macros.</Text>}
           <View style={styles.actionsRow}>
             <Button
               label="Cancel"
@@ -662,10 +727,7 @@ export function FoodEntryScreen() {
             />
             <Button
               label={saving ? 'Saving…' : 'Save'}
-              onPress={() => {
-                haptics.success();
-                void handleSave();
-              }}
+              onPress={() => void handleSave()}
               disabled={saveDisabled && !saving}
               loading={saving}
               style={styles.saveButton}
@@ -767,6 +829,7 @@ function NumericField({
         placeholder="0"
         placeholderTextColor={colors.textTertiary}
         selectTextOnFocus
+        accessibilityLabel={label}
       />
     </View>
   );
@@ -908,6 +971,25 @@ const styles = StyleSheet.create({
   noteText: {
     ...type.caption,
     color: colors.textSecondary,
+  },
+  noteRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  noteFlex: {
+    flex: 1,
+  },
+  mealRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+    marginTop: spacing.md,
+  },
+  mealHint: {
+    ...type.caption,
+    color: colors.textSecondary,
+    marginTop: spacing.xs,
   },
   noteButton: {
     alignSelf: 'flex-start',

@@ -1,95 +1,87 @@
 // ═══════════════════════════════════════════════════════════════════════
-// ExerciseProgressCard — one exercise's progression: first vs latest
-// best set (weight × reps, a proportional bar), the existing TrendBadge
-// for % change, and an estimated-1RM trend underneath. Combines the task
-// brief's "per-exercise progression" and "estimated 1RM over time" bullets
-// into one card per exercise (rather than two separately-selected panels)
-// because they share the exact same input — `ExerciseProgression.history`
-// from computeExerciseProgression — and picking exercises for each
-// separately would just duplicate exerciseSelection.ts's ranking with a
-// chance of the two lists silently drifting apart.
+// ExerciseProgressCard — one exercise: the first and latest best set (with a
+// proportional bar), the change since the previous workout (TrendBadge), and
+// the estimated one-rep max over time.
 //
-// Two DIFFERENT, individually-honest comparisons appear on this card and
-// are labelled as such rather than merged:
-//   - The FIRST-VS-LATEST bars: your very first logged session for this
-//     exercise vs. your most recent one — spans the whole history.
-//   - The % badge (TrendBadge, unmodified/reused): computeExerciseProgression's
-//     percentChangeVsPrevious, which is ALWAYS latest vs the immediately
-//     PRIOR session, per that module's own doc. At exactly 2 sessions
-//     these are the same comparison; at 3+ they can disagree (e.g. bars
-//     show a big first-to-latest gain while the badge shows a small dip
-//     since last time) — a footnote says so rather than presenting one
-//     merged, misleading number.
+// The bars span the whole history; the percentage is always latest vs the
+// workout before it (computeExerciseProgression), so the two can point
+// different ways. The panel's ⓘ says so.
+//
+// Weighted exercises compare weight; bodyweight and timed ones have no
+// weight, so they compare reps or time.
 // ═══════════════════════════════════════════════════════════════════════
 
 import { StyleSheet, Text, View } from 'react-native';
 import { colors, numeric, radii, spacing, type } from '../../lib/theme';
-import type { ExerciseProgression } from '../../lib/training/progression';
+import type { BestSetForSession, ExerciseProgression } from '../../lib/training/progression';
+import { formatSeconds } from '../../lib/training/exerciseType';
+import { formatDate } from '../../lib/localDate';
+import { formatLoadKg } from '../../lib/format';
+import type { ExerciseType } from '../../db/types';
+import { InfoButton } from '../ui';
 import { TrendBadge } from './TrendBadge';
 import { OneRepMaxBadge } from './OneRepMaxBadge';
 import { OneRepMaxTrendChart } from './OneRepMaxTrendChart';
 
 type Props = {
   exerciseName: string;
+  exerciseType: ExerciseType;
   progression: ExerciseProgression;
 };
 
-function fmtSet(weightKg: number, reps: number): string {
-  return `${weightKg}kg × ${reps}`;
+/** "80 kg × 9", "12 reps", "45 s". */
+export function progressSetLabel(type: ExerciseType, weightKg: number, reps: number): string {
+  if (type === 'duration') return formatSeconds(reps);
+  if (weightKg <= 0) return `${reps} ${reps === 1 ? 'rep' : 'reps'}`;
+  return `${type === 'weighted_bodyweight' ? '+' : ''}${formatLoadKg(weightKg)} × ${reps}`;
 }
 
-export function ExerciseProgressCard({ exerciseName, progression }: Props) {
+export function ExerciseProgressCard({ exerciseName, exerciseType, progression }: Props) {
   const { history } = progression;
   if (history.length === 0) return null;
 
   const first = history[0];
   const latest = history[history.length - 1];
-  const hasComparison = history.length >= 2;
-  const maxWeight = Math.max(first.weightKg, latest.weightKg, 0.0001);
+  const byWeight = first.weightKg > 0 || latest.weightKg > 0;
+  const measure = (p: BestSetForSession) => (byWeight ? p.weightKg : p.reps);
+  const max = Math.max(measure(first), measure(latest), 0.0001);
+  const points =
+    history.length >= 2
+      ? [
+          { point: first, color: colors.textTertiary },
+          { point: latest, color: colors.text },
+        ]
+      : [{ point: first, color: colors.text }];
+  const hasEstimate = history.some((h) => h.estimatedOneRepMax !== null);
 
   return (
     <View style={styles.card}>
       <Text style={styles.exerciseName}>{exerciseName}</Text>
 
-      {hasComparison ? (
-        <View style={styles.barsBlock}>
-          {[
-            { label: first.date, point: first, fillColor: colors.textTertiary, valueColor: colors.textTertiary },
-            { label: latest.date, point: latest, fillColor: colors.text, valueColor: colors.text },
-          ].map(({ label, point, fillColor, valueColor }) => (
-            <View key={label} style={styles.barRow}>
-              <Text style={styles.barRowLabel}>{label}</Text>
-              <View style={styles.barTrack}>
-                <View
-                  style={[styles.barFill, { flex: Math.max(point.weightKg / maxWeight, 0.02), backgroundColor: fillColor }]}
-                />
-                <View style={{ flex: Math.max(1 - point.weightKg / maxWeight, 0.001) }} />
-              </View>
-              <Text style={[styles.barRowValue, { color: valueColor }]}>{fmtSet(point.weightKg, point.reps)}</Text>
-            </View>
-          ))}
+      {points.map(({ point, color }) => (
+        <View key={point.sessionId} style={styles.barRow}>
+          {/* Date and set share a line above the bar, so nothing is squeezed into a narrow column. */}
+          <View style={styles.barText}>
+            <Text style={styles.barDate}>{formatDate(point.date, { weekday: false })}</Text>
+            <Text style={styles.barValue}>{progressSetLabel(exerciseType, point.weightKg, point.reps)}</Text>
+          </View>
+          <View style={styles.barTrack}>
+            <View style={[styles.barFill, { flex: Math.max(measure(point) / max, 0.02), backgroundColor: color }]} />
+            <View style={{ flex: Math.max(1 - measure(point) / max, 0.001) }} />
+          </View>
         </View>
-      ) : (
-        <Text style={styles.single}>
-          One session logged: {fmtSet(first.weightKg, first.reps)} on {first.date}
-        </Text>
-      )}
+      ))}
 
-      <View style={styles.badgeRow}>
-        <TrendBadge progression={progression} />
-      </View>
+      <TrendBadge progression={progression} />
 
-      {history.length >= 2 ? (
-        <OneRepMaxTrendChart history={history} />
-      ) : (
-        first.estimatedOneRepMax && <OneRepMaxBadge estimate={first.estimatedOneRepMax} />
-      )}
-
-      {history.length >= 3 && (
-        <Text style={styles.footnote}>
-          Bars compare your first-ever and most recent logged sessions; the badge above compares only the most
-          recent two — they can point different ways over a longer history.
-        </Text>
+      {hasEstimate && (
+        <View>
+          <View style={styles.estimateTitle}>
+            <Text style={styles.estimateLabel}>Est. one-rep max</Text>
+            <InfoButton id="estimatedOneRepMax" />
+          </View>
+          {history.length >= 2 ? <OneRepMaxTrendChart history={history} /> : <OneRepMaxBadge estimate={first.estimatedOneRepMax} />}
+        </View>
       )}
     </View>
   );
@@ -108,48 +100,20 @@ const styles = StyleSheet.create({
     ...type.bodyStrong,
     color: colors.text,
   },
-  single: {
-    ...type.caption,
-    ...numeric,
-    color: colors.textSecondary,
-  },
-  barsBlock: {
-    gap: 4,
-  },
-  barRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.xs,
-  },
-  barRowLabel: {
-    ...type.small,
-    color: colors.textTertiary,
-    width: 44,
-  },
+  barRow: { gap: 4 },
+  barText: { flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: spacing.sm },
+  barDate: { ...type.small, color: colors.textSecondary },
+  barValue: { ...type.small, ...numeric, color: colors.text },
   barTrack: {
-    flex: 1,
     flexDirection: 'row',
     height: 8,
     borderRadius: 4,
     overflow: 'hidden',
-    backgroundColor: colors.surfaceAlt,
+    backgroundColor: colors.surface,
   },
   barFill: {
     borderRadius: 4,
   },
-  barRowValue: {
-    ...type.small,
-    ...numeric,
-    width: 74,
-    textAlign: 'right',
-  },
-  badgeRow: {
-    marginTop: 2,
-  },
-  footnote: {
-    ...type.small,
-    color: colors.textTertiary,
-    marginTop: 2,
-    lineHeight: 14,
-  },
+  estimateTitle: { flexDirection: 'row', alignItems: 'center' },
+  estimateLabel: { ...type.caption, color: colors.textSecondary },
 });

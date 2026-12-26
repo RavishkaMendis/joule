@@ -12,7 +12,9 @@
 // testable against node:sqlite in plain Node.
 // ═══════════════════════════════════════════════════════════════════════
 
+import { File, Paths } from 'expo-file-system';
 import * as SQLite from 'expo-sqlite';
+import { createZip } from './backup/zip';
 import type { Database, RunResult, SQLBindValue } from '../db/database';
 import { runMigrations } from '../db/migrations';
 
@@ -43,17 +45,67 @@ function adaptExpoDatabase(native: SQLite.SQLiteDatabase): Database {
  * migrations on first call. Subsequent calls reuse the same in-flight/
  * resolved promise, so concurrent callers during startup never race to
  * open two connections or run migrations twice.
+ *
+ * A failed open is NOT cached: the next call tries again, which is what the
+ * startup error screen's "Try again" relies on.
  */
 export function getDatabase(): Promise<Database> {
   if (cachedDb) return Promise.resolve(cachedDb);
   if (!openPromise) {
     openPromise = (async () => {
       const native = await SQLite.openDatabaseAsync(DATABASE_NAME);
-      const db = adaptExpoDatabase(native);
-      await runMigrations(db);
-      cachedDb = db;
-      return db;
-    })();
+      try {
+        const db = adaptExpoDatabase(native);
+        await runMigrations(db);
+        cachedDb = db;
+        return db;
+      } catch (e) {
+        await native.closeAsync().catch(() => {});
+        throw e;
+      }
+    })().catch((e: unknown) => {
+      openPromise = null;
+      throw e;
+    });
   }
   return openPromise;
+}
+
+/** `SQLite.defaultDatabaseDirectory` is a plain path; expo-file-system wants a URI. */
+function databaseFile(name: string): File {
+  const dir = String(SQLite.defaultDatabaseDirectory);
+  return new File(dir.startsWith('file:') ? dir : `file://${dir}`, name);
+}
+
+/**
+ * A copy of the raw database file in the cache folder, for when the app cannot
+ * open its own data. Runs no migrations. The write-ahead log is folded into the
+ * file first; if that is not possible both files go into one zip.
+ */
+export async function copyRawDatabase(): Promise<{ uri: string; mimeType: string; name: string }> {
+  try {
+    const native = await SQLite.openDatabaseAsync(DATABASE_NAME, { useNewConnection: true });
+    try {
+      await native.execAsync('PRAGMA wal_checkpoint(TRUNCATE)');
+    } finally {
+      await native.closeAsync();
+    }
+  } catch {
+    // The files are copied as they are below.
+  }
+  const main = databaseFile(DATABASE_NAME);
+  const wal = databaseFile(`${DATABASE_NAME}-wal`);
+  const needsWal = wal.exists && (wal.size ?? 0) > 0;
+  const name = needsWal ? 'joule-data.zip' : 'joule-data.db';
+  const bytes = needsWal
+    ? createZip([
+        { name: DATABASE_NAME, data: await main.bytes() },
+        { name: `${DATABASE_NAME}-wal`, data: await wal.bytes() },
+      ])
+    : await main.bytes();
+  const out = new File(Paths.cache, name);
+  if (out.exists) out.delete();
+  out.create();
+  out.write(bytes);
+  return { uri: out.uri, mimeType: needsWal ? 'application/zip' : 'application/octet-stream', name };
 }

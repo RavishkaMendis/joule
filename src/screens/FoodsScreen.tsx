@@ -19,6 +19,12 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useState } from 'react';
+import { useSelectedDay } from '../lib/useToday';
+import { useSingleFlight } from '../lib/useSingleFlight';
+import { runAction } from '../lib/runAction';
+import { showToast } from '../lib/toast';
+import { relativeDayLabel } from '../lib/localDate';
+import { formatGrams, formatKcal, formatNumber } from '../lib/format';
 import { FlatList, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -54,14 +60,16 @@ export function FoodsScreen() {
   const [tab, setTab] = useState<Tab>(route.params?.tab ?? 'foods');
   const [potFilter, setPotFilter] = useState<PotFilter>('active');
   const [query, setQuery] = useState('');
-  const [foods, setFoods] = useState<SavedFoodRow[]>([]);
-  const [pots, setPots] = useState<PotRow[]>([]);
-  const [meals, setMeals] = useState<TemplateSummary[]>([]);
+  // null = still loading, so "nothing saved yet" never flashes first.
+  const [foods, setFoods] = useState<SavedFoodRow[] | null>(null);
+  const [pots, setPots] = useState<PotRow[] | null>(null);
+  const [meals, setMeals] = useState<TemplateSummary[] | null>(null);
+  const singleFlight = useSingleFlight();
   // The id is kept beside the entries because ConfirmSheet cannot bump
   // `use_count` on the originating saved food / meal itself.
   const [confirmMeal, setConfirmMeal] = useState<{ id: string; entries: PendingEntry[] } | null>(null);
   const [confirmFood, setConfirmFood] = useState<{ id: string; entry: PendingEntry } | null>(null);
-  const [date, setDate] = useState<string>(() => resolveCaptureDate(route.params?.date));
+  const { date, setDate } = useSelectedDay(resolveCaptureDate(route.params?.date));
 
   const loadFoods = useCallback(async (q: string) => {
     const db = await getDatabase();
@@ -78,63 +86,77 @@ export function FoodsScreen() {
     setPots(filter === 'active' ? await potRepo.getActivePots(db) : await potRepo.getArchivedPots(db));
   }, []);
 
+  // Reloads on focus and whenever the search or pot filter changes, always with
+  // what is on screen now.
   useFocusEffect(
     useCallback(() => {
-      // Re-run with whatever query/filter is current. Read from the closure
-      // rather than listed as dependencies: refreshing on every focus with
-      // slightly stale values is cheap and local-only.
-      void loadFoods(query);
-      void loadPots(potFilter);
-      void loadMeals();
-    }, [loadFoods, loadPots, loadMeals])
+      void runAction('load your saved foods', () => loadFoods(query));
+    }, [loadFoods, query])
+  );
+  useFocusEffect(
+    useCallback(() => {
+      void runAction('load your pots', () => loadPots(potFilter));
+    }, [loadPots, potFilter])
+  );
+  useFocusEffect(
+    useCallback(() => {
+      void runAction('load your saved meals', loadMeals);
+    }, [loadMeals])
   );
 
-  const handleQueryChange = (text: string) => {
-    setQuery(text);
-    void loadFoods(text);
-  };
+  const handleFoodTap = useCallback(
+    (food: SavedFoodRow) =>
+      singleFlight('open', () =>
+        runAction('open this food', async () => {
+          const entry = await loadPendingEntryFromSavedFood(await getDatabase(), food);
+          setConfirmFood({ id: food.id, entry });
+        })
+      ),
+    [singleFlight]
+  );
 
-  const handlePotFilterChange = (filter: PotFilter) => {
-    setPotFilter(filter);
-    void loadPots(filter);
-  };
+  const handleMealTap = useCallback(
+    (summary: TemplateSummary) =>
+      singleFlight('open', () =>
+        runAction('open this meal', async () => {
+          const entries = await pendingEntriesFromTemplate(await getDatabase(), summary.template.id);
+          setConfirmMeal({ id: summary.template.id, entries });
+        })
+      ),
+    [singleFlight]
+  );
 
-  const handleFoodTap = useCallback(async (food: SavedFoodRow) => {
-    const db = await getDatabase();
-    setConfirmFood({ id: food.id, entry: await loadPendingEntryFromSavedFood(db, food) });
-  }, []);
+  // ConfirmSheet has already written the entries by the time this runs; this
+  // only bumps the use count. Failing that is not worth alarming anyone.
+  const loggedToast = () => showToast(`Logged to ${relativeDayLabel(date)}`);
 
-  const handleMealTap = useCallback(async (summary: TemplateSummary) => {
-    const db = await getDatabase();
-    const entries = await pendingEntriesFromTemplate(db, summary.template.id);
-    setConfirmMeal({ id: summary.template.id, entries });
-  }, []);
-
-  const handleConfirmMealLogged = useCallback(async () => {
+  const handleConfirmMealLogged = async () => {
     if (!confirmMeal) return;
-    const db = await getDatabase();
-    await recordTemplateUse(db, confirmMeal.id);
     setConfirmMeal(null);
-    void loadMeals();
-  }, [confirmMeal, loadMeals]);
+    loggedToast();
+    await runAction('update your saved meals', async () => {
+      await recordTemplateUse(await getDatabase(), confirmMeal.id);
+      await loadMeals();
+    });
+  };
 
-  const handleConfirmFoodLogged = useCallback(async () => {
+  const handleConfirmFoodLogged = async () => {
     if (!confirmFood) return;
-    const db = await getDatabase();
-    // ConfirmSheet has already written the food_entry by the time onConfirm
-    // fires; this only does the part it can't — the use_count bump.
-    await recordSavedFoodUse(db, confirmFood.id);
     setConfirmFood(null);
-    void loadFoods(query);
-  }, [confirmFood, loadFoods, query]);
+    loggedToast();
+    await runAction('update your saved foods', async () => {
+      await recordSavedFoodUse(await getDatabase(), confirmFood.id);
+      await loadFoods(query);
+    });
+  };
 
-  const filteredMeals = meals.filter((m) => m.template.name.toLowerCase().includes(query.trim().toLowerCase()));
+  const filteredMeals = (meals ?? []).filter((m) => m.template.name.toLowerCase().includes(query.trim().toLowerCase()));
 
   const searchField = (placeholder: string) => (
     <TextInput
       style={styles.searchInput}
       value={query}
-      onChangeText={handleQueryChange}
+      onChangeText={setQuery}
       placeholder={placeholder}
       placeholderTextColor={colors.textTertiary}
       returnKeyType="search"
@@ -144,7 +166,7 @@ export function FoodsScreen() {
 
   return (
     <View style={styles.screen}>
-      <ScreenHeader title="Foods & pots" />
+      <ScreenHeader title="Saved" />
 
       {/* Owns the date for ALL tabs — one answer to "which day is this going onto". */}
       <View style={styles.dateHeaderWrap}>
@@ -153,13 +175,13 @@ export function FoodsScreen() {
 
       <View style={styles.pillRow}>
         <Pill label="Saved foods" selected={tab === 'foods'} onPress={() => setTab('foods')} />
-        <Pill label="Meals" selected={tab === 'meals'} onPress={() => setTab('meals')} />
+        <Pill label="Saved meals" selected={tab === 'meals'} onPress={() => setTab('meals')} />
         <Pill label="Pots" selected={tab === 'pots'} onPress={() => setTab('pots')} />
       </View>
 
       {tab === 'meals' ? (
         <>
-          {searchField('Search your meals…')}
+          {searchField('Search saved meals')}
           <FlatList
             data={filteredMeals}
             keyExtractor={(item) => item.template.id}
@@ -172,16 +194,20 @@ export function FoodsScreen() {
               />
             )}
             ListEmptyComponent={
-              <Text style={styles.emptyText}>
-                No saved meals yet — expand a meal on Today and tap Save as meal, or tap the bookmark on it.
-              </Text>
+              meals === null ? null : (
+                <Text style={styles.emptyText}>
+                  {query.trim()
+                    ? 'No saved meals match.'
+                    : 'No saved meals yet. On Today, tap the bookmark on a meal to save it.'}
+                </Text>
+              )
             }
             keyboardShouldPersistTaps="handled"
           />
         </>
       ) : tab === 'foods' ? (
         <>
-          {searchField('Search your foods…')}
+          {searchField('Search saved foods')}
           <FlatList
             data={foods}
             keyExtractor={(item) => item.id}
@@ -194,9 +220,13 @@ export function FoodsScreen() {
               />
             )}
             ListEmptyComponent={
-              <Text style={styles.emptyText}>
-                No saved foods yet — tap the bookmark on a logged food on Today, or tick Save when you log one.
-              </Text>
+              foods === null ? null : (
+                <Text style={styles.emptyText}>
+                  {query.trim()
+                    ? 'No saved foods match.'
+                    : 'No saved foods yet. On Today, tap the bookmark on a food, or turn on “Save for next time” when you log one.'}
+                </Text>
+              )
             }
             // The search field keeps focus while the list is tapped; without
             // "handled" the first tap on a row would only dismiss the keyboard.
@@ -233,8 +263,8 @@ export function FoodsScreen() {
             />
           </View>
           <View style={styles.pillRow}>
-            <Pill label="Active" selected={potFilter === 'active'} onPress={() => handlePotFilterChange('active')} />
-            <Pill label="Finished" selected={potFilter === 'finished'} onPress={() => handlePotFilterChange('finished')} />
+            <Pill label="Active" selected={potFilter === 'active'} onPress={() => setPotFilter('active')} />
+            <Pill label="Finished" selected={potFilter === 'finished'} onPress={() => setPotFilter('finished')} />
           </View>
           <FlatList
             data={pots}
@@ -248,11 +278,13 @@ export function FoodsScreen() {
               />
             )}
             ListEmptyComponent={
-              <Text style={styles.emptyText}>
-                {potFilter === 'active'
-                  ? 'No active pots — cook a batch and log it here.'
-                  : "No finished pots yet — pots you've finished show up here, ready to reopen or cook again."}
-              </Text>
+              pots === null ? null : (
+                <Text style={styles.emptyText}>
+                  {potFilter === 'active'
+                    ? 'No active pots. Cook a batch and add it with “New pot”.'
+                    : 'No finished pots yet. Pots you finish show up here to reopen or cook again.'}
+                </Text>
+              )
             }
           />
         </>
@@ -319,8 +351,8 @@ function SavedFoodRowItem({ food, onTap, onEdit }: { food: SavedFoodRow; onTap: 
   return (
     <LogRow
       title={food.name}
-      subtitle={`${Math.round(food.kcal_per_100g)} kcal/100g · used ${food.use_count}×`}
-      value={`${Math.round(food.default_grams)}g`}
+      subtitle={`${formatNumber(food.kcal_per_100g)} kcal per 100 g · used ${food.use_count}×`}
+      value={formatGrams(food.default_grams)}
       accessibilityLabel={`Log ${food.name}, ${Math.round(food.default_grams)} grams`}
       onTap={onTap}
       onEdit={onEdit}
@@ -334,7 +366,7 @@ function SavedMealRowItem({ summary, onTap, onEdit }: { summary: TemplateSummary
     <LogRow
       title={template.name}
       subtitle={`${itemCount} ${itemCount === 1 ? 'item' : 'items'} · used ${template.use_count}×`}
-      value={`${Math.round(totals.kcal)} kcal`}
+      value={formatKcal(totals.kcal)}
       accessibilityLabel={`Log ${template.name}, ${itemCount} items`}
       onTap={onTap}
       onEdit={onEdit}
@@ -351,8 +383,8 @@ function PotRowItem({ pot, finished, onTap }: { pot: PotRow; finished: boolean; 
     <Card padded={false} style={styles.itemCard}>
       <ListRow
         title={pot.name}
-        subtitle={pot.kcal_per_g !== null ? `${pot.kcal_per_g.toFixed(2)} kcal/g` : 'Not yet weighed'}
-        value={finished ? 'Finished' : pot.remaining_g !== null ? remaining.label : undefined}
+        subtitle={pot.kcal_per_g !== null ? `${pot.kcal_per_g.toFixed(2)} kcal/g` : undefined}
+        value={finished ? 'Finished' : remaining.label}
         onPress={onTap}
       />
     </Card>

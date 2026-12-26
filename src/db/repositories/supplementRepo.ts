@@ -18,6 +18,7 @@
 
 import type { Database } from '../database';
 import type { SupplementRow, SupplementLogRow } from '../types';
+import { inTransaction } from '../../lib/transaction';
 
 export type NewSupplement = {
   id: string;
@@ -107,8 +108,11 @@ export async function setActive(db: Database, id: string, active: boolean): Prom
  * adherence should stay visible.
  */
 export async function deleteSupplement(db: Database, id: string): Promise<void> {
-  await db.runAsync('DELETE FROM supplement_log WHERE supplement_id = ?', [id]);
-  await db.runAsync('DELETE FROM supplement WHERE id = ?', [id]);
+  // Both or neither: never a supplement whose history has half gone.
+  await inTransaction(db, async () => {
+    await db.runAsync('DELETE FROM supplement_log WHERE supplement_id = ?', [id]);
+    await db.runAsync('DELETE FROM supplement WHERE id = ?', [id]);
+  });
 }
 
 /** Active supplements only, most-recently-added first (index-only via idx_supplement_is_active). */
@@ -176,6 +180,16 @@ export async function getLogsForSupplement(
     'SELECT * FROM supplement_log WHERE supplement_id = ? AND date >= ? AND date <= ? ORDER BY date ASC',
     [supplementId, startDate, endDate]
   );
+}
+
+/** Supplements whose dose on `date` is also in the food log, counting only entries still there. */
+export async function getIdsInFoodLog(db: Database, date: string): Promise<Set<string>> {
+  const rows = await db.getAllAsync<{ supplement_id: string }>(
+    `SELECT sl.supplement_id AS supplement_id FROM supplement_log sl
+     JOIN food_entry fe ON fe.id = sl.food_entry_id WHERE sl.date = ?`,
+    [date]
+  );
+  return new Set(rows.map((r) => r.supplement_id));
 }
 
 /** Link an existing log row to the food_entry created by "log as food too" (supplementActions.logDoseAndFood — never called implicitly). */

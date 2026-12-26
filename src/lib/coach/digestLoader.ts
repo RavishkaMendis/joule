@@ -26,6 +26,7 @@ import type { TDEEResult } from '../../engine/types';
 import {
   ENGINE_HISTORY_WINDOW_DAYS,
   filterIntakeForEngine,
+  storedDetailsProblem,
   toDayIntake,
   toUserProfile,
   toWeightLog,
@@ -187,12 +188,18 @@ export async function loadCoachDigestInput(db: Database, todayISO: string): Prom
   // The same call useEngine makes, with the same filtered input — so the
   // TDEE the coach quotes is the TDEE on Today. No profile → no estimate
   // (useEngine's placeholder profile is for the UI, not for coaching).
-  const tdee: TDEEResult | null = profile ? computeTDEE(filterIntakeForEngine(intake, todayISO), weights, profile) : null;
+  // Unusable details (a height typed in feet, a two-digit birth year) produce
+  // nonsense, so there is no figure at all and the digest says why.
+  const latestWeightKg = weightRows.length > 0 ? weightRows[weightRows.length - 1].weight_kg : null;
+  const detailsProblem = profile ? storedDetailsProblem(profile, latestWeightKg) : null;
+  const tdee: TDEEResult | null =
+    profile && !detailsProblem ? computeTDEE(filterIntakeForEngine(intake, todayISO), weights, profile) : null;
 
   return {
     todayISO,
     profile,
     tdee,
+    detailsProblem,
     effectiveTargets: effective.targets ? toDigestTargets(effective.targets) : null,
     targetsAreManual: effective.manual,
     measuredTargets: accepted ? { ...toDigestTargets(accepted), acceptedOn: acceptedOn(accepted) } : null,

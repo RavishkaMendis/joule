@@ -10,17 +10,11 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import type { ExerciseCategory } from '../../db/types';
+import { formatDate } from '../localDate';
 
-const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-/** "2026-10-22" -> "Thu 22 Oct". Unparseable input is returned as-is rather than throwing. */
+/** "Thu 22 Oct", with the year when it isn't this one. */
 export function formatSessionDate(iso: string): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
-  if (!m) return iso;
-  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-  if (Number.isNaN(d.getTime())) return iso;
-  return `${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}`;
+  return formatDate(iso);
 }
 
 export function timeOfDayLabel(startedAt: number): string {

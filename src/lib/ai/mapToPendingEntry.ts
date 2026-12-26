@@ -40,6 +40,13 @@ export type MapItemResult =
   | { ok: true; entry: PendingEntry }
   | { ok: false; reason: string; item: FoodEstimateItem };
 
+/** Limits on model output; anything outside is a misread, not a food. */
+const MAX_NAME_CHARS = 120;
+const MAX_ITEM_GRAMS = 5000;
+/** Protein + carbs + fat cannot exceed the food's own weight; 5 g of slack for label rounding. */
+const MAX_MACRO_SUM_G = 105;
+const MAX_ASSUMPTION_CHARS = 500;
+
 /**
  * Converts a single model item's per-100g energy figure to kcal,
  * honoring `energy_unit_detected`. This is the one place `kjToKcal` is
@@ -101,7 +108,20 @@ export function mapItemToPendingEntry(
     };
   }
 
-  const grams = item.grams;
+  const name = item.name.trim().slice(0, MAX_NAME_CHARS);
+  if (name.length === 0) return { ok: false, reason: 'item has no name', item };
+
+  // A label is read per 100 g, so a missing amount there just means 100 g.
+  const grams = source === 'label_ocr' && !(item.grams > 0) ? 100 : item.grams;
+  if (!Number.isFinite(grams) || grams <= 0 || grams > MAX_ITEM_GRAMS) {
+    return { ok: false, reason: `grams ${item.grams} is not a plausible amount`, item };
+  }
+
+  const macros = [item.protein_per_100g, item.carbs_per_100g, item.fat_per_100g];
+  if (!macros.every((v) => Number.isFinite(v) && v >= 0 && v <= 100) || macros[0] + macros[1] + macros[2] > MAX_MACRO_SUM_G) {
+    return { ok: false, reason: `macros ${macros.join('/')} per 100 g are impossible`, item };
+  }
+
   const scale = grams / 100;
   const per100g = {
     kcal: kcalPer100g,
@@ -111,7 +131,7 @@ export function mapItemToPendingEntry(
   };
 
   const entry: PendingEntry = {
-    name: item.name,
+    name,
     grams,
     kcal: per100g.kcal * scale,
     protein_g: per100g.protein_g * scale,
@@ -120,7 +140,7 @@ export function mapItemToPendingEntry(
     confidence: item.confidence,
     source,
     per100g,
-    assumptions: item.assumptions || undefined,
+    assumptions: item.assumptions.slice(0, MAX_ASSUMPTION_CHARS) || undefined,
     rawInput,
   };
 

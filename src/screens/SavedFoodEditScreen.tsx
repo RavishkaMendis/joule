@@ -19,8 +19,11 @@ import { getDatabase } from '../lib/db';
 import * as foodRepo from '../db/repositories/foodRepo';
 import { FoodBasisFields } from '../components/FoodBasisFields';
 import { Button, Card } from '../components/ui';
+import { runAction } from '../lib/runAction';
+import { useSingleFlight } from '../lib/useSingleFlight';
 import {
   basisFromTexts,
+  basisKeepingExact,
   deleteSavedFoodById,
   textsFromBasis,
   updateSavedFoodDetails,
@@ -36,6 +39,8 @@ export function SavedFoodEditScreen() {
   const { savedFoodId } = useRoute<Route>().params;
   const [texts, setTexts] = useState<FoodBasisTexts | null>(null);
   const [saving, setSaving] = useState(false);
+  const [original, setOriginal] = useState<Parameters<typeof textsFromBasis>[0] | null>(null);
+  const singleFlight = useSingleFlight();
 
   useEffect(() => {
     void (async () => {
@@ -45,49 +50,51 @@ export function SavedFoodEditScreen() {
         navigation.goBack();
         return;
       }
-      setTexts(textsFromBasis({ ...food, grams: food.default_grams }));
+      const basis = { ...food, grams: food.default_grams };
+      setOriginal(basis);
+      setTexts(textsFromBasis(basis));
     })();
   }, [savedFoodId, navigation]);
 
   const problem = texts ? validateFoodBasis(basisFromTexts(texts)) : null;
 
-  const handleSave = useCallback(async () => {
-    if (!texts || problem) return;
-    const b = basisFromTexts(texts);
-    setSaving(true);
-    try {
-      const db = await getDatabase();
-      await updateSavedFoodDetails(db, savedFoodId, {
-        name: b.name,
-        default_grams: b.grams,
-        kcal_per_100g: b.kcal_per_100g,
-        protein_per_100g: b.protein_per_100g,
-        carbs_per_100g: b.carbs_per_100g,
-        fat_per_100g: b.fat_per_100g,
-      });
-      navigation.goBack();
-    } catch (e) {
-      Alert.alert('Could not save', e instanceof Error ? e.message : String(e));
-    } finally {
-      setSaving(false);
-    }
-  }, [texts, problem, savedFoodId, navigation]);
+  const handleSave = useCallback(
+    () =>
+      singleFlight('save', async () => {
+        if (!texts || !original || problem) return;
+        const b = basisKeepingExact(texts, original);
+        setSaving(true);
+        const ok = await runAction('save this food', async () =>
+          updateSavedFoodDetails(await getDatabase(), savedFoodId, {
+            name: b.name,
+            default_grams: b.grams,
+            kcal_per_100g: b.kcal_per_100g,
+            protein_per_100g: b.protein_per_100g,
+            carbs_per_100g: b.carbs_per_100g,
+            fat_per_100g: b.fat_per_100g,
+          })
+        );
+        setSaving(false);
+        if (ok) navigation.goBack();
+      }),
+    [singleFlight, texts, original, problem, savedFoodId, navigation]
+  );
 
   const handleDelete = useCallback(() => {
     Alert.alert('Delete this saved food?', 'Food you already logged from it stays in your log, unchanged.', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',
-        onPress: () => {
-          void (async () => {
-            const db = await getDatabase();
-            await deleteSavedFoodById(db, savedFoodId);
-            navigation.goBack();
-          })();
-        },
+        onPress: () =>
+          void singleFlight('delete', async () => {
+            const ok = await runAction('delete this food', async () =>
+              deleteSavedFoodById(await getDatabase(), savedFoodId)
+            );
+            if (ok) navigation.goBack();
+          }),
       },
     ]);
-  }, [savedFoodId, navigation]);
+  }, [singleFlight, savedFoodId, navigation]);
 
   if (!texts) return <View style={styles.screen} />;
 
@@ -97,7 +104,7 @@ export function SavedFoodEditScreen() {
         <Card>
           <FoodBasisFields value={texts} onChange={setTexts} gramsLabel="Default serving (g)" />
         </Card>
-        <Text style={styles.note}>Changes apply to future servings only. Anything you already logged keeps the numbers it was logged with.</Text>
+        <Text style={styles.note}>Food you’ve already logged doesn’t change.</Text>
         {problem && <Text style={styles.problem}>{problem}</Text>}
         <View style={styles.actions}>
           <Button label="Save" onPress={() => void handleSave()} loading={saving} disabled={problem !== null} fullWidth />

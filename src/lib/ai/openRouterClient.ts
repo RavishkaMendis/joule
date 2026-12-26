@@ -71,6 +71,8 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { getAiTransport, type AiProxyConfig } from './transport';
+import { aiSendAllowed } from './consentGate';
+import { fetchWithTimeout, TimeoutError, TIMEOUT_MS } from '../fetchWithTimeout';
 import { convertToOpenAiStrictSchema, type JsonSchemaNode } from './schemaConverter';
 import { FOOD_RESPONSE_SCHEMA, isStructuredFoodResponse, type StructuredFoodResponse } from './schema';
 
@@ -130,6 +132,8 @@ export type StructuredCallResult = TypedStructuredCallResult<StructuredFoodRespo
 
 export type CallError =
   | { kind: 'missing_key' }
+  /** The owner has not allowed AI (or withdrew it). Nothing was sent. */
+  | { kind: 'consent_required' }
   | { kind: 'http_error'; status: number; message: string }
   /** Proxy rejected the request: missing/wrong `x-joule-token`. Distinct from `network_error` on purpose: this is a config/credentials problem on Joule's own proxy, not a connectivity one, and needs a different user action (fix the token) from either "no proxy" or "can't reach the internet". */
   | { kind: 'unauthorized'; message: string }
@@ -178,6 +182,7 @@ export async function callOpenRouterStructuredTyped<T>(
 ): Promise<TypedStructuredCallResult<T>> {
   const config = getAiTransport();
   if (!config) return { ok: false, error: { kind: 'missing_key' } };
+  if (!(await aiSendAllowed())) return { ok: false, error: { kind: 'consent_required' } };
 
   const first = await callOnce(contract, modelId, prompt, media, config, fetchImpl);
   if (first.kind === 'ok') {
@@ -231,6 +236,37 @@ type CallOnceResult<T> =
   | { kind: 'http_error'; status: number; message: string }
   | { kind: 'network_error'; message: string };
 
+/** Under the proxy's 4 MB body cap, with room for headers. Base64 and JSON are ASCII. */
+const MAX_REQUEST_CHARS = 3_900_000;
+
+export const TIMEOUT_MESSAGE = 'This is taking too long. Check your connection and try again.';
+
+type Reply =
+  | { ok: true; parsed: true; json: unknown }
+  | { ok: true; parsed: false }
+  | { ok: false; status: number; message: string };
+
+/** Reads the whole response while the timeout is still running: a server can send headers and stall. */
+async function readReply(res: Response): Promise<Reply> {
+  if (!res.ok) {
+    let message = res.statusText;
+    try {
+      const errBody = (await res.json()) as { error?: { message?: string } };
+      if (errBody?.error?.message) message = errBody.error.message;
+    } catch {
+      // Body wasn't JSON; keep statusText.
+    }
+    return { ok: false, status: res.status, message };
+  }
+  try {
+    return { ok: true, parsed: true, json: await res.json() };
+  } catch (err) {
+    // A dropped connection is not a malformed answer, and must not be retried as one.
+    if (err instanceof Error && err.name === 'AbortError') throw err;
+    return { ok: true, parsed: false };
+  }
+}
+
 async function callOnce<T>(
   contract: StructuredContract<T>,
   modelId: string,
@@ -244,34 +280,27 @@ async function callOnce<T>(
   // header, never a URL query param.
   const payload = buildOpenRouterBody(contract, modelId, prompt, media);
 
-  let res: Response;
+  const body = JSON.stringify({ model: modelId, payload });
+  if (body.length > MAX_REQUEST_CHARS) {
+    return { kind: 'http_error', status: 413, message: 'Request too large to send' };
+  }
+
+  let reply: Reply;
   try {
-    res = await fetchImpl(config.url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-joule-token': config.token },
-      body: JSON.stringify({ model: modelId, payload }),
-    });
+    reply = await fetchWithTimeout<Reply>(
+      config.url,
+      { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-joule-token': config.token }, body },
+      TIMEOUT_MS.ai,
+      { fetchImpl, read: readReply }
+    );
   } catch (err) {
+    if (err instanceof TimeoutError) return { kind: 'network_error', message: TIMEOUT_MESSAGE };
     return { kind: 'network_error', message: err instanceof Error ? err.message : String(err) };
   }
 
-  if (!res.ok) {
-    let message = res.statusText;
-    try {
-      const errBody = (await res.json()) as { error?: { message?: string } };
-      if (errBody?.error?.message) message = errBody.error.message;
-    } catch {
-      // Body wasn't JSON; keep statusText.
-    }
-    return { kind: 'http_error', status: res.status, message };
-  }
-
-  let json: unknown;
-  try {
-    json = await res.json();
-  } catch {
-    return { kind: 'parse_failed', rawText: '<non-JSON HTTP response>' };
-  }
+  if (!reply.ok) return { kind: 'http_error', status: reply.status, message: reply.message };
+  if (!reply.parsed) return { kind: 'parse_failed', rawText: '<non-JSON HTTP response>' };
+  const json = reply.json;
 
   const rawText = extractText(json);
   if (rawText === null) return { kind: 'parse_failed', rawText: JSON.stringify(json) };

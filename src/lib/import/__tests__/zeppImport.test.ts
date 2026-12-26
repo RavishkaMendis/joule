@@ -1,3 +1,5 @@
+import { parseZeppRow, parseZeppRows } from '../zeppRows';
+import { MAX_ZEPP_ROWS } from '../zeppImport';
 import { freshDb } from '../../../db/repositories/__tests__/testHelpers';
 import type { Database } from '../../../db/database';
 import * as externalEstimateRepo from '../../../db/repositories/externalEstimateRepo';
@@ -166,5 +168,24 @@ describe('commitZeppImport', () => {
     const row = await externalEstimateRepo.getByDate(db, '2026-01-01');
     expect(row?.steps).toBe(9999);
     expect(row?.tdee_est).toBeNull(); // unmapped field on the new import overwrites, not merges
+  });
+});
+
+describe('file limits and number formats', () => {
+  it('refuses a file with too many rows', () => {
+    const csv = `date,steps\n${Array.from({ length: MAX_ZEPP_ROWS + 1 }, () => '2026-01-01,5').join('\n')}`;
+    expect(parseZeppFile(csv).unsupportedFormatError).toMatch(/too many rows/i);
+  });
+
+  it('reads "12,345" steps and drops negatives', () => {
+    const outcome = parseZeppRow({ date: '2026-01-02', steps: '12,345', burn: '-40' }, { date: 'date', steps: 'steps', tdee_est: 'burn' }, 0);
+    expect(outcome.ok && outcome.row.steps).toBe(12345);
+    expect(outcome.ok && outcome.row.tdee_est).toBeNull();
+  });
+
+  it('skips a row with no numbers rather than blanking a day already imported', () => {
+    const { rows, failures } = parseZeppRows([{ date: '2026-01-02', steps: '' }], { date: 'date', steps: 'steps' });
+    expect(rows).toHaveLength(0);
+    expect(failures[0].reason).toMatch(/no numbers/);
   });
 });

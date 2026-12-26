@@ -28,17 +28,22 @@ export function formatKg(kg: number): string {
 }
 
 import type { SessionPR } from './records';
+import type { ExerciseType } from '../../db/types';
+import { formatSeconds } from './exerciseType';
+import { formatLoadKg, formatNumber } from '../format';
 
 /** One plain line per PR, e.g. "Heaviest weight · 100 kg". */
-export function prLabel(pr: SessionPR): string {
+export function prLabel(pr: SessionPR, exerciseType: ExerciseType = 'weight_reps'): string {
   switch (pr.kind) {
     case 'weight':
-      return `Heaviest weight · ${formatKg(pr.value)} kg`;
+      return `Heaviest weight · ${formatLoadKg(pr.value)}`;
     case 'reps':
-      return `Most reps at ${formatKg(pr.weightKg ?? 0)} kg · ${pr.value}`;
+      if (exerciseType === 'duration') return `Longest time · ${formatSeconds(pr.value)}`;
+      // 0 kg is bodyweight: "at 0 kg" reads as a mistake.
+      return pr.weightKg ? `Most reps at ${formatLoadKg(pr.weightKg)} · ${pr.value}` : `Most reps · ${pr.value}`;
     case 'e1rm':
-      return `Best estimated 1RM · ${formatKg(Math.round(pr.value * 10) / 10)} kg`;
+      return `Best est. one-rep max · ${formatLoadKg(Math.round(pr.value * 10) / 10)}`;
     default:
-      return `Best session volume · ${Math.round(pr.value).toLocaleString()} kg`;
+      return `Most volume in a workout · ${formatNumber(pr.value)} kg`;
   }
 }

@@ -18,6 +18,8 @@
 import type { Database } from '../db/database';
 import type { FoodEntryRow, SavedFoodRow } from '../db/types';
 import * as foodRepo from '../db/repositories/foodRepo';
+import * as nutrientRepo from '../db/repositories/nutrientRepo';
+import { inTransaction } from './transaction';
 import { generateId } from './ids';
 import { isPlausibleKcalPer100g } from './pendingEntry';
 import { parseRequiredNumber } from './numericInput';
@@ -53,7 +55,7 @@ export function validateFoodBasis(b: {
   const nums = [b.kcal_per_100g, b.protein_per_100g, b.carbs_per_100g, b.fat_per_100g];
   if (nums.some((n) => !Number.isFinite(n) || n < 0)) return 'Calories and macros need a number, 0 or more.';
   if (!isPlausibleKcalPer100g(b.kcal_per_100g)) {
-    return `${Math.round(b.kcal_per_100g)} kcal per 100 g is too high — nothing edible passes 900. If the label is in kJ, divide by 4.184.`;
+    return `${Math.round(b.kcal_per_100g)} kcal per 100 g is more than any food has. If the label is in kJ, divide by 4.184.`;
   }
   if (b.protein_per_100g + b.carbs_per_100g + b.fat_per_100g > MACRO_GRAMS_PER_100G_CEILING) {
     return 'Protein, carbs and fat add up to more than 100 g in 100 g.';
@@ -70,6 +72,13 @@ export function validateSavedFoodDraft(d: SavedFoodDraft): string | null {
     carbs_per_100g: d.carbs_per_100g,
     fat_per_100g: d.fat_per_100g,
   });
+}
+
+/** The saved food with this name (ignoring case and outer spaces), if any. */
+export async function findSavedFoodByName(db: Database, name: string): Promise<SavedFoodRow | null> {
+  const wanted = name.trim().toLowerCase();
+  const matches = await foodRepo.searchSavedFood(db, name.trim());
+  return matches.find((f) => f.name.trim().toLowerCase() === wanted) ?? null;
 }
 
 export type SaveEntryResult = { food: SavedFoodRow; created: boolean };
@@ -94,21 +103,25 @@ export async function saveEntryToMyFoods(db: Database, entry: FoodEntryRow): Pro
     throw new Error('This entry has no weight, so there is no per-100 g rate to save.');
   }
 
-  const existing = (await foodRepo.searchSavedFood(db, entry.name.trim())).find(
-    (f) => f.name.trim().toLowerCase() === entry.name.trim().toLowerCase()
-  );
+  const existing = await findSavedFoodByName(db, entry.name);
   if (existing) return { food: existing, created: false };
 
   const scale = 100 / entry.grams;
-  const food = await foodRepo.addSavedFood(db, {
-    id: generateId('food'),
-    name: entry.name.trim(),
-    kcal_per_100g: entry.kcal * scale,
-    protein_per_100g: entry.protein_g * scale,
-    carbs_per_100g: entry.carbs_g * scale,
-    fat_per_100g: entry.fat_g * scale,
-    default_grams: entry.grams,
-    confidence: entry.confidence,
+  const food = await inTransaction(db, async () => {
+    const row = await foodRepo.addSavedFood(db, {
+      id: generateId('food'),
+      name: entry.name.trim(),
+      kcal_per_100g: entry.kcal * scale,
+      protein_per_100g: entry.protein_g * scale,
+      carbs_per_100g: entry.carbs_g * scale,
+      fat_per_100g: entry.fat_g * scale,
+      default_grams: entry.grams,
+      confidence: entry.confidence,
+    });
+    // Vitamins and minerals travel with the food into the library.
+    const micros = await nutrientRepo.getForEntry(db, entry.id);
+    if (micros) await nutrientRepo.setForSavedFood(db, row.id, micros.micros, micros.source);
+    return row;
   });
   return { food, created: true };
 }
@@ -138,6 +151,22 @@ export function textsFromBasis(b: {
 }): FoodBasisTexts {
   const t = (n: number) => String(Math.round(n * 10) / 10);
   return { name: b.name, grams: t(b.grams), kcal: t(b.kcal_per_100g), protein: t(b.protein_per_100g), carbs: t(b.carbs_per_100g), fat: t(b.fat_per_100g) };
+}
+
+/**
+ * `basisFromTexts`, except that a field the person never touched keeps its
+ * stored value: the text is rounded to 1 dp, and saving it back would quietly
+ * change the numbers just because the food was renamed.
+ */
+export function basisKeepingExact(t: FoodBasisTexts, original: Parameters<typeof textsFromBasis>[0]) {
+  const shown = textsFromBasis(original);
+  const out = basisFromTexts(t);
+  if (t.grams === shown.grams) out.grams = original.grams;
+  if (t.kcal === shown.kcal) out.kcal_per_100g = original.kcal_per_100g;
+  if (t.protein === shown.protein) out.protein_per_100g = original.protein_per_100g;
+  if (t.carbs === shown.carbs) out.carbs_per_100g = original.carbs_per_100g;
+  if (t.fat === shown.fat) out.fat_per_100g = original.fat_per_100g;
+  return out;
 }
 
 /** Text -> numbers. Blank or unparseable becomes NaN (never 0), which `validateFoodBasis` then refuses with a sentence. */

@@ -23,9 +23,11 @@
 
 import { useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { colors, fonts, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
 import * as haptics from '../lib/haptics';
-import { relativeDayLabel, todayLocalISO, toLocalISO } from '../lib/localDate';
+import { formatDate, relativeDayLabel, todayLocalISO, toLocalISO } from '../lib/localDate';
+import { useToday } from '../lib/useToday';
 import { isNextDayDisabled, nextDay, previousDay } from '../lib/dateNav';
 
 type Props = {
@@ -35,7 +37,9 @@ type Props = {
 
 export function DateHeader({ date, onChangeDate }: Props) {
   const [pickerOpen, setPickerOpen] = useState(false);
-  const isToday = date === todayLocalISO();
+  // useToday, not a render-time read: the "Today" pill and the next-day arrow
+  // must move on at midnight even if nothing else re-renders this.
+  const isToday = date === useToday();
 
   return (
     <View style={styles.container}>
@@ -49,7 +53,7 @@ export function DateHeader({ date, onChangeDate }: Props) {
         hitSlop={8}
         style={styles.arrowButton}
       >
-        <Text style={styles.arrowText}>‹</Text>
+        <Ionicons name="chevron-back" size={22} color={colors.textSecondary} />
       </Pressable>
 
       <Pressable
@@ -72,7 +76,11 @@ export function DateHeader({ date, onChangeDate }: Props) {
         hitSlop={8}
         style={[styles.arrowButton, isNextDayDisabled(date) && styles.arrowButtonDisabled]}
       >
-        <Text style={[styles.arrowText, isNextDayDisabled(date) && styles.arrowTextDisabled]}>›</Text>
+        <Ionicons
+          name="chevron-forward"
+          size={22}
+          color={isNextDayDisabled(date) ? colors.textTertiary : colors.textSecondary}
+        />
       </Pressable>
 
       {!isToday && (
@@ -147,15 +155,21 @@ function DatePickerModal({
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose}>
-      <Pressable style={styles.modalBackdrop} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close date picker">
-        <Pressable style={styles.calendarCard} onPress={(e) => e.stopPropagation()}>
+      <View style={styles.modalBackdrop}>
+        <Pressable
+          style={StyleSheet.absoluteFill}
+          onPress={onClose}
+          accessibilityRole="button"
+          accessibilityLabel="Close date picker"
+        />
+        <View style={styles.calendarCard} accessibilityViewIsModal>
           <View style={styles.calendarHeader}>
             <Pressable onPress={goPrevMonth} accessibilityRole="button" accessibilityLabel="Previous month" style={styles.calendarNavButton}>
-              <Text style={styles.calendarNavText}>‹</Text>
+              <Ionicons name="chevron-back" size={22} color={colors.textSecondary} />
             </Pressable>
             <Text style={styles.calendarMonthLabel}>{monthLabel}</Text>
             <Pressable onPress={goNextMonth} accessibilityRole="button" accessibilityLabel="Next month" style={styles.calendarNavButton}>
-              <Text style={styles.calendarNavText}>›</Text>
+              <Ionicons name="chevron-forward" size={22} color={colors.textSecondary} />
             </Pressable>
           </View>
 
@@ -179,7 +193,8 @@ function DatePickerModal({
                   onPress={() => !isFuture && onSelect(cellDate)}
                   disabled={isFuture}
                   accessibilityRole="button"
-                  accessibilityLabel={cellDate}
+                  accessibilityLabel={formatDate(cellDate)}
+                  accessibilityState={{ selected: isSelected, disabled: isFuture }}
                   style={[styles.dayCell, isSelected && styles.dayCellSelected]}
                 >
                   <Text
@@ -196,8 +211,8 @@ function DatePickerModal({
               );
             })}
           </View>
-        </Pressable>
-      </Pressable>
+        </View>
+      </View>
     </Modal>
   );
 }
@@ -223,13 +238,6 @@ const styles = StyleSheet.create({
   arrowButtonDisabled: {
     opacity: 0.3,
   },
-  arrowText: {
-    ...type.h2,
-    color: colors.textSecondary,
-  },
-  arrowTextDisabled: {
-    color: colors.textTertiary,
-  },
   dateLabelButton: {
     flex: 1,
     alignItems: 'center',
@@ -241,7 +249,7 @@ const styles = StyleSheet.create({
     color: colors.text,
   },
   todayPill: {
-    minHeight: 36,
+    minHeight: minTouchTarget,
     justifyContent: 'center',
     paddingHorizontal: spacing.md,
     marginRight: spacing.xs,
@@ -279,10 +287,6 @@ const styles = StyleSheet.create({
     minHeight: minTouchTarget,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  calendarNavText: {
-    ...type.h2,
-    color: colors.textSecondary,
   },
   calendarMonthLabel: {
     ...type.bodyStrong,

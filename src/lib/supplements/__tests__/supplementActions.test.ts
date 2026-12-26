@@ -167,3 +167,18 @@ describe('supplementActions', () => {
     });
   });
 });
+
+describe('logDoseAndFood tapped again', () => {
+  it('does not add the food twice, but does after it is removed from the log', async () => {
+    const db = await freshDb();
+    const s = await createSupplement(db, { name: 'Scoop', dose: '1', schedule: { type: 'daily' }, kcal: 120 });
+    const first = await logDoseAndFood(db, s, '2026-09-05', 1000);
+    const second = await logDoseAndFood(db, s, '2026-09-05', 2000);
+    expect(second.entry.id).toBe(first.entry.id);
+    expect(await supplementRepo.getIdsInFoodLog(db, '2026-09-05')).toEqual(new Set([s.id]));
+    await db.runAsync('DELETE FROM food_entry WHERE id = ?', [first.entry.id]);
+    expect((await supplementRepo.getIdsInFoodLog(db, '2026-09-05')).size).toBe(0);
+    const third = await logDoseAndFood(db, s, '2026-09-05', 3000);
+    expect(third.entry.id).not.toBe(first.entry.id);
+  });
+});

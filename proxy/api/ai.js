@@ -1,170 +1,280 @@
 // ═══════════════════════════════════════════════════════════════════════
-// AI PROXY (OpenRouter) — PRD §8 build-order item 17 ("mandatory before
-// any APK leaves your device").
+// AI PROXY (OpenRouter). Holds the OpenRouter key server-side.
 //
-// ⚠️ 2026-09-29 — REWRITTEN: Google Gemini removed, OpenRouter promoted
-// from last-resort failover to the only provider. Read this before
-// "restoring" anything you remember being here:
+// The shared app token ships inside the app, so assume an attacker has it.
+// What it must not buy them is anything beyond what the app itself does:
+// this function therefore REBUILDS the upstream request from an allowlist
+// (nothing from the client is spread into it), caps size and cost, and rate
+// limits. See proxy/README.md.
 //
-//   - **The Google branch is gone.** `GEMINI_BASE`, `ALLOWED_GOOGLE_MODELS`,
-//     `handleGoogle`, and the `provider` field on the request contract.
-//     The owner was getting 15+ gateway errors from Google and asked for
-//     it to be removed outright rather than demoted.
+// Request contract (unchanged since 1.0, installed builds depend on it):
+//   POST /api/ai   x-joule-token: <token>
+//   { model, payload: { model, messages, response_format } }
 //
-//   - **The route is `/api/ai`, not `/api/gemini`.** The old path was
-//     named after the provider it fronted; with one provider left that
-//     name was a lie. Deploy this BEFORE publishing an EAS update that
-//     points the app at the new URL — an app on `/api/ai` against an
-//     undeployed proxy 404s on every call.
-//
-//   - **`provider` is no longer part of the contract.** It used to
-//     default to `'google'` for older clients; there is no older client
-//     anymore, and silently defaulting an unknown request to some
-//     provider would hide a real misconfig.
-//
-// Why a proxy at all: the Joule app used to call Google directly with the
-// key inlined into the bundle via EXPO_PUBLIC_. That is acceptable for a
-// personally sideloaded APK and NOT acceptable once the build reaches a
-// second person's phone (TestFlight puts the bundle on Apple's servers
-// and hers), because anyone who unpacks it has the key. The OpenRouter
-// key is NEVER read from a client env var, only from this server's own
-// environment.
-//
-// ─── What this does and does not protect ───
-//
-// It DOES stop the OpenRouter API key from ever being present on a
-// device. A leaked JOULE_PROXY_TOKEN can be rotated here in seconds
-// without touching the upstream account; a leaked API key cannot.
-//
-// It does NOT make the client trustworthy. The shared token still ships
-// inside the app bundle and is extractable by anyone willing to unpack an
-// IPA. What that buys an attacker is quota on a paid account, behind a
-// model allowlist, on an endpoint that can be revoked — not an upstream
-// credential. That is the honest security posture, and it is the one
-// PRD §8 asks for.
-//
-// ─── Request contract ───
-//
-//   POST /api/ai
-//   x-joule-token: <JOULE_PROXY_TOKEN>
-//   { model: string, payload: object }
-//
-// `payload` is the untouched OpenAI-shaped chat-completions body for
-// OpenRouter — this proxy does not interpret it beyond size-checking and
-// forcing `payload.model` to match the validated `model`. Auth is the
-// header, never a URL query param.
+// Nothing about a request or response is logged.
 // ═══════════════════════════════════════════════════════════════════════
 
+import { createHash, timingSafeEqual } from 'node:crypto';
+
+/** Vercel function limit (seconds). The upstream timeout below stays under it. */
+export const config = { maxDuration: 60 };
+
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
+const UPSTREAM_TIMEOUT_MS = 55_000;
 
 /**
- * Models this proxy will forward to. Mirrors `OPENROUTER_MODELS` in
- * src/lib/ai/openRouterClient.ts — update both together, or the app will
- * 400 with "Model not permitted by this proxy" for a model it believes is
- * fine (surfaced to the user as `proxy_model_not_permitted`).
+ * Models this proxy will forward to, with the server-set output cap for each.
+ * Mirrors OPENROUTER_MODELS in src/lib/ai/openRouterClient.ts.
  *
- * An allowlist rather than a pattern: even though OpenRouter's model id
- * isn't interpolated into a URL today, a permissive check here is one
- * refactor away from becoming a traversal surface, and an explicit list
- * makes "what can this endpoint spend my credits on" answerable at a
- * glance.
+ * Both are reasoning models, where the cap covers hidden reasoning as well as
+ * the visible answer, so it is deliberately roomy: a cap that is too low
+ * returns an empty reply.
  */
-const ALLOWED_MODELS = new Set([
-  // Label OCR — one nutrition panel, cheap and highly constrained.
-  'openai/gpt-5-nano',
-  // Meal photo + pot ingredients — harder multi-component vision task.
-  'openai/gpt-6-luna',
-]);
+const MODELS = {
+  'openai/gpt-5-nano': { maxTokens: 16_000 },
+  'openai/gpt-6-luna': { maxTokens: 16_000 },
+};
 
-/** Requests carry base64 images — generous, but not unbounded. */
-const MAX_BODY_BYTES = 12 * 1024 * 1024;
+/** Vercel rejects bodies over 4.5 MB itself. The app stays under 4 MB. */
+const MAX_BODY_BYTES = 4 * 1024 * 1024;
+const MAX_MESSAGES = 40;
+const MAX_TEXT_CHARS = 200_000;
+const MAX_IMAGES = 4;
+const MAX_SCHEMA_BYTES = 20_000;
+const IMAGE_URL = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
+
+const RATE_WINDOW_MS = 10 * 60_000;
+const DEFAULT_WINDOW_LIMIT = 40;
+const DEFAULT_DAILY_LIMIT = 400;
+
+/** Per-instance only: Vercel may run several instances, each with its own counts. */
+const windows = new Map();
+let day = { date: '', count: 0 };
+
+export function resetRateLimitForTesting() {
+  windows.clear();
+  day = { date: '', count: 0 };
+}
+
+function fail(res, status, message) {
+  return res.status(status).json({ error: { message } });
+}
 
 export default async function handler(req, res) {
+  res.setHeader('Cache-Control', 'no-store');
+
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
-    return res.status(405).json({ error: { message: 'Method not allowed. Use POST.' } });
+    return fail(res, 405, 'Method not allowed. Use POST.');
   }
 
-  const expectedToken = process.env.JOULE_PROXY_TOKEN;
-  if (!expectedToken) {
-    return res.status(500).json({ error: { message: 'Proxy misconfigured: JOULE_PROXY_TOKEN is not set.' } });
-  }
+  const tokens = [process.env.JOULE_PROXY_TOKEN, ...(process.env.JOULE_PROXY_TOKENS ?? '').split(',')]
+    .map((t) => (t ?? '').trim())
+    .filter(Boolean);
+  const apiKey = process.env.OPENROUTER_API_KEY;
+  if (tokens.length === 0 || !apiKey) return fail(res, 500, 'The AI service is not set up.');
 
   const presented = req.headers['x-joule-token'];
-  if (typeof presented !== 'string' || !safeEqual(presented, expectedToken)) {
-    // Deliberately terse: a detailed reason helps whoever is probing.
-    return res.status(401).json({ error: { message: 'Unauthorized.' } });
+  if (typeof presented !== 'string' || !matchesAny(presented, tokens)) return fail(res, 401, 'Unauthorized.');
+
+  let body;
+  try {
+    // Vercel parses the body lazily; invalid JSON throws here.
+    body = req.body;
+  } catch {
+    return fail(res, 400, 'Invalid request.');
+  }
+  if (Number(req.headers['content-length']) > MAX_BODY_BYTES) return fail(res, 413, 'Payload too large.');
+  if (!isObject(body) || !isObject(body.payload)) return fail(res, 400, 'Missing request payload.');
+  if (Buffer.byteLength(JSON.stringify(body), 'utf8') > MAX_BODY_BYTES) return fail(res, 413, 'Payload too large.');
+
+  const { model, payload } = body;
+  if (typeof model !== 'string' || !Object.hasOwn(MODELS, model)) {
+    // The app classifies on the words "not permitted". Never echo the string.
+    return fail(res, 400, 'Model not permitted by this proxy.');
   }
 
-  const { model, payload } = req.body ?? {};
+  const messages = buildMessages(payload.messages);
+  const responseFormat = buildResponseFormat(payload.response_format);
+  if (!messages || !responseFormat) return fail(res, 400, 'Invalid request.');
 
-  if (!payload || typeof payload !== 'object') {
-    return res.status(400).json({ error: { message: 'Missing request payload.' } });
+  const limited = await rateLimit(req, presented);
+  if (limited) {
+    res.setHeader('Retry-After', String(limited));
+    return fail(res, 429, 'Too many requests.');
   }
 
-  const serialized = JSON.stringify(payload);
-  if (Buffer.byteLength(serialized, 'utf8') > MAX_BODY_BYTES) {
-    return res.status(413).json({ error: { message: 'Payload too large.' } });
-  }
+  const upstreamBody = {
+    model,
+    messages,
+    response_format: responseFormat,
+    // Not `max_tokens`: gpt-5-nano does not list it as supported, so the cap could be ignored.
+    max_completion_tokens: MODELS[model].maxTokens,
+    provider: { data_collection: 'deny' },
+    stream: false,
+  };
 
-  if (typeof model !== 'string' || !ALLOWED_MODELS.has(model)) {
-    return res.status(400).json({
-      error: { message: `Model not permitted by this proxy: ${String(model)}` },
-    });
-  }
-
-  const apiKey = process.env.OPENROUTER_API_KEY;
-  // Fail loudly on misconfiguration rather than calling OpenRouter with an
-  // undefined key — the client's own AI paths depend on this being a real
-  // 500 it can report, not a confusing unrelated failure.
-  if (!apiKey) {
-    return res.status(500).json({ error: { message: 'Proxy misconfigured: OPENROUTER_API_KEY is not set.' } });
-  }
-
-  // Force the upstream model to the one this proxy just validated — never
-  // trust a `payload.model` the client could have set to something else
-  // while passing a permitted top-level `model`.
-  const forwardPayload = { ...payload, model };
-
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
   try {
     const upstream = await fetch(OPENROUTER_URL, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
-        // OpenRouter attribution headers (their docs ask for these to
-        // identify the calling app for their own leaderboard/analytics;
-        // informational, not secret). `HTTP-Referer` defaults to a
-        // clearly-inert placeholder rather than a fabricated real-looking
-        // URL — set OPENROUTER_APP_URL if this app ever gets a public page
-        // worth attributing to.
         'HTTP-Referer': process.env.OPENROUTER_APP_URL || 'https://joule.invalid',
         'X-Title': 'Joule',
       },
-      body: JSON.stringify(forwardPayload),
+      body: JSON.stringify(upstreamBody),
+      signal: controller.signal,
     });
+
+    if (!upstream.ok) {
+      // Upstream error text can quote the request back, so none of it is
+      // passed on. A 401/403/402 is OUR account's problem: reporting it as
+      // 401 would make the app blame the device's token.
+      if (upstream.status === 429) return fail(res, 429, 'Too many requests.');
+      if ([401, 402, 403].includes(upstream.status)) return fail(res, 503, 'The AI service is unavailable.');
+      const status = upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502;
+      return fail(res, status, 'The AI service returned an error.');
+    }
 
     const text = await upstream.text();
-
-    // Pass the status and body through untouched. The app's own error
-    // classification (classifyHttpError in openRouterClient.ts) depends on
-    // seeing OpenRouter's real status and message — in particular the 400
-    // that says "not permitted", which the client turns into its own
-    // distinct, differently-worded failure. Rewriting those would break it.
-    res.status(upstream.status);
-    res.setHeader('Content-Type', upstream.headers.get('content-type') ?? 'application/json');
+    res.status(200);
+    res.setHeader('Content-Type', 'application/json');
     return res.send(text);
-  } catch (err) {
-    return res.status(502).json({
-      error: { message: `Upstream request failed: ${err instanceof Error ? err.message : String(err)}` },
-    });
+  } catch {
+    if (controller.signal.aborted) return fail(res, 504, 'The AI service took too long.');
+    return fail(res, 502, 'The AI service could not be reached.');
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-/** Length-independent comparison, so token checking doesn't leak length by timing. */
-function safeEqual(a, b) {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
+function isObject(v) {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/** Every configured token is compared, so timing does not say which one matched. */
+function matchesAny(presented, tokens) {
+  const digest = (s) => createHash('sha256').update(s).digest();
+  const mine = digest(presented);
+  let found = false;
+  for (const token of tokens) found = timingSafeEqual(mine, digest(token)) || found;
+  return found;
+}
+
+/** A clean copy of the messages, or null if anything is outside what the app sends. */
+function buildMessages(input) {
+  if (!Array.isArray(input) || input.length === 0 || input.length > MAX_MESSAGES) return null;
+  let textChars = 0;
+  let images = 0;
+  const addText = (t) => {
+    if (typeof t !== 'string') return false;
+    textChars += t.length;
+    return textChars <= MAX_TEXT_CHARS;
+  };
+
+  const out = [];
+  for (const message of input) {
+    if (!isObject(message) || !['system', 'user', 'assistant'].includes(message.role)) return null;
+    const { role, content } = message;
+    if (typeof content === 'string') {
+      if (!addText(content)) return null;
+      out.push({ role, content });
+      continue;
+    }
+    if (!Array.isArray(content) || content.length === 0) return null;
+    const parts = [];
+    for (const part of content) {
+      if (!isObject(part)) return null;
+      if (part.type === 'text') {
+        if (!addText(part.text)) return null;
+        parts.push({ type: 'text', text: part.text });
+      } else if (part.type === 'image_url') {
+        const url = part.image_url?.url;
+        // Inline bytes only: a remote URL would make the provider fetch it.
+        if (typeof url !== 'string' || !IMAGE_URL.test(url)) return null;
+        if (++images > MAX_IMAGES) return null;
+        parts.push({ type: 'image_url', image_url: { url } });
+      } else {
+        return null;
+      }
+    }
+    out.push({ role, content: parts });
+  }
+  return out;
+}
+
+function buildResponseFormat(input) {
+  if (!isObject(input) || input.type !== 'json_schema' || !isObject(input.json_schema)) return null;
+  const { name, schema } = input.json_schema;
+  if (typeof name !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(name)) return null;
+  if (!isObject(schema) || Buffer.byteLength(JSON.stringify(schema), 'utf8') > MAX_SCHEMA_BYTES) return null;
+  return { type: 'json_schema', json_schema: { name, strict: true, schema } };
+}
+
+function limitFrom(value, fallback) {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : fallback;
+}
+
+/**
+ * Returns 0 when the request may go ahead, else the seconds to wait.
+ *
+ * Always applies an in-memory sliding window per (token, IP) and a daily cap,
+ * both per instance. When an Upstash / Vercel KV REST store is configured the
+ * same two limits are also enforced across instances; if the store is down,
+ * the in-memory limits still hold.
+ */
+async function rateLimit(req, token) {
+  const windowLimit = limitFrom(process.env.JOULE_RATE_LIMIT, DEFAULT_WINDOW_LIMIT);
+  const dailyLimit = limitFrom(process.env.JOULE_DAILY_REQUEST_LIMIT, DEFAULT_DAILY_LIMIT);
+  const now = Date.now();
+  const today = new Date(now).toISOString().slice(0, 10);
+  // Vercel overwrites x-forwarded-for, so the client cannot choose it there.
+  const ip = String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim();
+  const key = createHash('sha256').update(`${token}|${ip}`).digest('hex').slice(0, 32);
+  const secondsToMidnight = Math.ceil((86_400_000 - (now % 86_400_000)) / 1000);
+
+  if (day.date !== today) day = { date: today, count: 0 };
+  if (day.count >= dailyLimit) return secondsToMidnight;
+
+  const recent = (windows.get(key) ?? []).filter((t) => now - t < RATE_WINDOW_MS);
+  if (recent.length >= windowLimit) {
+    windows.set(key, recent);
+    return Math.ceil((recent[0] + RATE_WINDOW_MS - now) / 1000);
+  }
+  recent.push(now);
+  windows.set(key, recent);
+  if (windows.size > 1000) {
+    for (const [k, times] of windows) if (now - times[times.length - 1] >= RATE_WINDOW_MS) windows.delete(k);
+  }
+  day.count += 1;
+
+  const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
+  const kvToken = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (!url || !kvToken) return 0;
+
+  const slot = Math.floor(now / RATE_WINDOW_MS);
+  try {
+    const response = await fetch(`${url.replace(/\/$/, '')}/pipeline`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${kvToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify([
+        ['INCR', `joule:w:${key}:${slot}`],
+        ['EXPIRE', `joule:w:${key}:${slot}`, RATE_WINDOW_MS / 1000],
+        ['INCR', `joule:d:${today}`],
+        ['EXPIRE', `joule:d:${today}`, 172_800],
+      ]),
+      signal: AbortSignal.timeout(2000),
+    });
+    if (!response.ok) return 0;
+    const results = await response.json();
+    if (Number(results?.[2]?.result) > dailyLimit) return secondsToMidnight;
+    if (Number(results?.[0]?.result) > windowLimit) return Math.ceil(((slot + 1) * RATE_WINDOW_MS - now) / 1000);
+  } catch {
+    return 0;
+  }
+  return 0;
 }

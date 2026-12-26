@@ -8,7 +8,8 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useEffect, useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
 import { colors, radii, spacing, type } from '../lib/theme';
 import { Button } from './ui';
 
@@ -31,7 +32,7 @@ export function SaveTemplateSheet({
   onSave,
   onClose,
   title = 'Save as meal',
-  subtitle = 'Log this whole meal again in one tap, any time.',
+  subtitle = 'You can log the whole meal again from Saved meals.',
   placeholder = 'Meal name',
   saveLabel = 'Save',
 }: Props) {
@@ -46,8 +47,15 @@ export function SaveTemplateSheet({
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Close">
-        <Pressable style={styles.sheet} onPress={() => {}}>
+      {/* A Modal is its own native window, so it lifts for the keyboard itself. */}
+      <KeyboardAvoidingView style={styles.backdrop} behavior={MODAL_KEYBOARD_BEHAVIOR}>
+        <Pressable
+          style={StyleSheet.absoluteFill}
+          onPress={onClose}
+          accessibilityRole="button"
+          accessibilityLabel="Close"
+        />
+        <View style={styles.sheet} accessibilityViewIsModal>
           <View style={styles.grabber} />
           <Text style={styles.title}>{title}</Text>
           <Text style={styles.subtitle}>{subtitle}</Text>
@@ -57,6 +65,8 @@ export function SaveTemplateSheet({
             placeholder={placeholder}
             placeholderTextColor={colors.textTertiary}
             style={styles.input}
+            accessibilityLabel={placeholder}
+            maxLength={120}
             autoFocus
           />
           <Button
@@ -65,8 +75,8 @@ export function SaveTemplateSheet({
             disabled={trimmed.length === 0}
             fullWidth
           />
-        </Pressable>
-      </Pressable>
+        </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

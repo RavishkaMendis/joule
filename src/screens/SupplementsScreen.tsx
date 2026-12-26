@@ -11,20 +11,24 @@
 //
 // Logging a dose (tapping a due-today row) NEVER writes to food_entry by
 // itself, no matter what kcal/protein_g the supplement carries — see
-// src/lib/supplements/supplementActions.ts's header for why. A
-// supplement with macros gets a separate, explicit "+ log as food too"
-// action per row, confirmed via Alert before anything is written.
+// src/lib/supplements/supplementActions.ts's header for why. A supplement
+// with macros gets a separate "Add to food" action, confirmed first.
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useState } from 'react';
 import { Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, numeric, radii, spacing, type } from '../lib/theme';
 import { Button, ScreenHeader, SectionHeader } from '../components/ui';
 import { getDatabase } from '../lib/db';
-import { todayLocalISO } from '../lib/localDate';
+import { useToday } from '../lib/useToday';
+import { useSingleFlight } from '../lib/useSingleFlight';
+import { runAction } from '../lib/runAction';
+import { showToast } from '../lib/toast';
+import { formatGrams, formatKcal } from '../lib/format';
 import * as supplementRepo from '../db/repositories/supplementRepo';
 import type { SupplementRow } from '../db/types';
 import { buildDueTodayList, type DueTodayItem } from '../lib/supplements/dueToday';
@@ -39,20 +43,27 @@ function hasMacros(s: SupplementRow): boolean {
 
 export function SupplementsScreen() {
   const navigation = useNavigation<Nav>();
-  const today = todayLocalISO();
+  const today = useToday();
+  const once = useSingleFlight();
 
   const [dueToday, setDueToday] = useState<DueTodayItem[]>([]);
   const [allSupplements, setAllSupplements] = useState<SupplementRow[]>([]);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [inFood, setInFood] = useState<Set<string>>(new Set());
+  const [loaded, setLoaded] = useState(false);
 
   const reload = useCallback(async () => {
-    const db = await getDatabase();
-    const [supplements, logs] = await Promise.all([
-      supplementRepo.listAll(db),
-      supplementRepo.getLogsForDate(db, today),
-    ]);
-    setAllSupplements(supplements);
-    setDueToday(buildDueTodayList(supplements, logs, today));
+    await runAction('load your supplements', async () => {
+      const db = await getDatabase();
+      const [supplements, logs, inFoodLog] = await Promise.all([
+        supplementRepo.listAll(db),
+        supplementRepo.getLogsForDate(db, today),
+        supplementRepo.getIdsInFoodLog(db, today),
+      ]);
+      setAllSupplements(supplements);
+      setDueToday(buildDueTodayList(supplements, logs, today));
+      setInFood(inFoodLog);
+      setLoaded(true);
+    });
   }, [today]);
 
   useFocusEffect(
@@ -61,55 +72,51 @@ export function SupplementsScreen() {
     }, [reload])
   );
 
-  const handleToggle = async (supplement: SupplementRow) => {
-    setBusyId(supplement.id);
-    try {
-      const db = await getDatabase();
-      await toggleDose(db, supplement.id, today);
-      await reload();
-    } finally {
-      setBusyId(null);
-    }
-  };
+  const write = (supplement: SupplementRow, what: string, action: () => Promise<void>) =>
+    once(supplement.id, async () => {
+      await runAction(what, async () => {
+        await action();
+        await reload();
+      });
+    });
+
+  const handleToggle = (supplement: SupplementRow) =>
+    write(supplement, 'save that', async () => {
+      const { logged } = await toggleDose(await getDatabase(), supplement.id, today);
+      if (!logged && inFood.has(supplement.id)) showToast('It’s still in your food log. Remove it there if you didn’t have it.');
+    });
 
   const handleLogAsFood = (supplement: SupplementRow) => {
     Alert.alert(
-      'Log as food too?',
-      `This adds ${supplement.name} to today's food log: ${supplement.kcal} kcal, ${supplement.protein_g}g protein. This is separate from marking the dose taken — it will count toward today's intake.`,
+      'Add to your food log?',
+      `${supplement.name}: ${formatKcal(supplement.kcal)}, ${formatGrams(supplement.protein_g)} protein. It will count in today’s food.`,
       [
-        { text: 'Not now', style: 'cancel' },
+        { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Log as food',
+          text: 'Add to food',
           onPress: () =>
-            void (async () => {
-              setBusyId(supplement.id);
-              try {
-                const db = await getDatabase();
-                await logDoseAndFood(db, supplement, today);
-                await reload();
-              } finally {
-                setBusyId(null);
-              }
-            })(),
+            void write(supplement, 'add that to your food log', async () => {
+              await logDoseAndFood(await getDatabase(), supplement, today);
+              showToast('Added to your food log');
+            }),
         },
       ]
     );
   };
 
-  const handleToggleActive = async (supplement: SupplementRow) => {
-    setBusyId(supplement.id);
-    try {
+  const handleToggleActive = (supplement: SupplementRow) =>
+    write(supplement, 'change that supplement', async () => {
       const db = await getDatabase();
-      if (supplement.is_active === 1) {
-        await archiveSupplement(db, supplement.id);
-      } else {
+      if (supplement.is_active !== 1) {
         await reactivateSupplement(db, supplement.id);
+        return;
       }
-      await reload();
-    } finally {
-      setBusyId(null);
-    }
-  };
+      await archiveSupplement(db, supplement.id);
+      showToast(`${supplement.name} archived`, {
+        actionLabel: 'Undo',
+        onAction: () => write(supplement, 'bring that back', async () => reactivateSupplement(db, supplement.id)),
+      });
+    });
 
   return (
     <View style={styles.screen}>
@@ -121,7 +128,7 @@ export function SupplementsScreen() {
           <>
             <ScreenHeader
               title="Supplements"
-              subtitle="Tracked apart from your calories. Nothing reaches your food log unless you add it."
+              info="supplements"
               style={styles.header}
               right={<Button label="Add" size="sm" onPress={() => navigation.navigate('SupplementForm')} accessibilityHint="Opens the supplement form" />}
             />
@@ -134,7 +141,7 @@ export function SupplementsScreen() {
                 <DueRow
                   key={item.supplement.id}
                   item={item}
-                  busy={busyId === item.supplement.id}
+                  inFood={inFood.has(item.supplement.id)}
                   onToggle={() => void handleToggle(item.supplement)}
                   onLogAsFood={hasMacros(item.supplement) ? () => handleLogAsFood(item.supplement) : undefined}
                 />
@@ -147,12 +154,17 @@ export function SupplementsScreen() {
         renderItem={({ item }) => (
           <ManageRow
             supplement={item}
-            busy={busyId === item.id}
+            // "As needed" is never on today's list until it's been taken, so this is how to take it.
+            onTake={
+              item.is_active === 1 && parseSchedule(item.schedule).type === 'as_needed' && !dueToday.some((d) => d.supplement.id === item.id)
+                ? () => void handleToggle(item)
+                : undefined
+            }
             onPress={() => navigation.navigate('SupplementForm', { id: item.id })}
             onToggleActive={() => void handleToggleActive(item)}
           />
         )}
-        ListEmptyComponent={<Text style={styles.emptyText}>No supplements yet.</Text>}
+        ListEmptyComponent={loaded ? <Text style={styles.emptyText}>No supplements yet. Tap Add to start.</Text> : null}
       />
     </View>
   );
@@ -160,12 +172,12 @@ export function SupplementsScreen() {
 
 function DueRow({
   item,
-  busy,
+  inFood,
   onToggle,
   onLogAsFood,
 }: {
   item: DueTodayItem;
-  busy: boolean;
+  inFood: boolean;
   onToggle: () => void;
   onLogAsFood?: () => void;
 }) {
@@ -175,13 +187,14 @@ function DueRow({
     <View style={styles.dueRow}>
       <Pressable
         onPress={onToggle}
-        disabled={busy}
         style={({ pressed }) => [styles.dueRowMain, pressed && styles.rowPressed]}
         accessibilityRole="checkbox"
         accessibilityState={{ checked: logged }}
-        accessibilityLabel={`${supplement.name}, ${logged ? 'logged' : 'not yet logged'} today`}
+        accessibilityLabel={`${supplement.name}, ${logged ? 'taken' : 'not ticked'} today`}
       >
-        <View style={[styles.checkbox, logged && styles.checkboxChecked]} />
+        <View style={[styles.checkbox, logged && styles.checkboxChecked]}>
+          {logged && <Ionicons name="checkmark" size={16} color={colors.onAccent} />}
+        </View>
         <View style={styles.dueRowText}>
           <Text style={styles.dueRowName}>{supplement.name}</Text>
           <Text style={styles.dueRowMeta}>
@@ -190,21 +203,24 @@ function DueRow({
           </Text>
         </View>
       </Pressable>
-      {onLogAsFood && (
-        <Button label="+ food" variant="ghost" size="sm" onPress={onLogAsFood} disabled={busy} style={styles.logFoodButton} />
-      )}
+      {onLogAsFood &&
+        (inFood ? (
+          <Text style={styles.inFoodText}>In food log</Text>
+        ) : (
+          <Button label="Add to food" variant="ghost" size="sm" onPress={onLogAsFood} style={styles.logFoodButton} />
+        ))}
     </View>
   );
 }
 
 function ManageRow({
   supplement,
-  busy,
+  onTake,
   onPress,
   onToggleActive,
 }: {
   supplement: SupplementRow;
-  busy: boolean;
+  onTake?: () => void;
   onPress: () => void;
   onToggleActive: () => void;
 }) {
@@ -220,7 +236,8 @@ function ManageRow({
           {archived ? ' · Archived' : ''}
         </Text>
       </Pressable>
-      <Button label={archived ? 'Reactivate' : 'Archive'} variant="ghost" size="sm" onPress={onToggleActive} disabled={busy} style={styles.archiveButton} />
+      {onTake && <Button label="Take today" variant="ghost" size="sm" onPress={onTake} style={styles.archiveButton} />}
+      <Button label={archived ? 'Reactivate' : 'Archive'} variant="ghost" size="sm" onPress={onToggleActive} style={styles.archiveButton} />
     </View>
   );
 }
@@ -266,6 +283,8 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: colors.borderStrong,
     marginRight: spacing.md,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   checkboxChecked: {
     backgroundColor: colors.accent,
@@ -283,6 +302,11 @@ const styles = StyleSheet.create({
     ...numeric,
     color: colors.textSecondary,
     marginTop: 2,
+  },
+  inFoodText: {
+    ...type.caption,
+    color: colors.textSecondary,
+    marginLeft: spacing.sm,
   },
   logFoodButton: {
     marginLeft: spacing.xs,

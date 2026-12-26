@@ -7,6 +7,14 @@
 // migrations whose version is <= the current user_version are skipped, so
 // running twice is a no-op the second time.
 //
+// Each migration and its `PRAGMA user_version` are ONE transaction, so an
+// interrupted update leaves the database at the previous version, whole.
+// Builds before this ran them unwrapped, so some phones may hold a migration
+// that is half applied (columns added, version not bumped). Re-running has to
+// succeed there: every ADD COLUMN is skipped when the column already exists,
+// and everything else in the schema is IF NOT EXISTS / INSERT OR IGNORE. A new
+// migration must keep to those shapes (migrations.crash.test enforces it).
+//
 // Adding version 2+ later (Phases 2-4 add columns/tables): append a new
 // entry to MIGRATIONS with `version: N` and the SQL to go from N-1 to N.
 // Do not edit past entries — SQLite ALTER TABLE is limited (no DROP
@@ -30,6 +38,7 @@ import {
   SCHEMA_V11_SQL,
   SCHEMA_V12_SQL,
   SCHEMA_V13_SQL,
+  SCHEMA_V14_SQL,
 } from './schema';
 
 export type Migration = {
@@ -109,19 +118,104 @@ export const MIGRATIONS: Migration[] = [
     name: 'workout logger extras: session.ended_at, slot superset_group, exercise secondary_muscles/exercise_type, routine + routine_exercise, workout_session_draft — additive; training tables only, never read by src/engine/**',
     sql: SCHEMA_V13_SQL,
   },
+  {
+    version: 14,
+    name: 'pot portions: pot.servings, pot.remaining_fraction, food_entry.pot_fraction — additive; food_entry rows keep their own stored kcal',
+    sql: SCHEMA_V14_SQL,
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
+
+/** The database was written by a newer Joule than this code. It must not be touched. */
+export class DatabaseTooNewError extends Error {
+  constructor(
+    readonly found: number,
+    readonly supported: number
+  ) {
+    super(`Database is version ${found}; this build of Joule only understands up to ${supported}.`);
+    this.name = 'DatabaseTooNewError';
+  }
+}
 
 async function getUserVersion(db: Database): Promise<number> {
   const row = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
   return row?.user_version ?? 0;
 }
 
-async function setUserVersion(db: Database, version: number): Promise<void> {
-  // PRAGMA does not accept bound parameters; the value is our own integer,
-  // never user input, so string interpolation here is safe.
-  await db.execAsync(`PRAGMA user_version = ${version}`);
+/**
+ * Splits a SQL script into statements. Understands quoted strings and
+ * comments (both hold semicolons in the schema); there are no triggers, so no
+ * BEGIN…END bodies to worry about. Comments are dropped.
+ */
+export function splitStatements(sql: string): string[] {
+  const statements: string[] = [];
+  let current = '';
+  let quote: string | null = null;
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (quote) {
+      current += ch;
+      if (ch === quote) quote = null;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+    } else if (ch === '-' && sql[i + 1] === '-') {
+      const end = sql.indexOf('\n', i);
+      i = end === -1 ? sql.length : end - 1;
+    } else if (ch === '/' && sql[i + 1] === '*') {
+      const end = sql.indexOf('*/', i + 2);
+      i = end === -1 ? sql.length : end + 1;
+    } else if (ch === ';') {
+      if (current.trim()) statements.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim()) statements.push(current.trim());
+  return statements;
+}
+
+/**
+ * The starter rows the migrations ship (exercise library and programs), as the
+ * statements that insert them. Used to put them back after a restore of an old
+ * backup that predates them, and after "Delete all my data".
+ */
+export function seedStatements(tables?: readonly string[]): string[] {
+  return MIGRATIONS.flatMap((m) => splitStatements(m.sql)).filter((statement) => {
+    const table = /^INSERT\s+OR\s+IGNORE\s+INTO\s+(\w+)/i.exec(statement)?.[1];
+    return table !== undefined && (tables === undefined || tables.includes(table));
+  });
+}
+
+const ADD_COLUMN = /^ALTER\s+TABLE\s+(\w+)\s+ADD\s+(?:COLUMN\s+)?(\w+)/i;
+
+async function hasColumn(db: Database, table: string, column: string): Promise<boolean> {
+  // Table names come from our own schema text, never from user input.
+  const columns = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${table})`);
+  return columns.some((c) => c.name.toLowerCase() === column.toLowerCase());
+}
+
+async function applyMigration(db: Database, migration: Migration): Promise<void> {
+  await db.execAsync('BEGIN IMMEDIATE');
+  try {
+    for (const statement of splitStatements(migration.sql)) {
+      const added = ADD_COLUMN.exec(statement);
+      if (added && (await hasColumn(db, added[1], added[2]))) continue;
+      await db.execAsync(statement);
+    }
+    // PRAGMA takes no bound parameters; the value is our own integer.
+    await db.execAsync(`PRAGMA user_version = ${migration.version}`);
+    await db.execAsync('COMMIT');
+  } catch (e) {
+    try {
+      await db.execAsync('ROLLBACK');
+    } catch {
+      // The original error is the one worth reporting.
+    }
+    throw e;
+  }
 }
 
 function assertContiguousMigrations(migrations: Migration[]): void {
@@ -141,20 +235,26 @@ function assertContiguousMigrations(migrations: Migration[]): void {
  * Bring `db` up to `LATEST_SCHEMA_VERSION`. Idempotent: safe to call every
  * app start. Also enables foreign keys and WAL mode (both are per-connection
  * / per-file settings that should be applied on every open, not just once).
+ *
+ * Throws `DatabaseTooNewError`, having written nothing, when the database is
+ * ahead of this code.
  */
 export async function runMigrations(db: Database, migrations: Migration[] = MIGRATIONS): Promise<void> {
   assertContiguousMigrations(migrations);
+  const sorted = [...migrations].sort((a, b) => a.version - b.version);
+  const supported = sorted[sorted.length - 1]?.version ?? 0;
 
-  // PRAGMAs that should be (re-)applied on every connection open.
+  // Read before anything else: even journal_mode changes the file.
+  const currentVersion = await getUserVersion(db);
+  if (currentVersion > supported) throw new DatabaseTooNewError(currentVersion, supported);
+
+  // PRAGMAs that should be (re-)applied on every connection open. Neither can
+  // be changed inside a transaction.
   await db.execAsync('PRAGMA journal_mode = WAL');
   await db.execAsync('PRAGMA foreign_keys = ON');
 
-  const currentVersion = await getUserVersion(db);
-  const sorted = [...migrations].sort((a, b) => a.version - b.version);
-
   for (const migration of sorted) {
     if (migration.version <= currentVersion) continue;
-    await db.execAsync(migration.sql);
-    await setUserVersion(db, migration.version);
+    await applyMigration(db, migration);
   }
 }

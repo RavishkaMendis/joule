@@ -11,7 +11,7 @@ function job(overrides: Partial<CaptureJob> = {}): CaptureJob {
   return {
     id: 'job_1',
     date: '2026-09-05',
-    input: { kind: 'meal_photo', photoUri: 'file:///photo.jpg', photoBase64: 'AAAA', textNote: 'chicken sushi' },
+    input: { kind: 'meal_photo', photoUri: 'file:///photo.jpg', textNote: 'chicken sushi' },
     status: 'processing',
     createdAt: 1000,
     updatedAt: 1000,
@@ -219,5 +219,31 @@ describe('multi-photo meal jobs', () => {
     await upsertJob(db, job({ id: 'label', input: { kind: 'label_ocr', photoUri: 'file:///l.jpg', guide } }));
     const [row] = await listJobs(db);
     expect(row.input).toEqual({ kind: 'label_ocr', photoUri: 'file:///l.jpg', guide });
+  });
+});
+
+describe('what a job row holds', () => {
+  it('never stores a base64 photo, and scrubs one an older version wrote', async () => {
+    const db = createTestDatabase();
+    const input = { kind: 'meal_photo' as const, photoUri: 'file:///a.jpg', photoBase64: 'AAAA' };
+    await upsertJob(db, job({ input }));
+    const read = () => db.getFirstAsync<{ input_json: string }>('SELECT input_json FROM app_capture_jobs');
+    expect((await read())?.input_json).not.toContain('AAAA');
+
+    await db.runAsync('UPDATE app_capture_jobs SET input_json = ?', [JSON.stringify(input)]);
+    const [loaded] = await listJobs(db);
+    expect(loaded.input).toEqual({ kind: 'meal_photo', photoUri: 'file:///a.jpg' });
+    expect((await read())?.input_json).not.toContain('AAAA');
+  });
+
+  it('drops a row it can no longer run instead of failing to load the rest', async () => {
+    const db = createTestDatabase();
+    await upsertJob(db, job({ id: 'good' }));
+    await db.runAsync(
+      `INSERT INTO app_capture_jobs (id, date, status, input_json, created_at, updated_at)
+       VALUES ('voice', '2026-09-03', 'error', '{"kind":"voice"}', 1, 1), ('torn', '2026-09-03', 'done', '{', 1, 1)`
+    );
+    expect((await listJobs(db)).map((j) => j.id)).toEqual(['good']);
+    expect(await db.getAllAsync('SELECT id FROM app_capture_jobs')).toHaveLength(1);
   });
 });

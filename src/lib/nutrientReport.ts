@@ -98,3 +98,11 @@ export function formatNutrientAmount(value: number, unit: NutrientUnit): string 
   const text = Number(value.toFixed(digits)).toLocaleString('en-AU', { maximumFractionDigits: digits });
   return `${text} ${unit}`;
 }
+
+/** Nutrients with a figure get a row each; the rest are named once, instead of a wall of dashes. */
+export function splitByData(lines: readonly DayNutrientLine[]): { known: DayNutrientLine[]; missing: string[] } {
+  return {
+    known: lines.filter((l) => l.total !== null),
+    missing: lines.filter((l) => l.total === null).map((l) => l.def.label),
+  };
+}

@@ -69,7 +69,7 @@ export async function notifyJobSettled(job: CaptureJob): Promise<void> {
     await ensureAndroidChannel();
     await Notifications.scheduleNotificationAsync({
       content: {
-        title: job.status === 'done' ? 'Ready to confirm' : "Couldn't finish",
+        title: job.status === 'done' ? 'Ready to review' : "Couldn't finish",
         body: describeJob(job),
         data: { type: NOTIFICATION_DATA_TYPE, jobId: job.id },
       },

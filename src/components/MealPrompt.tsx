@@ -52,7 +52,7 @@ export function MealPrompt({ mealType, onTap, onDismiss, disabled }: Props) {
   // fragmented — which reads identically but cannot be asserted on as a
   // sentence, and is the sort of thing that quietly breaks a screen reader
   // or a copy check later. One node, one string.
-  const actionText = `↺ Repeat yesterday's ${lower}`;
+  const actionText = `Repeat yesterday's ${lower}`;
   const whyText = `It's ${lower}time.`;
 
   return (
@@ -68,8 +68,11 @@ export function MealPrompt({ mealType, onTap, onDismiss, disabled }: Props) {
         accessibilityLabel={`Repeat yesterday's ${label}`}
         accessibilityState={{ disabled: !!disabled }}
       >
-        <Text style={styles.action}>{actionText}</Text>
-        <Text style={styles.why}>{whyText}</Text>
+        <Ionicons name="refresh" size={20} color={colors.accent} />
+        <View style={styles.mainText}>
+          <Text style={styles.action}>{actionText}</Text>
+          <Text style={styles.why}>{whyText}</Text>
+        </View>
       </Pressable>
       {onDismiss && (
         <Pressable
@@ -107,7 +110,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.cozy,
     minHeight: minTouchTarget,
-    justifyContent: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.cozy,
+  },
+  mainText: {
+    flex: 1,
   },
   dismiss: {
     minWidth: minTouchTarget,

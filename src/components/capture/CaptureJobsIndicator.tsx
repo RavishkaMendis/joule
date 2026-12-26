@@ -16,39 +16,10 @@
 // switch — stays mounted (and its listener registered) for the rest of
 // the session even while the user is looking at Trends/Foods.
 //
-// Renders nothing when there are no known jobs (the overwhelmingly
-// common case) — same "silence is the normal state" principle as
-// CaptureDateBanner.
-//
-// PRD §7's non-negotiable rule applies here exactly as it does in every
-// capture screen: tapping a `done` row opens the shared ConfirmSheet for
-// that job's `PendingEntry[]`; nothing here ever writes to `food_entry`
-// itself. Confirming or cancelling dismisses the job from the queue (via
-// `dismissJob`), same as every capture screen's own ConfirmSheet wiring.
-//
-// ─── Failed jobs: no auto-retry, always dismissable ──────────────────────
-// A tap on a `done`/`error` row used to be dispatched entirely inline
-// here, and an `error` row's ONLY behaviour was an immediate retry — no
-// dismiss path existed at all. That's a trap once the source photo/audio
-// file is gone (types.ts's header: `*Base64` isn't persisted, and a
-// retry re-reads the file at its `*Uri` — "as long as the OS hasn't
-// cleared that cache file"): the app would silently keep retrying
-// something it could prove would never work, forever, with no way off
-// the pill. `jobTapAction`/`describeFailedJobPrompt` (jobPrompt.ts) and
-// `captureJobSourceExists` (runner.ts) now do that classification and
-// copy as pure, independently-tested functions — this component is a
-// thin dispatch over them plus the actual `Alert`/`retryJob`/`dismissJob`
-// calls, so "a tap never itself retries" is a fact about jobPrompt.ts's
-// return type, not a habit this file has to remember to keep.
-//
-// The small "✕" on every pill (any status) is the other half of the fix:
-// a VISIBLE, always-available way to drop a job outright, independent of
-// whichever choice a failed job's prompt offers. The owner has already
-// been burned once by a hidden long-press gesture elsewhere in this app,
-// so this is a plain on-screen control, not a gesture to discover.
-// Dismissing a `processing` job is safe even mid-flight — store.ts's
-// `settleJob` already no-ops once the job is gone ("dismissed while the
-// call was in flight — nothing left to settle").
+// Renders nothing when there are no known jobs. Closing a finished scan keeps
+// it here as "ready to review"; only the pill's close button (or "Discard" on a
+// failed one) removes it, and that can be undone. A tap on a failed scan never
+// retries by itself (see jobPrompt.ts).
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useEffect, useState } from 'react';
@@ -58,6 +29,9 @@ import { colors, minTouchTarget, numeric, radii, spacing, type } from '../../lib
 import * as haptics from '../../lib/haptics';
 import { getDatabase } from '../../lib/db';
 import { ConfirmSheet } from '../ConfirmSheet';
+import { useAiConsent } from '../AiConsent';
+import { showToast } from '../../lib/toast';
+import { runAction } from '../../lib/runAction';
 import {
   captureJobSourceExists,
   describeFailedJobPrompt,
@@ -66,7 +40,9 @@ import {
   getJob,
   initCaptureJobsRuntime,
   jobTapAction,
+  restoreJob,
   retryJob,
+  updateJobEntries,
   useCaptureJobsList,
   type CaptureJob,
 } from '../../lib/captureJobs';
@@ -75,42 +51,42 @@ export function CaptureJobsIndicator() {
   const jobs = useCaptureJobsList();
   const [openJobId, setOpenJobId] = useState<string | null>(null);
 
-  // The one path that removes a job for good — used by the explicit "✕"
-  // on every pill, the failed-job prompt's "Discard", and ConfirmSheet's
-  // own Cancel (which already discarded with no extra confirmation, so
-  // this matches that existing precedent rather than adding a new one).
+  const { ensureConsent, consentSheet } = useAiConsent();
+
+  // The one path that removes an unconfirmed scan, and it can be undone.
   const discardJob = useCallback((jobId: string) => {
-    void (async () => {
+    void runAction('discard that scan', async () => {
       const db = await getDatabase();
+      const job = getJob(jobId);
+      if (!job) return;
       dismissJob(db, jobId);
-    })();
+      showToast('Scan discarded', { actionLabel: 'Undo', onAction: () => restoreJob(db, job) });
+    });
   }, []);
 
-  // Try again / Discard — the choice a failed job's tap now opens instead
-  // of retrying blind. "Try again" is only offered when
-  // `captureJobSourceExists` says the retry could even attempt to read
-  // its source bytes (see runner.ts's doc on why that check exists).
+  // Try again / Discard for a failed scan. "Try again" is only offered when
+  // the photo is still there to read.
   const promptFailedJob = useCallback(
     (job: CaptureJob) => {
       const prompt = describeFailedJobPrompt(job, captureJobSourceExists(job.input));
       const buttons: AlertButton[] = [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Discard', style: 'destructive', onPress: () => discardJob(job.id) },
+        { text: 'Discard', onPress: () => discardJob(job.id) },
       ];
       if (prompt.canRetry) {
         buttons.push({
           text: 'Try again',
           onPress: () => {
-            void (async () => {
-              const db = await getDatabase();
-              retryJob(db, job.id);
-            })();
+            void runAction('try that scan again', async () => {
+              if (!(await ensureConsent())) return;
+              retryJob(await getDatabase(), job.id);
+            });
           },
         });
       }
       Alert.alert(prompt.title, prompt.message, buttons);
     },
-    [discardJob]
+    [discardJob, ensureConsent]
   );
 
   // Shared by both a tap on the in-app pill and a tap on the OS
@@ -171,7 +147,7 @@ export function CaptureJobsIndicator() {
               <Pressable
                 onPress={() => discardJob(job.id)}
                 accessibilityRole="button"
-                accessibilityLabel={`Dismiss: ${describeJob(job)}`}
+                accessibilityLabel={`Discard: ${describeJob(job)}`}
                 hitSlop={8}
                 style={({ pressed }) => [styles.dismissButton, pressed && styles.dismissButtonPressed]}
               >
@@ -191,13 +167,15 @@ export function CaptureJobsIndicator() {
             dismissJob(db, openJob.id);
             closeSheet();
           }}
-          onCancel={() => {
-            discardJob(openJob.id);
-            closeSheet();
+          // Closing keeps the result. Discarding is the pill's close button.
+          onCancel={closeSheet}
+          onDraftChange={(entries) => {
+            void runAction('keep your changes', async () => updateJobEntries(await getDatabase(), openJob.id, entries));
           }}
           fallbackAction={undefined}
         />
       )}
+      {consentSheet}
     </>
   );
 }

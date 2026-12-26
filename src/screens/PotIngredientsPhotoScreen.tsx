@@ -20,8 +20,8 @@
 // there, identical to a manually typed ingredient.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { useCallback, useState } from 'react';
-import { ActivityIndicator, Image, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Image, KeyboardAvoidingView, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { CameraView, useCameraPermissions, type CameraCapturedPicture } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
@@ -37,6 +37,9 @@ import { describeAiFailure } from '../lib/captureJobs/jobReducer';
 import { generateId } from '../lib/ids';
 import { pendingEntryToDraftParam } from '../lib/potActions';
 import { Button } from '../components/ui';
+import { useAiConsent } from '../components/AiConsent';
+import { showToast } from '../lib/toast';
+import { useSingleFlight } from '../lib/useSingleFlight';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'PotIngredientsPhoto'>;
 type Route = RouteProp<RootStackParamList, 'PotIngredientsPhoto'>;
@@ -70,25 +73,43 @@ export function PotIngredientsPhotoScreen() {
   // in it, and that is a several-hundred-kcal difference on a pot. Entered on
   // the `review` phase, after the photo exists.
   const [note, setNote] = useState('');
+  const [notice, setNotice] = useState<string>();
+  // The photo being analysed, so Cancel can go back to it.
+  const [pendingUri, setPendingUri] = useState<string | null>(null);
+  const { ensureConsent, consentSheet } = useAiConsent();
+  const singleFlight = useSingleFlight();
+  // Which analysis is still wanted. Cancelling or leaving bumps it, so a late
+  // answer can never navigate or overwrite the screen.
+  const run = useRef(0);
+  useEffect(() => () => void (run.current += 1), []);
 
   const backToPotCreate = useCallback(() => navigation.goBack(), [navigation]);
 
   const analyse = useCallback(
     async (uri: string, fallbackBase64?: string) => {
+      if (!(await ensureConsent())) {
+        setNotice('Nothing was sent. Allow AI features to get an estimate, or add the ingredients yourself.');
+        return;
+      }
+      setNotice(undefined);
+      const mine = (run.current += 1);
       setPhase({ phase: 'analysing' });
       let base64: string;
       try {
         base64 = await downsizedBase64(uri, fallbackBase64);
-      } catch {
+      } catch (err) {
+        console.error('[PotIngredientsPhoto] could not read photo', err);
+        if (run.current !== mine) return;
         setPhase({
           phase: 'error',
-          message: "That photo couldn't be read. Try again, or add the ingredients manually.",
+          message: "That photo couldn't be read. Try again, or add the ingredients yourself.",
           uri,
           base64: fallbackBase64,
         });
         return;
       }
       const result = await runPotIngredientsPhoto(base64, { textNote: note.trim() || undefined, basis });
+      if (run.current !== mine) return;
 
       if (!result.ok) {
         // Use the shared, EXHAUSTIVE mapping rather than a local ternary
@@ -101,7 +122,7 @@ export function PotIngredientsPhotoScreen() {
         // error here instead of a quietly wrong message.
         const message =
           result.reason === 'no_items'
-            ? "Couldn't make out any ingredients in that photo — try again with better light, or add them manually."
+            ? "Couldn't make out any ingredients. Try again in better light with the food spread out, or add them yourself."
             : describeAiFailure('meal_photo', result);
         setPhase({ phase: 'error', message, uri, base64: fallbackBase64 });
         return;
@@ -127,8 +148,13 @@ export function PotIngredientsPhotoScreen() {
       // PotCreate was opened in, and the rows already carry their own basis.
       navigation.popTo('PotCreate', { draftIngredients, draftKey: generateId('draft') }, { merge: true });
     },
-    [navigation, note, basis]
+    [navigation, note, basis, ensureConsent]
   );
+
+  const cancelAnalysis = (uri: string | null) => {
+    run.current += 1;
+    setPhase(uri ? { phase: 'review', uri } : { phase: 'camera' });
+  };
 
   const capturePhoto = useCallback(async () => {
     if (!cameraRef) return;
@@ -136,15 +162,21 @@ export function PotIngredientsPhotoScreen() {
       // No base64: `analyse` downsizes from the file (ai/imagePrep.ts).
       const photo: CameraCapturedPicture = await cameraRef.takePictureAsync({ quality: 0.7 });
       setPhase({ phase: 'review', uri: photo.uri });
-    } catch {
-      // Capture failed transiently — stay on camera so the user can retry the shutter.
+    } catch (err) {
+      console.error('[PotIngredientsPhoto] capture failed', err);
+      showToast('Couldn\u2019t take the photo. Try again.');
     }
   }, [cameraRef]);
 
   const pickFromGallery = useCallback(async () => {
-    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.7 });
-    if (result.canceled || result.assets.length === 0) return;
-    setPhase({ phase: 'review', uri: result.assets[0].uri });
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.7 });
+      if (result.canceled || result.assets.length === 0) return;
+      setPhase({ phase: 'review', uri: result.assets[0].uri });
+    } catch (err) {
+      console.error('[PotIngredientsPhoto] gallery failed', err);
+      showToast('Couldn\u2019t open your photos. Try again.');
+    }
   }, []);
 
   if (!isAiConfigured()) {
@@ -167,8 +199,9 @@ export function PotIngredientsPhotoScreen() {
         {note.trim().length > 0 && (
           // Show it back verbatim: the user should be able to see exactly what
           // context the model was given, and to check it was actually sent.
-          <Text style={styles.noteEcho}>Told the model: “{note.trim()}”</Text>
+          <Text style={styles.noteEcho}>Your note: “{note.trim()}”</Text>
         )}
+        <Button label="Cancel" variant="secondary" onPress={() => cancelAnalysis(pendingUri)} fullWidth />
       </View>
     );
   }
@@ -179,7 +212,7 @@ export function PotIngredientsPhotoScreen() {
         <Text style={styles.statusTitle}>Couldn&apos;t read that photo</Text>
         <Text style={styles.statusMessage}>{phase.message}</Text>
         <Button label="Try again" onPress={() => setPhase({ phase: 'review', uri: phase.uri, base64: phase.base64 })} fullWidth />
-        <Button label="Add ingredients manually instead" variant="ghost" onPress={backToPotCreate} fullWidth />
+        <Button label="Add ingredients yourself" variant="ghost" onPress={backToPotCreate} fullWidth />
       </View>
     );
   }
@@ -213,9 +246,23 @@ export function PotIngredientsPhotoScreen() {
             maxLength={300}
             accessibilityLabel="Note about this photo"
           />
-          <Button label="Analyse" onPress={() => void analyse(reviewPhase.uri, reviewPhase.base64)} fullWidth />
+          {notice ? (
+            <Text style={styles.reviewHint} accessibilityLiveRegion="polite">
+              {notice}
+            </Text>
+          ) : null}
+          <Button
+            label="Analyse"
+            onPress={() => {
+              setPendingUri(reviewPhase.uri);
+              void singleFlight('analyse', () => analyse(reviewPhase.uri, reviewPhase.base64));
+            }}
+            fullWidth
+          />
           <Button label="Retake" variant="ghost" onPress={() => setPhase({ phase: 'camera' })} fullWidth />
+          <Button label="Close" variant="ghost" onPress={backToPotCreate} fullWidth />
         </ScrollView>
+        {consentSheet}
       </KeyboardAvoidingView>
     );
   }
@@ -231,13 +278,15 @@ export function PotIngredientsPhotoScreen() {
         <Text style={styles.statusMessage}>
           {cameraPermission.canAskAgain
             ? 'Joule needs the camera to photograph raw ingredients.'
-            : 'Camera permission was denied. You can still pick a photo from your gallery, or add ingredients manually.'}
+            : 'Camera access is off for Joule. Turn it on in your phone settings, pick a photo from your gallery, or add the ingredients yourself.'}
         </Text>
-        {cameraPermission.canAskAgain && (
-          <Button label="Grant camera access" onPress={() => void requestCameraPermission()} fullWidth />
+        {cameraPermission.canAskAgain ? (
+          <Button label="Allow camera access" onPress={() => void requestCameraPermission()} fullWidth />
+        ) : (
+          <Button label="Open settings" onPress={() => void Linking.openSettings()} fullWidth />
         )}
         <Button label="Pick from gallery instead" variant="ghost" onPress={() => void pickFromGallery()} fullWidth />
-        <Button label="Add ingredients manually instead" variant="ghost" onPress={backToPotCreate} fullWidth />
+        <Button label="Add ingredients yourself" variant="ghost" onPress={backToPotCreate} fullWidth />
       </View>
     );
   }
@@ -249,8 +298,8 @@ export function PotIngredientsPhotoScreen() {
         <View style={styles.hintPill}>
           <Text style={styles.hintText}>
             {basis === 'cooked'
-              ? 'Photograph the COOKED pot — the finished dish as it stands, not the raw ingredients'
-              : 'Lay out the RAW ingredients — before cooking, before oil goes in'}
+              ? 'Photograph the COOKED pot: the finished dish, not the raw ingredients'
+              : 'Lay out the RAW ingredients, before cooking and before any oil'}
           </Text>
         </View>
 

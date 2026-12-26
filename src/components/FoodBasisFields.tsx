@@ -10,6 +10,7 @@
 
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors, numeric, radii, spacing, type, minTouchTarget } from '../lib/theme';
+import { formatGrams, formatNumber } from '../lib/format';
 import { basisFromTexts, type FoodBasisTexts } from '../lib/savedFoodActions';
 
 type Props = {
@@ -23,16 +24,16 @@ export function FoodBasisFields({ value, onChange, gramsLabel }: Props) {
   const b = basisFromTexts(value);
   const f = b.grams / 100;
   const preview = [b.kcal_per_100g, b.protein_per_100g, b.carbs_per_100g, b.fat_per_100g].every(Number.isFinite) && Number.isFinite(f)
-    ? `At ${Math.round(b.grams)} g: ${Math.round(b.kcal_per_100g * f)} kcal · P${Math.round(b.protein_per_100g * f)} C${Math.round(b.carbs_per_100g * f)} F${Math.round(b.fat_per_100g * f)}`
+    ? `At ${formatGrams(b.grams)}: ${formatNumber(b.kcal_per_100g * f)} kcal · P${Math.round(b.protein_per_100g * f)} C${Math.round(b.carbs_per_100g * f)} F${Math.round(b.fat_per_100g * f)}`
     : null;
 
   return (
     <View>
       <Text style={styles.label}>Name</Text>
-      <TextInput style={styles.input} value={value.name} onChangeText={set('name')} placeholder="Name" placeholderTextColor={colors.textTertiary} />
+      <TextInput style={styles.input} value={value.name} onChangeText={set('name')} accessibilityLabel="Name" maxLength={120} placeholder="Name" placeholderTextColor={colors.textTertiary} />
 
       <Text style={styles.label}>{gramsLabel}</Text>
-      <TextInput style={[styles.input, numeric]} value={value.grams} onChangeText={set('grams')} keyboardType="decimal-pad" selectTextOnFocus />
+      <TextInput style={[styles.input, numeric]} value={value.grams} onChangeText={set('grams')} accessibilityLabel={gramsLabel} keyboardType="decimal-pad" selectTextOnFocus />
 
       <Text style={styles.sectionLabel}>Per 100 g</Text>
       <View style={styles.grid}>
@@ -50,7 +51,7 @@ function Field({ label, value, onChangeText }: { label: string; value: string; o
   return (
     <View style={styles.gridCell}>
       <Text style={styles.cellLabel}>{label}</Text>
-      <TextInput style={[styles.input, numeric]} value={value} onChangeText={onChangeText} keyboardType="decimal-pad" selectTextOnFocus />
+      <TextInput style={[styles.input, numeric]} value={value} onChangeText={onChangeText} accessibilityLabel={`${label} per 100 g`} keyboardType="decimal-pad" selectTextOnFocus />
     </View>
   );
 }

@@ -7,7 +7,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useEffect, useState } from 'react';
-import { KeyboardAvoidingView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
@@ -17,10 +17,15 @@ import * as haptics from '../lib/haptics';
 import { Button, Card, ScreenHeader } from '../components/ui';
 import { getDatabase } from '../lib/db';
 import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
-import { relativeDayLabel } from '../lib/localDate';
+import { formatDate, relativeDayLabel } from '../lib/localDate';
 import { resolveCaptureDate } from '../lib/dateNav';
 import * as weightRepo from '../db/repositories/weightRepo';
-import { logWeight } from '../lib/weightEntryActions';
+import { deleteWeighIn, logWeight, surprisingJumpFrom } from '../lib/weightEntryActions';
+import { weightProblem } from '../lib/profileLimits';
+import { runAction } from '../lib/runAction';
+import { useSingleFlight } from '../lib/useSingleFlight';
+import { formatWeightKg } from '../lib/format';
+import type { WeightLogRow } from '../db/types';
 import { ConfounderChips } from '../components/ConfounderChips';
 import type { Confounder } from '../engine/types';
 import { parseRequiredNumber } from '../lib/numericInput';
@@ -44,16 +49,21 @@ export function WeightEntryScreen() {
   const [confounder, setConfounder] = useState<Confounder | null>(null);
   const [saving, setSaving] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [existing, setExisting] = useState<WeightLogRow | null>(null);
+  const [triedSave, setTriedSave] = useState(false);
+  const singleFlight = useSingleFlight();
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const db = await getDatabase();
-      const existing = await weightRepo.getByDate(db, date);
-      if (!cancelled && existing) {
-        setWeightText(String(existing.weight_kg));
-        setConfounder(existing.confounder);
-      }
+      await runAction('load that weigh-in', async () => {
+        const row = await weightRepo.getByDate(await getDatabase(), date);
+        if (!cancelled && row) {
+          setExisting(row);
+          setWeightText(String(row.weight_kg));
+          setConfounder(row.confounder);
+        }
+      });
       if (!cancelled) setLoaded(true);
     })();
     return () => {
@@ -61,23 +71,46 @@ export function WeightEntryScreen() {
     };
   }, [date]);
 
-  // Weight has no legitimate 0 (unlike a macro such as fat_g) — blank AND
-  // zero are both invalid here, so this stays a plain parseRequiredNumber
-  // check plus a positivity check, rather than allowing 0 through.
   const parsedWeight = parseRequiredNumber(weightText);
-  const canSave = parsedWeight.valid && parsedWeight.value > 0;
+  const problem = weightProblem(weightText);
 
-  const handleSave = async () => {
-    if (!canSave || !parsedWeight.valid) return;
+  const save = async (kg: number) => {
     setSaving(true);
-    try {
-      const db = await getDatabase();
-      await logWeight(db, date, parsedWeight.value, confounder);
-      navigation.goBack();
-    } finally {
-      setSaving(false);
-    }
+    const ok = await runAction('save your weight', async () =>
+      // An untouched reading keeps where it came from.
+      logWeight(await getDatabase(), date, kg, confounder, kg === existing?.weight_kg ? existing.source : 'manual')
+    );
+    setSaving(false);
+    if (!ok) return;
+    haptics.success();
+    navigation.goBack();
   };
+
+  const handleSave = () =>
+    singleFlight('save', async () => {
+      setTriedSave(true);
+      if (problem || !parsedWeight.valid) return;
+      const kg = parsedWeight.value;
+      let jumped: WeightLogRow | null = null;
+      if (kg !== existing?.weight_kg) {
+        await runAction('check that reading', async () => {
+          jumped = await surprisingJumpFrom(await getDatabase(), date, kg);
+        });
+      }
+      const from = jumped as WeightLogRow | null;
+      if (!from) return save(kg);
+      Alert.alert('Is that right?', `${formatWeightKg(kg)}, but ${formatDate(from.date)} was ${formatWeightKg(from.weight_kg)}.`, [
+        { text: 'Change it', style: 'cancel' },
+        { text: 'Save it', onPress: () => void singleFlight('save', () => save(kg)) },
+      ]);
+    });
+
+  const handleDelete = () =>
+    singleFlight('save', async () => {
+      if (!existing) return;
+      const ok = await runAction('delete that weigh-in', async () => deleteWeighIn(await getDatabase(), existing));
+      if (ok) navigation.goBack();
+    });
 
   if (!loaded) return <View style={styles.screen} />;
 
@@ -86,10 +119,11 @@ export function WeightEntryScreen() {
       style={styles.screen}
       behavior={MODAL_KEYBOARD_BEHAVIOR}
     >
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
       <ScreenHeader title="Weight" subtitle={relativeDayLabel(date)} style={styles.header} />
 
       <Card style={styles.card}>
-        <Text style={styles.cardLabel}>Morning weight</Text>
+        <Text style={styles.cardLabel}>Weight, ideally first thing in the morning</Text>
         <View style={styles.inputRow}>
           <TextInput
             style={styles.input}
@@ -105,6 +139,11 @@ export function WeightEntryScreen() {
           />
           <Text style={styles.unit}>kg</Text>
         </View>
+        {triedSave && problem && (
+          <Text style={styles.cardLabel} accessibilityLiveRegion="polite">
+            {problem}
+          </Text>
+        )}
       </Card>
 
       <Card style={styles.card}>
@@ -115,15 +154,13 @@ export function WeightEntryScreen() {
         <Button label="Cancel" variant="secondary" onPress={() => navigation.goBack()} style={styles.cancelButton} />
         <Button
           label={saving ? 'Saving…' : 'Save'}
-          onPress={() => {
-            haptics.success();
-            void handleSave();
-          }}
-          disabled={!canSave && !saving}
+          onPress={() => void handleSave()}
           loading={saving}
           style={styles.saveButton}
         />
       </View>
+      {existing && <Button label="Delete weigh-in" variant="ghost" onPress={() => void handleDelete()} fullWidth />}
+      </ScrollView>
     </KeyboardAvoidingView>
   );
 }
@@ -132,7 +169,10 @@ const styles = StyleSheet.create({
   screen: {
     flex: 1,
     backgroundColor: colors.background,
+  },
+  content: {
     paddingHorizontal: spacing.gutter,
+    paddingBottom: spacing.xl,
   },
   // ScreenHeader brings its own gutter; the screen already has one.
   header: {

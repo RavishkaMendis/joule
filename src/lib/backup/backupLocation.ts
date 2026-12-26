@@ -263,6 +263,80 @@ export async function recordBackupFailure(db: Database, message: string): Promis
   await savePrefs(db, { ...prefs, lastBackupError: message });
 }
 
+// ─── Files this install has written ──────────────────────────────────────
+// A cloud provider picked through Android's folder picker (Drive, say) gives
+// opaque URIs with no readable name, so names alone can't find our own files
+// again. Remember what was written.
+
+const ENSURE_FILES_SQL = `
+CREATE TABLE IF NOT EXISTS app_backup_files (
+  uri         TEXT PRIMARY KEY,
+  date        TEXT NOT NULL,
+  written_at  INTEGER NOT NULL
+);
+`;
+
+export type WrittenBackup = { uri: string; date: string; written_at: number };
+
+export async function listWrittenBackups(db: Database): Promise<WrittenBackup[]> {
+  await db.execAsync(ENSURE_FILES_SQL);
+  return db.getAllAsync<WrittenBackup>('SELECT uri, date, written_at FROM app_backup_files');
+}
+
+export async function rememberWrittenBackup(db: Database, file: WrittenBackup): Promise<void> {
+  await db.execAsync(ENSURE_FILES_SQL);
+  await db.runAsync(
+    `INSERT INTO app_backup_files (uri, date, written_at) VALUES (?, ?, ?)
+     ON CONFLICT(uri) DO UPDATE SET date = excluded.date, written_at = excluded.written_at`,
+    [file.uri, file.date, file.written_at]
+  );
+}
+
+export async function forgetWrittenBackup(db: Database, uri: string): Promise<void> {
+  await db.execAsync(ENSURE_FILES_SQL);
+  await db.runAsync('DELETE FROM app_backup_files WHERE uri = ?', [uri]);
+}
+
+/** True the first time only: the moment to say a backup file has no password. */
+export async function takeNoPasswordWarning(db: Database): Promise<boolean> {
+  await db.execAsync('CREATE TABLE IF NOT EXISTS app_flags (key TEXT PRIMARY KEY)');
+  const result = await db.runAsync("INSERT OR IGNORE INTO app_flags (key) VALUES ('backup_no_password')");
+  return result.changes > 0;
+}
+
+// ─── Health, for Settings ────────────────────────────────────────────────
+
+export type BackupHealth = {
+  lastSuccessAt: number | null;
+  lastError: string | null;
+  /** Calendar days since the last good backup; null if there has never been one. */
+  daysSince: number | null;
+  /** Android with no folder chosen: nothing is being backed up. */
+  needsFolder: boolean;
+};
+
+export async function getBackupHealth(db: Database, now: Date = new Date()): Promise<BackupHealth> {
+  const state = await getBackupSetupState(db);
+  const day = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  return {
+    lastSuccessAt: state.lastBackupAt,
+    lastError: state.lastBackupError,
+    daysSince:
+      state.lastBackupAt === null ? null : Math.max(0, Math.round((day(now) - day(new Date(state.lastBackupAt))) / 86_400_000)),
+    needsFolder: state.requiresFolderSelection && !state.folderUri,
+  };
+}
+
+/** The one line shown on the Backup row. */
+export function describeBackupHealth(health: BackupHealth): string {
+  if (health.needsFolder) return 'Not set up. Nothing is backed up yet';
+  if (health.lastError) return 'The last backup didn’t work';
+  if (health.daysSince === null) return 'Never backed up';
+  if (health.daysSince === 0) return 'Backed up today';
+  if (health.daysSince === 1) return 'Backed up yesterday';
+  return `Last backed up ${health.daysSince} days ago`;
+}
+
 /** Test-only: forget the "table ensured" cache. */
 export function resetBackupLocationForTesting(): void {
   ensuredTable = false;

@@ -1,22 +1,16 @@
 // ═══════════════════════════════════════════════════════════════════════
-// PotLogServingScreen — PRD §7.5: "Every serving after: tap pot -> weigh
-// bowl -> done." Task brief's central complaint this screen exists to
-// fix, in the user's own words: "I've also bought a scale and usually
-// weigh the whole thing (sometimes with the plate weight, sometimes
-// without)."
+// PotLogServingScreen — log from a pot by PORTION or by WEIGHT.
 //
-// Two weighing modes, always one tap to switch between, and the active
-// one is ALWAYS stated in a single un-missable line above the number pad
-// — never a silent default, because a silently-unsubtracted 250g plate is
-// roughly a 300 kcal error on a rice dish, invisible and repeated every
-// serving:
-//   - "Tared to zero"  — the scale was zeroed with the empty bowl on it,
-//                         so the typed number IS the food's net weight.
-//   - "Using a container" — the scale shows bowl+food together; pick a
-//                         saved container (one tap, remembered from last
-//                         time — task brief: "Remember commonly used
-//                         container weights for one-tap reuse") or type a
-//                         one-off tare weight, and the app subtracts it.
+// Portion (¼, ½, a serving, what's left) needs no scale and no cooked weight:
+// the pot's calories are known from its ingredients. Weigh is for people with
+// scales, and needs the pot's cooked weight once. The last-used way is
+// remembered; an unweighed pot always opens on Portion, so weighing is never
+// in the way.
+//
+// Within Weigh there are two readings, and the active one is stated above the
+// number — a silently-unsubtracted plate is roughly a 300 kcal error:
+//   - "Food only"      — the scale was zeroed with the empty bowl on it.
+//   - "With container" — the scale shows bowl+food; the container comes off.
 //
 // All the actual gross-minus-tare arithmetic lives in
 // src/lib/potActions.ts's pure, unit-tested `computeNetServingGrams` /
@@ -65,7 +59,7 @@
 // place; only the UI affordance was removed.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -79,7 +73,7 @@ import {
   View,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
@@ -112,6 +106,10 @@ import {
   reopenPot,
   duplicatePotForCookAgain,
   potRemainingStatus,
+  logPotPortion,
+  cookedWeightProblem,
+  containerTareProblem,
+  restoreContainer,
   FAT_PLAUSIBILITY_NOTE,
   type ServingWeighMode,
 } from '../lib/potActions';
@@ -123,7 +121,16 @@ import { runServingPhotoAdjust } from '../lib/ai/runs';
 import { downsizedBase64 } from '../lib/ai/imagePrep';
 import type { ServingPhotoAdjustment } from '../lib/ai/schema';
 import { describeAiFailure } from '../lib/captureJobs/jobReducer';
-import { Button, Pill } from '../components/ui';
+import { Button, InfoButton, Pill } from '../components/ui';
+import { PortionPicker } from '../components/pot/PortionPicker';
+import { getPotLogMode, setPotLogMode, type PotLogMode } from '../lib/potPortion';
+import { PotTitleBar, type PotMenuItem } from '../components/pot/PotMenu';
+import { useAiConsent } from '../components/AiConsent';
+import { runAction } from '../lib/runAction';
+import { showToast } from '../lib/toast';
+import { useSingleFlight } from '../lib/useSingleFlight';
+import { useToday } from '../lib/useToday';
+import { formatGrams, formatKcal } from '../lib/format';
 import { confidenceLabel, formatPhotoScale } from '../lib/confidenceLabels';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'PotLogServing'>;
@@ -137,6 +144,10 @@ export function PotLogServingScreen() {
   // row has to clear the Android navigation bar / iOS home indicator —
   // spacing.xl alone is a guess that happens to be right on one device.
   const insets = useSafeAreaInsets();
+  const once = useSingleFlight();
+  const { ensureConsent, consentSheet } = useAiConsent();
+  // Re-renders at midnight, so "today" below is never yesterday's.
+  useToday();
 
   // Backfill fix (owner report: "I forgot to log a meal yesterday") — the
   // day this serving lands on, handed in by FoodsScreen's own date
@@ -157,7 +168,16 @@ export function PotLogServingScreen() {
 
   const [pot, setPot] = useState<PotRow | null>(null);
   const [containers, setContainers] = useState<PotContainerRow[]>([]);
+  const [loadProblem, setLoadProblem] = useState<string | null>(null);
+  // A toast would sit behind this sheet, so Undo lives on the screen itself.
+  const [removedContainer, setRemovedContainer] = useState<PotContainerRow | null>(null);
+  const [containerError, setContainerError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [mode, setMode] = useState<ServingWeighMode>('tared');
+  const [logMode, setLogMode] = useState<PotLogMode>('portion');
+  const [fraction, setFraction] = useState<number | null>(null);
+  // The remembered mode and the default portion are applied once, not on every refocus.
+  const started = useRef(false);
   const [selectedContainerId, setSelectedContainerId] = useState<string | null>(null);
   const [manualTareText, setManualTareText] = useState('');
   const [scaleReadingText, setScaleReadingText] = useState('');
@@ -237,6 +257,8 @@ export function PotLogServingScreen() {
   const [photoScale, setPhotoScale] = useState<number | null>(null);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
+  // Bumped whenever the weighed amount changes: a reply for an older portion is dropped.
+  const photoRequest = useRef(0);
   // Optional typed context for the serving photo ("mostly chicken, picked the
   // peas out"). Typed BEFORE the shot — the OS camera app takes the picture and
   // hands straight back, so there is no review step to hang it on, and adding
@@ -248,29 +270,45 @@ export function PotLogServingScreen() {
     setContainers(await potRepo.getContainers(db));
   }, []);
 
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const db = await getDatabase();
-      const [row, savedContainers, dismissed] = await Promise.all([
-        potRepo.getPot(db, potId),
-        potRepo.getContainers(db),
-        isFatPlausibilityNoteDismissed(db, potId),
-      ]);
-      if (cancelled) return;
-      setPot(row);
-      setContainers(savedContainers);
-      setFatNoteDismissed(dismissed);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [potId]);
+  // On every focus, not just the first: coming back from Edit must show the
+  // edited pot, not the one that was here before.
+  useFocusEffect(
+    useCallback(() => {
+      let cancelled = false;
+      void (async () => {
+        try {
+          const db = await getDatabase();
+          const [row, savedContainers, dismissed, lastMode] = await Promise.all([
+            potRepo.getPot(db, potId),
+            potRepo.getContainers(db),
+            isFatPlausibilityNoteDismissed(db, potId),
+            getPotLogMode(db),
+          ]);
+          if (cancelled) return;
+          if (row && !started.current) {
+            started.current = true;
+            // An unweighed pot opens on Portion: weighing is never in the way.
+            setLogMode(isWeighedPot(row) ? lastMode : 'portion');
+            if (row.servings) setFraction(Math.min(1, 1 / row.servings));
+          }
+          setPot(row);
+          setContainers(savedContainers);
+          setFatNoteDismissed(dismissed);
+          setLoadProblem(row ? null : 'This pot is no longer here.');
+        } catch (e) {
+          console.error('[PotLogServing] load', e);
+          if (!cancelled) setLoadProblem('Couldn’t open this pot. Please try again.');
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }, [potId])
+  );
 
   const handleDismissFatNote = async () => {
     setFatNoteDismissed(true); // optimistic — this is a low-stakes preference, not worth a loading state
-    const db = await getDatabase();
-    await dismissFatPlausibilityNote(db, potId);
+    await runAction('dismiss that note', async () => dismissFatPlausibilityNote(await getDatabase(), potId));
   };
 
   const parsedCookedWeight = parseRequiredNumber(cookedWeightText);
@@ -294,7 +332,13 @@ export function PotLogServingScreen() {
   const cookedWeighResult = parsedCookedWeight.valid
     ? computeNetServingGrams('container', parsedCookedWeight.value, cookedVesselTareG)
     : null;
-  const canSetCookedWeight = pot !== null && !settingWeight && cookedWeighResult?.ok === true;
+  const cookedProblem =
+    pot !== null && cookedWeighResult?.ok === true
+      ? cookedWeightProblem(potIngredientTotals(pot).kcal, cookedWeighResult.netGrams)
+      : null;
+  const cookedTareProblem = cookedVesselTareG > 0 && !selectedCookedVessel ? containerTareProblem(cookedVesselTareG) : null;
+  const canSetCookedWeight =
+    pot !== null && !settingWeight && cookedWeighResult?.ok === true && cookedProblem === null && cookedTareProblem === null;
   // Mirrors `showSaveContainerOffer` below: a typed-but-unsaved vessel is
   // offered the same one-tap save, so the bowl you weigh a batch in once
   // doesn't have to be given a name at the exact moment you're mid-cook —
@@ -302,35 +346,27 @@ export function PotLogServingScreen() {
   const showSaveCookedVesselOffer =
     !selectedCookedVessel && parsedCookedTare.valid && parsedCookedTare.value > 0;
 
-  const handleSetCookedWeight = async () => {
-    if (!canSetCookedWeight || !pot || !cookedWeighResult?.ok) return;
-    setSettingWeight(true);
-    try {
-      const db = await getDatabase();
-
-      // Persist a freshly-typed, not-yet-saved vessel before the weight
-      // write — same ordering and reasoning as `handleLog`'s container
-      // branch: the save is the user's explicit act (they typed a name),
-      // and doing it first means the tare is a saved fact rather than a
-      // number that only ever existed inside this one subtraction.
-      if (showSaveCookedVesselOffer && saveCookedVesselName.trim().length > 0) {
-        await saveContainer(db, saveCookedVesselName.trim(), parsedCookedTare.value as number);
-      }
-
-      // The NET weight is what the pot stores — it is the food's weight, and
-      // the vessel is not food. Storing the raw scale reading here instead
-      // would make every future serving's kcal_per_g wrong by the vessel's
-      // share of the batch.
-      const updated = await setPotCookedWeight(db, pot.id, cookedWeighResult.netGrams);
-      setPot(updated);
-      setCookedWeightText('');
-      setCookedManualTareText('');
-      setSaveCookedVesselName('');
-      await refreshContainers();
-    } finally {
+  const handleSetCookedWeight = () =>
+    once('weight', async () => {
+      if (!canSetCookedWeight || !pot || !cookedWeighResult?.ok) return;
+      setSettingWeight(true);
+      setActionError(null);
+      const ok = await runAction('save that weight', async () => {
+        const db = await getDatabase();
+        // Save a newly typed container first, so naming it is never lost.
+        if (showSaveCookedVesselOffer && saveCookedVesselName.trim().length > 0) {
+          await saveContainer(db, saveCookedVesselName.trim(), parsedCookedTare.value as number);
+        }
+        // The NET weight: the container is not food.
+        setPot(await setPotCookedWeight(db, pot.id, cookedWeighResult.netGrams));
+        setCookedWeightText('');
+        setCookedManualTareText('');
+        setSaveCookedVesselName('');
+        await refreshContainers();
+      });
+      if (!ok) setActionError('Couldn’t save that weight. Please try again.');
       setSettingWeight(false);
-    }
-  };
+    });
 
   /**
    * "I've finished this pot" (task brief: explicit action, never an
@@ -338,30 +374,21 @@ export function PotLogServingScreen() {
    * can be finished with food still left in it (moving on to a new
    * dish) exactly as validly as one that's genuinely empty.
    */
-  const handleFinishPot = async () => {
-    if (!pot || potActionBusy) return;
-    setPotActionBusy(true);
-    try {
-      const db = await getDatabase();
-      const updated = await finishPot(db, pot.id);
-      setPot(updated);
-    } finally {
+  const potAction = (what: string, action: () => Promise<void>) =>
+    once('pot', async () => {
+      setPotActionBusy(true);
+      setActionError(null);
+      const ok = await runAction(what, action);
+      if (!ok) setActionError(`Couldn’t ${what}. Please try again.`);
       setPotActionBusy(false);
-    }
-  };
+    });
 
-  /** The explicit reverse — "there's actually more in this" / picking a finished pot back up. */
-  const handleReopenPot = async () => {
-    if (!pot || potActionBusy) return;
-    setPotActionBusy(true);
-    try {
-      const db = await getDatabase();
-      const updated = await reopenPot(db, pot.id);
-      setPot(updated);
-    } finally {
-      setPotActionBusy(false);
-    }
-  };
+  /** Finishing is a choice, never inferred from the grams left. "Reopen" undoes it. */
+  const handleFinishPot = () =>
+    pot && potAction('finish this pot', async () => setPot(await finishPot(await getDatabase(), pot.id)));
+
+  const handleReopenPot = () =>
+    pot && potAction('reopen this pot', async () => setPot(await reopenPot(await getDatabase(), pot.id)));
 
   /**
    * "Cook this again" (task brief: "an old pot is a recipe... the single
@@ -372,21 +399,13 @@ export function PotLogServingScreen() {
    * Never touches this (the source) pot or anything already logged
    * against it.
    */
-  const handleCookAgain = async () => {
-    if (!pot || potActionBusy) return;
-    setPotActionBusy(true);
-    try {
-      const db = await getDatabase();
-      const created = await duplicatePotForCookAgain(db, pot.id);
-      // Carries the day through: if the user was backfilling onto a past
-      // date, "cook this again" is just as likely to be a backfill, and
-      // silently snapping the new pot back to today would be the same
-      // wrong-day trap this param exists to close.
+  const handleCookAgain = () =>
+    pot &&
+    potAction('start a new batch', async () => {
+      const created = await duplicatePotForCookAgain(await getDatabase(), pot.id);
+      // Keeps the day: a new batch from a past day is a backfill too.
       navigation.replace('PotLogServing', { potId: created.id, date: route.params.date });
-    } finally {
-      setPotActionBusy(false);
-    }
-  };
+    });
 
   /**
    * "Delete pot" (task brief, the owner's own words: "make sure I have the
@@ -397,55 +416,70 @@ export function PotLogServingScreen() {
    * a generic "are you sure?". `countPotServings` is read fresh right
    * before asking, so the number in the dialog is never stale.
    */
-  const handleDeletePot = async () => {
-    if (!pot || potActionBusy) return;
-    const db = await getDatabase();
-    const servingCount = await countPotServings(db, pot.id);
-    const keepsMessage =
-      servingCount > 0
-        ? `The ${servingCount} serving${servingCount === 1 ? '' : 's'} you already logged from it stay in your diary — deleting the pot never changes what you ate. This can't be undone.`
-        : "Nothing has been logged from it yet, so there's nothing else to keep. This can't be undone.";
-    Alert.alert('Delete this pot?', keepsMessage, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: () => {
-          void (async () => {
-            setPotActionBusy(true);
-            try {
+  const handleDeletePot = () =>
+    pot &&
+    potAction('delete this pot', async () => {
+      const db = await getDatabase();
+      const servingCount = await countPotServings(db, pot.id);
+      const message =
+        servingCount > 0
+          ? `The ${servingCount} serving${servingCount === 1 ? '' : 's'} you logged from it stay in your food log. The pot can’t be brought back.`
+          : 'Nothing has been logged from it. The pot can’t be brought back.';
+      Alert.alert(`Delete “${pot.name}”?`, message, [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          onPress: () =>
+            void potAction('delete this pot', async () => {
               await deletePot(db, pot.id);
               navigation.goBack();
-            } finally {
-              setPotActionBusy(false);
-            }
-          })();
+              showToast('Pot deleted');
+            }),
         },
-      },
-    ]);
-  };
+      ]);
+    });
 
   const startRenameContainer = (c: PotContainerRow) => {
     setRenamingContainerId(c.id);
     setRenameText(c.name);
   };
 
-  const commitRenameContainer = async () => {
-    if (!renamingContainerId || renameText.trim().length === 0) return;
-    const db = await getDatabase();
-    await renameContainer(db, renamingContainerId, renameText.trim());
-    setRenamingContainerId(null);
-    setRenameText('');
-    await refreshContainers();
-  };
+  const commitRenameContainer = () =>
+    once('container', async () => {
+      if (!renamingContainerId || renameText.trim().length === 0) return;
+      setContainerError(null);
+      const ok = await runAction('rename that container', async () => {
+        await renameContainer(await getDatabase(), renamingContainerId, renameText.trim());
+        setRenamingContainerId(null);
+        setRenameText('');
+        await refreshContainers();
+      });
+      if (!ok) setContainerError('Couldn’t rename that container. Please try again.');
+    });
 
-  const handleDeleteContainer = async (id: string) => {
-    const db = await getDatabase();
-    await deleteContainer(db, id);
-    if (selectedContainerId === id) setSelectedContainerId(null);
-    if (renamingContainerId === id) setRenamingContainerId(null);
-    await refreshContainers();
-  };
+  const handleDeleteContainer = (container: PotContainerRow) =>
+    once('container', async () => {
+      setContainerError(null);
+      const ok = await runAction('remove that container', async () => {
+        await deleteContainer(await getDatabase(), container.id);
+        if (selectedContainerId === container.id) setSelectedContainerId(null);
+        if (renamingContainerId === container.id) setRenamingContainerId(null);
+        setRemovedContainer(container);
+        await refreshContainers();
+      });
+      if (!ok) setContainerError('Couldn’t remove that container. Please try again.');
+    });
+
+  const handleUndoRemove = () =>
+    once('container', async () => {
+      if (!removedContainer) return;
+      const ok = await runAction('bring that container back', async () => {
+        await restoreContainer(await getDatabase(), removedContainer);
+        setRemovedContainer(null);
+        await refreshContainers();
+      });
+      if (!ok) setContainerError('Couldn’t bring that container back. Please try again.');
+    });
 
   const selectedContainer = containers.find((c) => c.id === selectedContainerId) ?? null;
   const parsedManualTare = parseRequiredNumber(manualTareText);
@@ -463,6 +497,7 @@ export function PotLogServingScreen() {
   // used container weights for one-tap reuse") — but never forced; a
   // one-off container never needs a name.
   const showSaveContainerOffer = mode === 'container' && !selectedContainer && parsedManualTare.valid && parsedManualTare.value > 0;
+  const tareProblem = showSaveContainerOffer ? containerTareProblem(parsedManualTare.value as number) : null;
 
   // A photo adjustment is judged against ONE serving's size. Change the
   // reading — a different plate, a different mode, a different bowl tare —
@@ -473,6 +508,8 @@ export function PotLogServingScreen() {
   // proposal the instant it was shown.
   const netGramsForPhoto = weighResult?.ok ? weighResult.netGrams : null;
   useEffect(() => {
+    photoRequest.current += 1;
+    setPhotoBusy(false);
     setPhotoAdjustment(null);
     setPhotoScale(null);
     setPhotoError(null);
@@ -486,89 +523,131 @@ export function PotLogServingScreen() {
   // the "weigh this pot first" capture UI instead of the scale-a-serving
   // form in that case, so this is mostly a defensive belt-and-braces
   // check rather than something the user can actually hit.
-  const canLog = pot !== null && pot.total_weight_g !== null && !saving && weighResult?.ok === true;
+  const canLog = pot !== null && pot.total_weight_g !== null && !saving && weighResult?.ok === true && tareProblem === null;
 
   const switchMode = (next: ServingWeighMode) => {
     setMode(next);
     setErrorMessage(null);
   };
 
-  const handleLog = async () => {
-    if (!canLog || !pot || !weighResult?.ok) return;
-    setSaving(true);
-    setErrorMessage(null);
-    try {
-      const db = await getDatabase();
+  const writeServing = () =>
+    once('log', async () => {
+      if (!canLog || !pot || !weighResult?.ok) return;
+      setSaving(true);
+      setErrorMessage(null);
+      const ok = await runAction('log this serving', async () => {
+        const db = await getDatabase();
 
-      // Persist a freshly-typed, not-yet-saved container weight if the
-      // user named it — done BEFORE logging so the fresh container's id
-      // can be threaded through for the use_count bump on this very
-      // serving, exactly as if they had picked a saved one from the start.
-      let containerId = selectedContainer?.id;
-      if (mode === 'container' && !containerId && showSaveContainerOffer && saveContainerName.trim().length > 0) {
-        const created = await saveContainer(db, saveContainerName.trim(), parsedManualTare.value as number);
-        containerId = created.id;
-      }
+        // Save a newly named container before logging, so this serving counts towards it.
+        let containerId = selectedContainer?.id;
+        if (mode === 'container' && !containerId && showSaveContainerOffer && saveContainerName.trim().length > 0) {
+          const created = await saveContainer(db, saveContainerName.trim(), parsedManualTare.value as number);
+          containerId = created.id;
+          // Selected now, so a retry after a failure doesn't save it twice.
+          await refreshContainers();
+          setSelectedContainerId(created.id);
+        }
 
-      const result = await logPotServing(db, {
-        potId: pot.id,
-        date,
-        mode,
-        scaleReadingG: parsedScaleReading.value as number,
-        containerTareG: mode === 'container' ? containerTareG : undefined,
-        containerId,
-        mealType,
-        // `null` (the default, and what "Keep" returns to) means the pot's
-        // own average is logged, i.e. exactly today's behaviour. Only an
-        // explicit tap on "Use …" puts a number here.
-        photoScale,
+        const result = await logPotServing(db, {
+          potId: pot.id,
+          date,
+          mode,
+          scaleReadingG: parsedScaleReading.value as number,
+          containerTareG: mode === 'container' ? containerTareG : undefined,
+          containerId,
+          mealType,
+          photoScale,
+        });
+
+        if (!result.ok) {
+          setErrorMessage(
+            result.reason === 'net_not_positive'
+              ? 'The container weighs as much as the scale reading, or more. Check both numbers.'
+              : result.reason === 'needs_cooked_weight'
+                ? 'This pot needs a cooked weight first.'
+                : 'Enter a scale reading above zero.'
+          );
+          return;
+        }
+
+        await setPotLogMode(db, 'weigh');
+        navigation.goBack();
+        showToast(`Logged ${formatKcal(result.entry.kcal)}`);
       });
-
-      if (!result.ok) {
-        setErrorMessage(
-          result.reason === 'net_not_positive'
-            ? "That container's weight is more than (or equal to) the scale reading — check the numbers."
-            : result.reason === 'needs_cooked_weight'
-              ? 'This pot needs a cooked weight before a serving can be valued — set one above.'
-              : 'Enter a scale reading greater than zero.'
-        );
-        return;
-      }
-
-      navigation.goBack();
-    } finally {
+      if (!ok) setErrorMessage('Couldn’t log this serving. Please try again.');
       setSaving(false);
+    });
+
+  const handleLog = () => {
+    if (!canLog || !pot || !weighResult?.ok) return;
+    // Not a refusal: more than the whole pot is almost always a typo.
+    if (pot.total_weight_g !== null && weighResult.netGrams > pot.total_weight_g) {
+      Alert.alert(
+        'More than the whole pot?',
+        `This serving is ${formatGrams(weighResult.netGrams)}. The pot weighed ${formatGrams(pot.total_weight_g)} cooked.`,
+        [
+          { text: 'Check the number', style: 'cancel' },
+          { text: 'Log it anyway', onPress: () => void writeServing() },
+        ]
+      );
+      return;
+    }
+    void writeServing();
+  };
+
+  const handleLogPortion = () =>
+    once('log', async () => {
+      if (!pot || fraction === null || saving) return;
+      setSaving(true);
+      setErrorMessage(null);
+      const ok = await runAction('log this serving', async () => {
+        const db = await getDatabase();
+        const { entry } = await logPotPortion(db, { potId: pot.id, date, fraction, mealType });
+        await setPotLogMode(db, 'portion');
+        navigation.goBack();
+        showToast(`Logged ${formatKcal(entry.kcal)}`);
+      });
+      if (!ok) setErrorMessage('Couldn’t log this serving. Please try again.');
+      setSaving(false);
+    });
+
+  if (!pot || loadProblem) {
+    return (
+      <View style={[styles.screen, styles.content]}>
+        {loadProblem && (
+          <>
+            <Text style={styles.needsWeightNotice}>{loadProblem}</Text>
+            <Button label="Close" variant="secondary" onPress={() => navigation.goBack()} />
+          </>
+        )}
+      </View>
+    );
+  }
+
+  const confidenceSummary = potConfidenceSummary(pot);
+
+  const openShare = () => {
+    try {
+      setShareCode(encodePotCode(pot));
+      setShareError(null);
+    } catch (e) {
+      setShareCode(null);
+      setShareError(e instanceof Error ? e.message : 'Couldn’t make a code for this pot.');
     }
   };
 
-  if (!pot) return <View style={styles.screen} />;
-
-  const confidenceSummary = potConfidenceSummary(pot);
-  const editLink = (
-    <Button label="Edit" variant="ghost" size="sm" onPress={() => navigation.navigate('PotCreate', { potId: pot.id })} accessibilityHint="Edit this pot" />
-  );
-
-  // Share (src/lib/potShare.ts): encodes the recipe — name, cooked
-  // weight, ingredients — so the same batch doesn't have to be typed in
-  // twice on a second phone. Offered on every branch below, including a
-  // FINISHED pot: this app already treats an archived pot as a recipe
-  // worth cooking again (see potRepo.ts's header), and handing that
-  // recipe to the person you cook it with is exactly the same intent.
-  const shareLink = (
-    <Button
-      label="Share"
-      variant="ghost"
-      size="sm"
-      onPress={() => {
-        try {
-          setShareCode(encodePotCode(pot));
-          setShareError(null);
-        } catch (e) {
-          setShareCode(null);
-          setShareError(e instanceof Error ? e.message : String(e));
-        }
-      }}
-    />
+  const menuItems: PotMenuItem[] = [
+    { label: 'Edit pot', onPress: () => navigation.navigate('PotCreate', { potId: pot.id }) },
+    { label: 'Share pot', onPress: openShare },
+    ...(pot.is_active ? [{ label: 'Finish pot', onPress: () => void handleFinishPot() }] : []),
+    { label: 'Start a new pot', onPress: () => navigation.replace('PotCreate') },
+    { label: 'Delete pot', onPress: () => void handleDeletePot() },
+  ];
+  const titleBar = (
+    <>
+      <PotTitleBar title={pot.name} items={menuItems} />
+      {actionError && <Text style={styles.errorText}>{actionError}</Text>}
+    </>
   );
 
   // The share sheet itself — the code, plainly selectable, plus the OS
@@ -622,7 +701,7 @@ export function PotLogServingScreen() {
           ) : (
             <>
               <Text style={styles.shareHint}>
-                Send this to the other phone. They open Foods → Import pot and paste it in.
+                On the other phone: Foods → Import pot, then paste this.
               </Text>
               <ScrollView style={styles.shareCodeBox} nestedScrollEnabled>
                 <Text style={styles.shareCode} selectable>
@@ -638,9 +717,7 @@ export function PotLogServingScreen() {
                 fullWidth
                 onPress={() => {
                   if (shareCode) {
-                    // Fire-and-forget: the share sheet resolving to
-                    // "dismissed" is not an error worth surfacing.
-                    void Share.share({ message: shareCode });
+                    void runAction('share this pot', () => Share.share({ message: shareCode }));
                   }
                 }}
               />
@@ -660,16 +737,6 @@ export function PotLogServingScreen() {
     </Modal>
   );
 
-  // "Delete pot" (task brief: "make sure I have the option to remove
-  // pots") — available regardless of active/finished state, same as Edit.
-  // Quiet, full-width, bottom-of-screen text link, matching
-  // WorkoutSessionScreen's "Delete session" exactly (PRD §10: no red, no
-  // guilt — severity is carried by the confirmation copy in
-  // handleDeletePot, never by colour).
-  const deleteLink = (
-    <Button label="Delete pot" variant="ghost" onPress={() => void handleDeletePot()} disabled={potActionBusy} fullWidth style={styles.deletePotButton} />
-  );
-
   // Task brief: "an archived pot is a recipe... reachable and reopenable."
   // A finished pot no longer disappears from the app — it lands here with
   // its own view: the batch's own numbers (honest whether or not there was
@@ -682,50 +749,29 @@ export function PotLogServingScreen() {
     return (
       <KeyboardAvoidingView style={styles.screen} behavior={MODAL_KEYBOARD_BEHAVIOR}>
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
-          <View style={styles.titleRow}>
-            <Text style={styles.title}>{pot.name}</Text>
-            <View style={styles.titleLinks}>
-              {editLink}
-              {shareLink}
-            </View>
-          </View>
+          {titleBar}
           {shareModal}
           <Text style={styles.subtitle}>
-            Finished{pot.remaining_g !== null ? ` · ${remaining.label} when it was finished` : ''}
+            Finished · {remaining.label}
             {pot.kcal_per_g !== null ? ` · ${pot.kcal_per_g.toFixed(2)} kcal/g` : ''}
           </Text>
           {totals.kcal > 0 && (
             <Text style={styles.subtitle}>
-              Batch total: {Math.round(totals.kcal)} kcal · P{Math.round(totals.protein_g)} C{Math.round(totals.carbs_g)} F
-              {Math.round(totals.fat_g)}
+              Whole pot: {formatKcal(totals.kcal)} · protein {Math.round(totals.protein_g)} g · carbs{' '}
+              {Math.round(totals.carbs_g)} g · fat {Math.round(totals.fat_g)} g
             </Text>
           )}
           {confidenceSummary.totalKcal > 0 && <Text style={styles.confidenceSummary}>{formatPotConfidence(confidenceSummary)}</Text>}
 
-          <Text style={styles.needsWeightNotice}>
-            This pot is finished, but it&apos;s still here — nothing about it was deleted. Reopen it if there&apos;s
-            actually more left, or cook the same recipe again with a fresh batch.
-          </Text>
-
           <View style={styles.stackedActions}>
             <Button label="Cook this again" onPress={() => void handleCookAgain()} disabled={potActionBusy} fullWidth />
             <Button label="Reopen this pot" variant="secondary" onPress={() => void handleReopenPot()} disabled={potActionBusy} fullWidth />
-            <Button label="Back" variant="ghost" onPress={() => navigation.goBack()} fullWidth />
+            <Button label="Close" variant="ghost" onPress={() => navigation.goBack()} fullWidth />
           </View>
-
-          {deleteLink}
         </ScrollView>
       </KeyboardAvoidingView>
     );
   }
-
-  // Reaching this point means `pot.is_active` — the archived branch above
-  // already returned otherwise. "Finish this pot" is offered from here on
-  // regardless of whether it's been weighed yet or how much is left
-  // (task brief: an explicit action, never inferred from remaining_g).
-  const finishLink = (
-    <Button label="Finish" variant="ghost" size="sm" onPress={() => void handleFinishPot()} disabled={potActionBusy} accessibilityHint="Finish this pot" />
-  );
 
   // Task brief #1: "Capture the cooked weight at first serve if it's
   // missing — that's when the user is already holding a scale." A pot
@@ -733,43 +779,22 @@ export function PotLogServingScreen() {
   // nothing to value a scale reading against — show the totals honestly
   // (never a fabricated/zero kcal/g) and ask for the one number needed,
   // instead of the normal weigh-a-serving form.
-  if (!isWeighedPot(pot)) {
-    const totals = potIngredientTotals(pot);
-    return (
-      <KeyboardAvoidingView style={styles.screen} behavior={MODAL_KEYBOARD_BEHAVIOR}>
-        <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
-          <View style={styles.titleRow}>
-            <Text style={styles.title}>{pot.name}</Text>
-            <View style={styles.titleLinks}>
-              {editLink}
-              {shareLink}
-              {finishLink}
-            </View>
-          </View>
-          {shareModal}
-          {totals.kcal > 0 && (
-            <Text style={styles.subtitle}>
-              Batch total: {Math.round(totals.kcal)} kcal · P{Math.round(totals.protein_g)} C{Math.round(totals.carbs_g)} F
-              {Math.round(totals.fat_g)}
-            </Text>
-          )}
-          {confidenceSummary.totalKcal > 0 && <Text style={styles.confidenceSummary}>{formatPotConfidence(confidenceSummary)}</Text>}
+  const weighed = isWeighedPot(pot) ? pot : null;
+  const totals = potIngredientTotals(pot);
 
-          <Text style={styles.needsWeightNotice}>
-            This pot hasn&apos;t been weighed yet — servings can&apos;t be valued until it is. Weigh the whole pot now
-            (you&apos;re already holding the scale) to log a serving.
-          </Text>
-          {/* Vessel picker (owner request: save dish weights once, then
-              "automatically remove them from the finished pot weight").
-              "None" is the first chip and the default, because a scale
-              tared to zero — or a pot weighed straight onto the scale —
-              must never be made to look like it needs a saved vessel. */}
+  // Only inside Weigh: Portion needs none of this.
+  const weightSetup = weighed ? null : (
+    <>
+      <Text style={styles.needsWeightNotice}>To log by weight, weigh the cooked pot once. Portion works without it.</Text>
           {containers.length > 0 && (
             <>
-              <Text style={styles.label}>Weighing it in a dish or vessel?</Text>
+              <View style={styles.labelRow}>
+                <Text style={styles.label}>Weighing it in a container?</Text>
+                <InfoButton id="containers" />
+              </View>
               <View style={styles.containerChipRow}>
                 <Pill
-                  label="None — tared to zero"
+                  label="No container"
                   selected={cookedVesselTareG === 0}
                   onPress={() => {
                     setCookedVesselId(null);
@@ -793,7 +818,7 @@ export function PotLogServingScreen() {
 
           {!selectedCookedVessel && (
             <>
-              <Text style={styles.label}>Vessel weight (empty, grams)</Text>
+              <Text style={styles.label}>Empty container weight, g (leave at 0 if none)</Text>
               <TextInput
                 style={[styles.textInput, numeric]}
                 value={cookedManualTareText}
@@ -804,11 +829,11 @@ export function PotLogServingScreen() {
                 keyboardType="decimal-pad"
                 placeholder="0"
                 placeholderTextColor={colors.textTertiary}
-                accessibilityLabel="Empty vessel weight in grams"
+                accessibilityLabel="Empty container weight in grams"
               />
               {showSaveCookedVesselOffer && (
                 <>
-                  <Text style={styles.hintSmall}>Save this vessel for one-tap reuse next time (optional)</Text>
+                  <Text style={styles.hintSmall}>Name it to save it for next time (optional)</Text>
                   <TextInput
                     style={styles.textInput}
                     value={saveCookedVesselName}
@@ -816,14 +841,14 @@ export function PotLogServingScreen() {
                     placeholder="e.g. Large glass bowl"
                     placeholderTextColor={colors.textTertiary}
                     maxLength={60}
-                    accessibilityLabel="Vessel name"
+                    accessibilityLabel="Container name"
                   />
                 </>
               )}
             </>
           )}
 
-          <Text style={styles.label}>{cookedVesselTareG > 0 ? 'Scale reading — vessel + food (g)' : 'Cooked weight (g)'}</Text>
+          <Text style={styles.label}>{cookedVesselTareG > 0 ? 'Scale reading: container and food (g)' : 'Cooked weight, food only (g)'}</Text>
           <View style={styles.inputRow}>
             <TextInput
               style={styles.input}
@@ -832,7 +857,7 @@ export function PotLogServingScreen() {
               keyboardType="decimal-pad"
               placeholder="0"
               placeholderTextColor={colors.textTertiary}
-              autoFocus
+              accessibilityLabel={cookedVesselTareG > 0 ? 'Scale reading, container and food, in grams' : 'Cooked weight in grams'}
             />
             <Text style={styles.unit}>g</Text>
           </View>
@@ -843,44 +868,38 @@ export function PotLogServingScreen() {
               it is never a row of placeholders. */}
           {cookedVesselTareG > 0 && parsedCookedWeight.valid && cookedWeighResult?.ok && (
             <Text style={styles.netGramsText}>
-              Scale reads {Math.round(parsedCookedWeight.value)} g − Vessel {Math.round(cookedVesselTareG)} g = Cooked
-              food {Math.round(cookedWeighResult.netGrams)} g
+              {formatGrams(parsedCookedWeight.value)} − container {formatGrams(cookedVesselTareG)} ={' '}
+              {formatGrams(cookedWeighResult.netGrams)} of food
             </Text>
           )}
           {cookedVesselTareG > 0 && cookedWeighResult !== null && !cookedWeighResult.ok && (
             <Text style={styles.errorText}>
-              That vessel weighs more than (or the same as) the scale reading — check the two numbers.
+              The container weighs as much as the scale reading, or more. Check both numbers.
             </Text>
           )}
+          {(cookedProblem ?? cookedTareProblem) && <Text style={styles.errorText}>{cookedProblem ?? cookedTareProblem}</Text>}
 
-          <View style={styles.actions}>
-            <Button label="Cancel" variant="ghost" onPress={() => navigation.goBack()} />
-            <Button
-              label="Save weight"
-              onPress={() => void handleSetCookedWeight()}
-              disabled={!canSetCookedWeight}
-              loading={settingWeight}
-              style={styles.saveButton}
-            />
-          </View>
-
-          {deleteLink}
-        </ScrollView>
-      </KeyboardAvoidingView>
-    );
-  }
+          <Button
+            label="Save weight"
+            onPress={() => void handleSetCookedWeight()}
+            disabled={!canSetCookedWeight}
+            loading={settingWeight}
+            style={styles.weightButton}
+          />
+    </>
+  );
 
   const netGrams = weighResult?.ok ? weighResult.netGrams : null;
   // The pot's own average — the baseline, and the number every "Keep" path
   // below falls back to. Never scaled: it is what the batch measures at.
-  const averageKcal = netGrams !== null ? Math.round(netGrams * pot.kcal_per_g) : null;
+  const averageKcal = netGrams !== null && weighed ? Math.round(netGrams * weighed.kcal_per_g) : null;
   // What actually gets logged. `applyServingPhotoScale` is the same pure
   // function `logPotServing` applies to the stored grams (it clamps and
   // rounds identically), so the figure shown here is the figure written —
   // the preview cannot drift from the write. `null` scale returns the
   // reading untouched, which is the default and every pre-photo case.
   const servedGrams = netGrams !== null ? applyServingPhotoScale(netGrams, photoScale) : null;
-  const servedKcal = servedGrams !== null ? Math.round(servedGrams * pot.kcal_per_g) : null;
+  const servedKcal = servedGrams !== null && weighed ? Math.round(servedGrams * weighed.kcal_per_g) : null;
   // The model's proposal, priced — what "Use …" would put in effect. This
   // is a PREVIEW of a write that has not happened: `photoScale` is still
   // null while it shows, so nothing here is logged until the tap.
@@ -888,7 +907,7 @@ export function PotLogServingScreen() {
     netGrams !== null && photoAdjustment !== null
       ? applyServingPhotoScale(netGrams, photoAdjustment.multiplier)
       : null;
-  const proposedKcal = proposedGrams !== null ? Math.round(proposedGrams * pot.kcal_per_g) : null;
+  const proposedKcal = proposedGrams !== null && weighed ? Math.round(proposedGrams * weighed.kcal_per_g) : null;
 
   /**
    * Take a photo of this portion and ask the model how it differs from the
@@ -906,22 +925,25 @@ export function PotLogServingScreen() {
    * already adds it, so this is not a native change.
    */
   const handlePhotoThisPortion = async () => {
-    if (netGrams === null || photoBusy) return;
+    if (netGrams === null || !weighed || photoBusy) return;
 
     if (!isAiConfigured()) {
       setPhotoError(AI_UNAVAILABLE_MESSAGE);
       return;
     }
 
+    if (!(await ensureConsent())) return;
+
     setPhotoError(null);
     setPhotoAdjustment(null);
     setPhotoScale(null);
+    const request = photoRequest.current;
 
     let assets: ImagePicker.ImagePickerAsset[];
     try {
       const permission = await ImagePicker.requestCameraPermissionsAsync();
       if (!permission.granted) {
-        setPhotoError('Joule needs camera access to photograph this portion. You can still log the weighed amount.');
+        setPhotoError('Camera access is off. Allow it in your phone settings, or just log the weighed amount.');
         return;
       }
       // quality 0.5 — this photo is judged for composition, not read for
@@ -931,7 +953,8 @@ export function PotLogServingScreen() {
       if (shot.canceled) return;
       assets = shot.assets;
     } catch (e) {
-      setPhotoError(e instanceof Error ? e.message : String(e));
+      console.error('[PotLogServing] camera', e);
+      setPhotoError('Couldn’t open the camera. The weighed amount still logs as normal.');
       return;
     }
 
@@ -952,13 +975,14 @@ export function PotLogServingScreen() {
       const result = await runServingPhotoAdjust(base64, {
         potName: pot.name,
         perGram: {
-          kcal: pot.kcal_per_g,
-          protein_g: pot.protein_per_g,
-          carbs_g: pot.carbs_per_g,
-          fat_g: pot.fat_per_g,
+          kcal: weighed.kcal_per_g,
+          protein_g: weighed.protein_per_g,
+          carbs_g: weighed.carbs_per_g,
+          fat_g: weighed.fat_per_g,
         },
         textNote: photoNote.trim() || undefined,
       });
+      if (photoRequest.current !== request) return;
 
       if (!result.ok) {
         // The exhaustive mapper, not a local ternary: a ternary would
@@ -973,8 +997,11 @@ export function PotLogServingScreen() {
       // shown like any other, with its reason. The block below offers
       // Keep, and Keep is the default anyway.
       setPhotoAdjustment(result.adjustment);
+    } catch (e) {
+      console.error('[PotLogServing] portion photo', e);
+      if (photoRequest.current === request) setPhotoError('Couldn’t check that photo. Please try again.');
     } finally {
-      setPhotoBusy(false);
+      if (photoRequest.current === request) setPhotoBusy(false);
     }
   };
   const fatCheck = potFatPlausibility(pot);
@@ -983,20 +1010,17 @@ export function PotLogServingScreen() {
   return (
     <KeyboardAvoidingView style={styles.screen} behavior={MODAL_KEYBOARD_BEHAVIOR}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
-        <View style={styles.titleRow}>
-          <Text style={styles.title}>{pot.name}</Text>
-          <View style={styles.titleLinks}>
-            {editLink}
-            {shareLink}
-            {finishLink}
-          </View>
-        </View>
-          {shareModal}
+        {titleBar}
+        {shareModal}
+        {consentSheet}
         {/* Honest remaining status (task brief: "running low is a state,
             not a cliff" / "show remaining honestly, including 'about
             empty'") — never a bare, precise-looking "0g remaining" for a
             number that was only ever a computed estimate. */}
-        <Text style={styles.subtitle}>{potRemainingStatus(pot).label} · {pot.kcal_per_g.toFixed(2)} kcal/g</Text>
+        <Text style={styles.subtitle}>
+          {potRemainingStatus(pot).label}
+          {weighed ? ` · ${weighed.kcal_per_g.toFixed(2)} kcal/g` : ` · ${formatKcal(totals.kcal)} in the whole pot`}
+        </Text>
         {/* The pot's own honesty (task brief): how much of THIS pot's
             calories are backed by a scanned/database match, right where
             the user is about to trust a serving estimate from it. */}
@@ -1021,23 +1045,37 @@ export function PotLogServingScreen() {
         )}
 
         <View style={styles.modeRow}>
-          <ModeButton label="Tared to zero" active={mode === 'tared'} onPress={() => switchMode('tared')} />
-          <ModeButton label="Using a container" active={mode === 'container'} onPress={() => switchMode('container')} />
+          <ModeButton label="Portion" active={logMode === 'portion'} onPress={() => setLogMode('portion')} />
+          <ModeButton label="Weigh" active={logMode === 'weigh'} onPress={() => setLogMode('weigh')} />
+        </View>
+
+        {logMode === 'portion' && (
+          <PortionPicker
+            fraction={fraction}
+            onChange={setFraction}
+            servings={pot.servings}
+            left={potRepo.potFractionLeft(pot)}
+            totals={totals}
+          />
+        )}
+
+        {logMode === 'weigh' && weightSetup}
+
+        {logMode === 'weigh' && weighed && (
+          <>
+        <View style={styles.modeRow}>
+          <ModeButton label="Food only" active={mode === 'tared'} onPress={() => switchMode('tared')} />
+          <ModeButton label="With container" active={mode === 'container'} onPress={() => switchMode('container')} />
         </View>
 
         {/* The single un-missable "which mode is active" statement — a
             silently-unsubtracted plate is the whole reason this screen
             exists to be redone. */}
-        {mode === 'tared' ? (
-          <Text style={styles.activeModeCallout}>
-            Active: scale tared to zero — the number you type is the food&apos;s weight, nothing subtracted.
-          </Text>
-        ) : (
-          <Text style={styles.activeModeCallout}>
-            Active: using a container — the number you type is the SCALE READING (bowl + food); the container&apos;s
-            weight below will be subtracted.
-          </Text>
-        )}
+        <Text style={styles.activeModeCallout}>
+          {mode === 'tared'
+            ? 'Scale set to zero with the bowl on it: type what it shows.'
+            : 'Type the scale reading, bowl and food together. The container’s weight comes off.'}
+        </Text>
 
         {mode === 'container' && (
           <>
@@ -1047,7 +1085,7 @@ export function PotLogServingScreen() {
                   {containers.map((c) => (
                     <Pill
                       key={c.id}
-                      label={`${c.name} (${Math.round(c.tare_g)}g)`}
+                      label={`${c.name} (${formatGrams(c.tare_g)})`}
                       selected={selectedContainerId === c.id}
                       onPress={() => {
                         setSelectedContainerId((prev) => (prev === c.id ? null : c.id));
@@ -1061,7 +1099,7 @@ export function PotLogServingScreen() {
                     behind a toggle so picking a container to log with
                     stays the one-tap common case. */}
                 <Button
-                  label={managingContainers ? 'Done managing' : 'Manage saved containers'}
+                  label={managingContainers ? 'Done' : 'Edit saved containers'}
                   variant="ghost"
                   size="sm"
                   onPress={() => setManagingContainers((v) => !v)}
@@ -1079,6 +1117,8 @@ export function PotLogServingScreen() {
                               value={renameText}
                               onChangeText={setRenameText}
                               autoFocus
+                              maxLength={60}
+                              accessibilityLabel={`New name for ${c.name}`}
                             />
                             <Button label="Save" variant="ghost" size="sm" onPress={() => void commitRenameContainer()} />
                             <Button label="Cancel" variant="ghost" size="sm" onPress={() => setRenamingContainerId(null)} />
@@ -1086,10 +1126,10 @@ export function PotLogServingScreen() {
                         ) : (
                           <>
                             <Text style={styles.manageContainerName} numberOfLines={1}>
-                              {c.name} ({Math.round(c.tare_g)}g)
+                              {c.name} ({formatGrams(c.tare_g)})
                             </Text>
                             <Button label="Rename" variant="ghost" size="sm" onPress={() => startRenameContainer(c)} />
-                            <Button label="Delete" variant="ghost" size="sm" onPress={() => void handleDeleteContainer(c.id)} />
+                            <Button label="Remove" variant="ghost" size="sm" onPress={() => void handleDeleteContainer(c)} accessibilityHint={`Remove ${c.name}`} />
                           </>
                         )}
                       </View>
@@ -1099,9 +1139,19 @@ export function PotLogServingScreen() {
               </>
             )}
 
+            {removedContainer && (
+              <View style={styles.fatNoteRow}>
+                <Text style={styles.fatNoteText} accessibilityLiveRegion="polite">
+                  Removed {removedContainer.name}.
+                </Text>
+                <Button label="Undo" variant="ghost" size="sm" onPress={() => void handleUndoRemove()} />
+              </View>
+            )}
+            {containerError && <Text style={styles.errorText}>{containerError}</Text>}
+
             {!selectedContainer && (
               <>
-                <Text style={styles.label}>Container weight (empty, grams)</Text>
+                <Text style={styles.label}>Empty container weight (g)</Text>
                 <TextInput
                   style={[styles.textInput, numeric]}
                   value={manualTareText}
@@ -1112,16 +1162,20 @@ export function PotLogServingScreen() {
                   keyboardType="decimal-pad"
                   placeholder="0"
                   placeholderTextColor={colors.textTertiary}
+                  accessibilityLabel="Empty container weight in grams"
                 />
+                {tareProblem && <Text style={styles.errorText}>{tareProblem}</Text>}
                 {showSaveContainerOffer && (
                   <>
-                    <Text style={styles.hintSmall}>Save this container for one-tap reuse next time (optional)</Text>
+                    <Text style={styles.hintSmall}>Name it to save it for next time (optional)</Text>
                     <TextInput
                       style={styles.textInput}
                       value={saveContainerName}
                       onChangeText={setSaveContainerName}
                       placeholder="e.g. Blue bowl"
                       placeholderTextColor={colors.textTertiary}
+                      maxLength={60}
+                      accessibilityLabel="Container name"
                     />
                   </>
                 )}
@@ -1130,7 +1184,7 @@ export function PotLogServingScreen() {
           </>
         )}
 
-        <Text style={styles.label}>{mode === 'tared' ? 'Food weight (g)' : 'Scale reading — bowl + food (g)'}</Text>
+        <Text style={styles.label}>{mode === 'tared' ? 'Food weight (g)' : 'Scale reading: bowl and food (g)'}</Text>
         <View style={styles.inputRow}>
           <TextInput
             style={styles.input}
@@ -1140,13 +1194,14 @@ export function PotLogServingScreen() {
             placeholder="0"
             placeholderTextColor={colors.textTertiary}
             autoFocus
+            accessibilityLabel={mode === 'tared' ? 'Food weight in grams' : 'Scale reading, bowl and food, in grams'}
           />
           <Text style={styles.unit}>g</Text>
         </View>
 
         {servedGrams !== null && (
           <Text style={styles.netGramsText}>
-            {mode === 'container' ? `= ${Math.round(servedGrams)}g of food · ` : ''}≈ {servedKcal} kcal
+            {mode === 'container' ? `${formatGrams(servedGrams)} of food · ` : ''}about {formatKcal(servedKcal)}
             {photoScale !== null ? ` after ${formatPhotoScale(photoScale)}` : ''}
           </Text>
         )}
@@ -1179,14 +1234,14 @@ export function PotLogServingScreen() {
                   style={styles.photoNoteInput}
                   value={photoNote}
                   onChangeText={setPhotoNote}
-                  placeholder="Optional note for the photo — e.g. mostly chicken, no rice"
+                  placeholder="Note for the photo (optional), e.g. mostly chicken"
                   placeholderTextColor={colors.textTertiary}
                   maxLength={160}
                   returnKeyType="done"
                   accessibilityLabel="Optional note about this serving, sent with the photo"
                 />
                 <Button
-                  label={photoScale !== null ? 'Photograph again' : 'Photo this portion'}
+                  label={photoScale !== null ? 'Photograph again' : 'Photograph this serving'}
                   variant="secondary"
                   size="sm"
                   onPress={() => void handlePhotoThisPortion()}
@@ -1199,10 +1254,10 @@ export function PotLogServingScreen() {
                  stays null and the pot's average is what gets written. */
               <>
                 <Text style={styles.photoLine}>
-                  Pot&apos;s average — {averageKcal} kcal
+                  Pot average: {formatKcal(averageKcal)}
                 </Text>
                 <Text style={styles.photoLineStrong}>
-                  From photo — {proposedKcal} kcal{'  '}
+                  From photo: {formatKcal(proposedKcal)}{'  '}
                   <Text style={styles.photoScaleMark}>{formatPhotoScale(photoAdjustment.multiplier)}</Text>
                 </Text>
                 {/* The reason is the whole point of asking for one: it is
@@ -1230,8 +1285,7 @@ export function PotLogServingScreen() {
 
             {photoScale !== null && photoAdjustment === null && (
               <Text style={styles.hintSmall}>
-                Using {formatPhotoScale(photoScale)} from the photo for this serving — the pot&apos;s own
-                kcal/g is unchanged.
+                Using {formatPhotoScale(photoScale)} from the photo, for this serving only.
               </Text>
             )}
 
@@ -1246,16 +1300,16 @@ export function PotLogServingScreen() {
             scale wins and the full amount above logs regardless; this
             just explains why the pot's own estimate is about to floor at
             zero rather than go negative. */}
-        {servedGrams !== null && servedGrams > pot.remaining_g && (
+        {servedGrams !== null && servedGrams > weighed.remaining_g && (
           <Text style={styles.hintSmall}>
-            That&apos;s more than this pot&apos;s estimated {Math.round(pot.remaining_g)}g left — the batch was
-            plainly bigger than the estimate. The full amount above will be logged; the pot&apos;s own estimate will
-            read as about empty afterwards.
+            That’s more than the pot was thought to have left. The full amount will be logged.
           </Text>
         )}
 
         {weighResult?.ok === false && weighResult.reason === 'net_not_positive' && (
-          <Text style={styles.errorText}>That container weight looks too high for this reading.</Text>
+          <Text style={styles.errorText}>The container weighs as much as the scale reading, or more.</Text>
+        )}
+          </>
         )}
         {errorMessage && <Text style={styles.errorText}>{errorMessage}</Text>}
 
@@ -1277,10 +1331,18 @@ export function PotLogServingScreen() {
 
         <View style={styles.actions}>
           <Button label="Cancel" variant="ghost" onPress={() => navigation.goBack()} />
-          <Button label="Log serving" onPress={() => void handleLog()} disabled={!canLog} loading={saving} style={styles.saveButton} />
+          {logMode === 'portion' ? (
+            <Button
+              label="Log serving"
+              onPress={() => void handleLogPortion()}
+              disabled={fraction === null || saving}
+              loading={saving}
+              style={styles.saveButton}
+            />
+          ) : (
+            weighed && <Button label="Log serving" onPress={handleLog} disabled={!canLog} loading={saving} style={styles.saveButton} />
+          )}
         </View>
-
-        {deleteLink}
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -1298,21 +1360,7 @@ const styles = StyleSheet.create({
   content: {
     padding: spacing.lg,
   },
-  titleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  title: {
-    ...type.h1,
-    color: colors.text,
-    flex: 1,
-  },
-  titleLinks: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'flex-end',
-  },
+  labelRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   subtitle: {
     ...type.caption,
     ...numeric,
@@ -1509,11 +1557,7 @@ const styles = StyleSheet.create({
     marginTop: spacing.xl,
   },
   saveButton: { minWidth: 160 },
-  // "Delete pot" — same quiet, bottom-of-screen text-button treatment as
-  // WorkoutSessionScreen's "Delete session" (colors.textTertiary, never
-  // red: PRD §10 forbids a "danger" colour, so severity lives in the
-  // confirmation copy alone).
-  deletePotButton: { marginTop: spacing.lg },
+  weightButton: { marginTop: spacing.md, marginBottom: spacing.sm },
   // Share-a-pot sheet (src/lib/potShare.ts). Deliberately plain: no accent
   // colour on the code itself, no "success" green, nothing that reads as a
   // reward — this is a utility, not a milestone (PRD §10).

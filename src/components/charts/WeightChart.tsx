@@ -13,6 +13,13 @@ import { Pressable, View, Text, StyleSheet } from 'react-native';
 import Svg, { Circle, Polyline } from 'react-native-svg';
 import { colors, minTouchTarget, numeric, spacing, type } from '../../lib/theme';
 import { chartCard } from './chartCard';
+import { ChartHeader } from './ChartHeader';
+import { seriesSummary } from './chartSummary';
+import { Ionicons } from '@expo/vector-icons';
+import { Button } from '../ui';
+import { formatNumber, formatWeightKg } from '../../lib/format';
+import { formatDate } from '../../lib/localDate';
+import { dayOffset } from '../../engine/date';
 import { ChartGrid, CHART_GRID_LEFT } from './ChartGrid';
 import { useChartWidth } from './chartWidth';
 import { StatFigure } from '../StatFigure';
@@ -21,107 +28,121 @@ import type { WeightChartPoint } from '../../lib/useTrendsData';
 
 type Props = {
   series: WeightChartPoint[];
+  /** Newest trend weight, even when the last weigh-in is older than the chart range. */
+  latestKg?: number | null;
+  latestWeighIn?: string | null;
   height?: number;
   /**
-   * Opens the weight history/manage screen. This figure is the app's door
-   * to weight logging — weight moved off Today, and both of Today's old
-   * entry points went with it (see WeightHistoryScreen's header). The
-   * figure is the right place for it: it is the number you would tap if
-   * you wanted to change it, and it exists in both the empty and the
-   * populated state, so the door is never gated on having data yet.
+   * Opens the weight history. These are the app's doors to weight logging
+   * (weight moved off Today), and they exist in the empty state too.
    */
   onPressWeight: () => void;
+  onLogWeight: () => void;
 };
 
 const CHART_PADDING = { top: 12, bottom: 12, left: CHART_GRID_LEFT, right: 8 };
 
-export function WeightChart({ series, height = 160, onPressWeight }: Props) {
+export function WeightChart({ series, latestKg, latestWeighIn, height = 160, onPressWeight, onLogWeight }: Props) {
   const width = useChartWidth();
-  if (series.length === 0) {
-    return (
-      <View style={chartCard.container}>
-        <View style={chartCard.headerRow}>
-          <Text style={chartCard.title}>Weight</Text>
+  const newest = latestKg ?? series.at(-1)?.smoothedKg ?? null;
+  const weighIns = series.filter((p) => p.rawKg !== null).length;
+
+  const plotWidth = width - CHART_PADDING.left - CHART_PADDING.right;
+  const plotHeight = height - CHART_PADDING.top - CHART_PADDING.bottom;
+
+  let body;
+  if (weighIns < 2) {
+    body = (
+      <Text style={chartCard.empty}>
+        {newest === null
+          ? 'No weigh-ins yet. Log your first one in the morning.'
+          : weighIns === 0 && latestWeighIn
+            ? `No weigh-ins in this range. Your last was ${formatDate(latestWeighIn, { weekday: false })}.`
+            : 'One more weigh-in and your trend line appears.'}
+      </Text>
+    );
+  } else {
+    const first = series[0];
+    const last = series[series.length - 1];
+    const span = dayOffset(first.date, last.date);
+    const xScale = linearScale([0, Math.max(span, 1)], [CHART_PADDING.left, CHART_PADDING.left + plotWidth]);
+    const x = (date: string) => xScale(dayOffset(first.date, date));
+    const extent = numericExtent(
+      series.map((p) => p.rawKg),
+      series.map((p) => p.smoothedKg)
+    ) ?? [0, 1];
+    const yDomain = padDomain(extent, 0.15, 1);
+    const yScale = linearScale(yDomain, [CHART_PADDING.top + plotHeight, CHART_PADDING.top]);
+    const trendPoints = series.map((p) => `${x(p.date)},${yScale(p.smoothedKg)}`).join(' ');
+
+    body = (
+      <>
+        <View
+          accessible
+          accessibilityRole="image"
+          accessibilityLabel={seriesSummary(
+            'Weight trend',
+            series.map((p) => ({ date: p.date, value: p.smoothedKg })),
+            'kg',
+            1
+          )}
+        >
+          <Svg width={width} height={height}>
+            <ChartGrid
+              domain={yDomain}
+              yScale={yScale}
+              width={width}
+              right={CHART_PADDING.right}
+              format={(v) => formatNumber(v, 1)}
+            />
+            {/* Raw weigh-ins: faint dots around the trend line. */}
+            {series.map((p) =>
+              p.rawKg !== null ? (
+                <Circle key={`raw-${p.date}`} cx={x(p.date)} cy={yScale(p.rawKg)} r={2} fill={colors.textTertiary} opacity={0.55} />
+              ) : null
+            )}
+            <Polyline points={trendPoints} fill="none" stroke={colors.accent} strokeWidth={2} />
+          </Svg>
+        </View>
+        <View style={styles.axisRow}>
+          <Text style={styles.axisLabel}>{formatDate(first.date, { weekday: false })}</Text>
+          <Text style={styles.axisLabel}>{formatDate(last.date, { weekday: false })}</Text>
+        </View>
+      </>
+    );
+  }
+
+  return (
+    <View style={chartCard.container}>
+      <ChartHeader title="Weight trend" info="weightTrend">
+        {newest !== null && (
           <Pressable
             onPress={onPressWeight}
             hitSlop={8}
             style={styles.figureTarget}
             accessibilityRole="button"
-            accessibilityLabel="No weigh-ins yet. Tap to log your first."
+            accessibilityLabel={`Weight trend ${formatWeightKg(newest)}. See all weigh-ins.`}
           >
-            <Text style={chartCard.subtitle}>Log one</Text>
+            <StatFigure value={formatNumber(newest, 1)} unit="kg" />
+            <Ionicons name="chevron-forward" size={16} color={colors.textSecondary} />
           </Pressable>
-        </View>
-        <Text style={chartCard.empty}>No weigh-ins yet — log your first this morning.</Text>
-      </View>
-    );
-  }
-
-  const plotWidth = width - CHART_PADDING.left - CHART_PADDING.right;
-  const plotHeight = height - CHART_PADDING.top - CHART_PADDING.bottom;
-
-  const xScale = linearScale([0, Math.max(series.length - 1, 1)], [CHART_PADDING.left, CHART_PADDING.left + plotWidth]);
-
-  const extent = numericExtent(
-    series.map((p) => p.rawKg),
-    series.map((p) => p.smoothedKg)
-  ) ?? [0, 1];
-  const yDomain = padDomain(extent, 0.15, 1);
-  const yScale = linearScale(yDomain, [CHART_PADDING.top + plotHeight, CHART_PADDING.top]);
-
-  const smoothedPoints = series.map((p, i) => `${xScale(i)},${yScale(p.smoothedKg)}`).join(' ');
-
-  const first = series[0];
-  const last = series[series.length - 1];
-
-  return (
-    <View style={chartCard.container}>
-      <View style={chartCard.headerRow}>
-        <Text style={chartCard.title}>Weight</Text>
-        {/* The Kalman-smoothed weight is the figure; "smoothed" is what
-            distinguishes it from the raw dots below, so it belongs in the
-            unit rather than being dropped.
-
-            Pressable (task: "clicking on the current weight we can manage
-            and edit weights or add new weight") — this is the app's only
-            door to weight logging now that Today no longer carries one.
-            Wrapped rather than given an onPress because StatFigure is
-            presentational and shared with five other panels. */}
-        <Pressable
-          onPress={onPressWeight}
-          hitSlop={8}
-          style={styles.figureTarget}
-          accessibilityRole="button"
-          accessibilityLabel={`Weight ${last.smoothedKg.toFixed(1)} kg smoothed. Tap to manage weigh-ins.`}
-        >
-          <StatFigure value={last.smoothedKg.toFixed(1)} unit="kg smoothed" />
-        </Pressable>
-      </View>
-      <Svg width={width} height={height}>
-        <ChartGrid domain={yDomain} yScale={yScale} width={width} right={CHART_PADDING.right} format={(v) => v.toFixed(1)} />
-        {/* Raw readings: faint dots — the "noise cloud" PRD §9.2 wants visible. */}
-        {series.map((p, i) =>
-          p.rawKg !== null ? (
-            <Circle key={`raw-${p.date}`} cx={xScale(i)} cy={yScale(p.rawKg)} r={2} fill={colors.textTertiary} opacity={0.55} />
-          ) : null
         )}
-        {/* Kalman-smoothed line: solid, full-brightness. */}
-        <Polyline points={smoothedPoints} fill="none" stroke={colors.accent} strokeWidth={2} />
-      </Svg>
-      <View style={styles.axisRow}>
-        <Text style={styles.axisLabel}>{first.date}</Text>
-        <Text style={styles.axisLabel}>{last.date}</Text>
+      </ChartHeader>
+      {body}
+      <View style={styles.actions}>
+        {newest !== null && <Button label="See all weigh-ins" variant="secondary" size="sm" onPress={onPressWeight} />}
+        <Button label="Log weight" variant="secondary" size="sm" onPress={onLogWeight} />
       </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  // 44dp minimum on the tappable figure — the door to weight logging is
-  // the one control in this panel that must never be fiddly to hit.
   figureTarget: {
     minHeight: minTouchTarget,
-    justifyContent: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
   },
   axisRow: {
     flexDirection: 'row',
@@ -132,5 +153,11 @@ const styles = StyleSheet.create({
     ...type.small,
     ...numeric,
     color: colors.textTertiary,
+  },
+  actions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+    marginTop: spacing.cozy,
   },
 });

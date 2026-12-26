@@ -106,11 +106,46 @@ async function ensureTable(db: Database): Promise<void> {
   ensuredTable = true;
 }
 
-/** All persisted jobs, in no particular order — callers sort as needed (the in-memory store sorts by `createdAt`). */
+/** Photos stay as files; base64 copies bloat the database and its backups. */
+function storedInput(input: CaptureJobInput): CaptureJobInput {
+  const copy = { ...input };
+  delete copy.photoBase64;
+  return copy;
+}
+
+/** A row this version can run, or null (unreadable, or a removed kind such as voice). */
+function usableJob(row: JobRow): CaptureJob | null {
+  try {
+    const job = rowToJob(row);
+    const kind = (job.input as { kind?: unknown }).kind;
+    return kind === 'meal_photo' || kind === 'label_ocr' ? job : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * All persisted jobs, in no particular order — callers sort as needed (the
+ * in-memory store sorts by `createdAt`). Unusable rows are deleted, and rows
+ * written with a base64 photo by an older version are rewritten without it.
+ */
 export async function listJobs(db: Database): Promise<CaptureJob[]> {
   await ensureTable(db);
   const rows = await db.getAllAsync<JobRow>('SELECT * FROM app_capture_jobs');
-  return rows.map(rowToJob);
+  const jobs: CaptureJob[] = [];
+  for (const row of rows) {
+    const job = usableJob(row);
+    if (!job) {
+      await deleteJob(db, row.id);
+      continue;
+    }
+    if (row.input_json.includes('"photoBase64"')) {
+      job.input = storedInput(job.input);
+      await upsertJob(db, job);
+    }
+    jobs.push(job);
+  }
+  return jobs;
 }
 
 /** Insert-or-replace a job's full current state. Called on every transition (submit, done, error, retry) so a kill at any point leaves at most one job's worth of work stale, never the whole queue. */
@@ -132,7 +167,7 @@ export async function upsertJob(db: Database, job: CaptureJob): Promise<void> {
       job.id,
       job.date,
       job.status,
-      JSON.stringify(job.input),
+      JSON.stringify(storedInput(job.input)),
       job.entries ? JSON.stringify(job.entries) : null,
       job.errorMessage ?? null,
       job.createdAt,

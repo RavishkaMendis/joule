@@ -15,24 +15,27 @@ import { useFocusEffect } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, minTouchTarget, radii, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
-import { formatDayLabel } from '../lib/localDate';
+import { formatDate, toLocalISO } from '../lib/localDate';
+import { runAction } from '../lib/runAction';
+import { showToast } from '../lib/toast';
+import { useSingleFlight } from '../lib/useSingleFlight';
+import { MAX_MEMORY_ITEMS } from '../lib/coach/memory';
 import * as coachRepo from '../db/repositories/coachRepo';
 import type { CoachMemoryRow } from '../db/repositories/coachRepo';
 import { Button, Card } from '../components/ui';
-
-function isoOf(ms: number): string {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
 
 export function CoachMemoryScreen() {
   const [items, setItems] = useState<CoachMemoryRow[]>([]);
   const [loaded, setLoaded] = useState(false);
 
+  const once = useSingleFlight();
+
   const load = useCallback(async () => {
-    const db = await getDatabase();
-    setItems(await coachRepo.listMemory(db));
-    setLoaded(true);
+    await runAction('load these notes', async () => {
+      const db = await getDatabase();
+      setItems(await coachRepo.listMemory(db));
+      setLoaded(true);
+    });
   }, []);
 
   useFocusEffect(
@@ -42,25 +45,35 @@ export function CoachMemoryScreen() {
   );
 
   const remove = useCallback(
-    async (id: string) => {
-      const db = await getDatabase();
-      await coachRepo.deleteMemory(db, id);
-      await load();
-    },
-    [load]
+    (item: CoachMemoryRow) =>
+      once(item.id, async () => {
+        await runAction('delete that note', async () => {
+          await coachRepo.deleteMemory(await getDatabase(), item.id);
+          await load();
+          showToast('Note deleted', {
+            actionLabel: 'Undo',
+            onAction: async () => {
+              await runAction('bring that note back', async () => {
+                await coachRepo.addMemory(await getDatabase(), item);
+                await load();
+              });
+            },
+          });
+        });
+      }),
+    [once, load]
   );
 
   const forgetAll = useCallback(() => {
-    Alert.alert('Forget everything?', 'The coach will start from your logged data alone. Your conversation and photos are kept.', [
+    Alert.alert('Forget everything?', 'All these notes are deleted for good. Your chat and photos are kept.', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Forget everything',
         onPress: () => {
-          void (async () => {
-            const db = await getDatabase();
-            await coachRepo.clearMemory(db);
+          void runAction('forget those notes', async () => {
+            await coachRepo.clearMemory(await getDatabase());
             await load();
-          })();
+          });
         },
       },
     ]);
@@ -74,17 +87,18 @@ export function CoachMemoryScreen() {
         contentContainerStyle={styles.content}
         ListHeaderComponent={
           <Text style={[type.bodySm, styles.secondary, styles.intro]}>
-            Short notes the coach keeps between conversations — only things you told it. They are sent to the AI service with each message so it can use them. Delete any you don&apos;t want it to keep.
+            Notes the coach keeps from your chats. They’re sent with each message.
+            {items.length >= MAX_MEMORY_ITEMS ? ' Memory is full: delete some to make room.' : ''}
           </Text>
         }
         renderItem={({ item }) => (
           <Card style={styles.item}>
             <View style={styles.itemText}>
               <Text style={[type.body, styles.text]}>{item.text}</Text>
-              <Text style={[type.caption, styles.secondary]}>Added {formatDayLabel(isoOf(item.created_at))}</Text>
+              <Text style={[type.caption, styles.secondary]}>Added {formatDate(toLocalISO(new Date(item.created_at)))}</Text>
             </View>
             <Pressable
-              onPress={() => void remove(item.id)}
+              onPress={() => void remove(item)}
               accessibilityRole="button"
               accessibilityLabel={`Delete: ${item.text}`}
               hitSlop={4}
@@ -99,7 +113,7 @@ export function CoachMemoryScreen() {
             <Card>
               <Text style={[type.bodyStrong, styles.text]}>Nothing remembered yet</Text>
               <Text style={[type.bodySm, styles.secondary]}>
-                When you tell the coach something that will still matter later — a goal, an injury, how you train — it may note it here.
+                Tell the coach something that will matter later, like a goal or an injury, and it may note it here.
               </Text>
             </Card>
           ) : null

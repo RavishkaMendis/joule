@@ -1,269 +1,245 @@
 // ═══════════════════════════════════════════════════════════════════════
-// BackupScreen — PRD §12 export/import UI + automatic backup controls.
-//
-// Reached from Settings → Backup & export. The explanatory copy that used to
-// crowd the Settings list lives here, next to the controls it explains.
-//
-// "The point of this app is escaping a subscription. Don't build a new
-// prison." — no export requires a subscription tier, no network call, no
-// paywall.
-//
-// The Backup card is deliberately honest rather than reassuring: is a folder
-// chosen, when did a snapshot last succeed (or fail), and what restoring
-// does. No red anywhere (PRD §10) — "never backed up" and a backup error
-// render in the same neutral tone as everything else.
-//
-// What a backup carries: every table the app owns, including the AI coach's
-// conversation and memory and the workout logger's exercise slots. What it
-// does NOT carry: progress-photo image files (size) and their rows — a photo
-// referenced by a restored coach message simply shows as "gone".
+// BackupScreen — automatic backup, restore, export and import (PRD §12).
+// The explanation of what a backup is lives behind the ⓘ; what stays visible
+// is whether this phone is actually backed up, and what restoring replaces.
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
-import { File } from 'expo-file-system';
 import { colors, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
 import { Button, Card, ListRow, ScreenHeader, SectionHeader } from '../components/ui';
-import { exportJsonAndShare, exportAllCsvAndShare, importCsvText, type ImportTarget } from '../lib/exportActions';
+import { commitImport, planDayIntakeImport, planWeightImport, type ImportPlan } from '../db/export';
+import { exportCsvZipAndShare, exportJsonAndShare, pickCsvText } from '../lib/exportActions';
 import {
-  getBackupSetupState,
   chooseBackupFolder,
   clearBackupFolder,
-  getBackupDirectory,
-  recordBackupSuccess,
-  recordBackupFailure,
+  getBackupSetupState,
+  takeNoPasswordWarning,
   type BackupSetupState,
 } from '../lib/backup/backupLocation';
-import { writeSnapshotAndPrune } from '../lib/backup/autoBackup';
-import { parseSnapshot } from '../lib/backup/snapshot';
-import { restoreFromSnapshot } from '../lib/backup/restore';
+import { backUpNow } from '../lib/backup/autoBackup';
+import type { BackupSnapshot } from '../lib/backup/snapshot';
+import {
+  hasSafetyCopy,
+  pickBackupFile,
+  readSafetyCopy,
+  restoreConfirmMessage,
+  restoreWithSafetyCopy,
+} from '../lib/backup/restoreActions';
+import { onWeighInLogged } from '../lib/notifications/reminderActions';
+import { formatTime12h } from '../lib/notifications/weighInReminder';
+import { formatDate, toLocalISO } from '../lib/localDate';
+import { recordError } from '../lib/errorLog';
+import { problemMessage } from '../lib/userError';
+import { showToast } from '../lib/toast';
+import { useSingleFlight } from '../lib/useSingleFlight';
 
-function formatFolderUri(uri: string): string {
-  // content:// URIs are long and opaque; show a short, recognisable tail.
-  const decoded = decodeURIComponent(uri);
+/** The folder's own name from a long content:// address. */
+function folderName(uri: string): string {
+  let decoded = uri;
+  try {
+    decoded = decodeURIComponent(uri);
+  } catch {
+    // Shown as it is.
+  }
   const parts = decoded.split(/[/:]/).filter(Boolean);
   return parts.length > 0 ? parts[parts.length - 1] : decoded;
 }
 
-function formatTimestamp(ms: number): string {
-  return new Date(ms).toLocaleString();
+function when(ms: number): string {
+  const d = new Date(ms);
+  return `${formatDate(toLocalISO(d))}, ${formatTime12h(d.getHours(), d.getMinutes())}`;
 }
+
+const days = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`;
 
 export function BackupScreen() {
   const [busy, setBusy] = useState<string | null>(null);
-  const [backupState, setBackupState] = useState<BackupSetupState | null>(null);
+  const [state, setState] = useState<BackupSetupState | null>(null);
+  const [safetyCopy, setSafetyCopy] = useState(false);
+  const singleFlight = useSingleFlight();
 
-  const refreshBackupState = useCallback(() => {
-    void (async () => {
-      const db = await getDatabase();
-      setBackupState(await getBackupSetupState(db));
-    })();
+  const refresh = useCallback(async () => {
+    try {
+      setState(await getBackupSetupState(await getDatabase()));
+      setSafetyCopy(hasSafetyCopy());
+    } catch (e) {
+      recordError('backup screen', e);
+    }
   }, []);
-  useFocusEffect(refreshBackupState);
+  useFocusEffect(
+    useCallback(() => {
+      void refresh();
+    }, [refresh])
+  );
 
-  const handleExportJson = async () => {
-    setBusy('json');
-    try {
-      const db = await getDatabase();
-      await exportJsonAndShare(db);
-    } catch (e) {
-      Alert.alert('Export failed', e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const handleExportCsv = async () => {
-    setBusy('csv');
-    try {
-      const db = await getDatabase();
-      await exportAllCsvAndShare(db);
-    } catch (e) {
-      Alert.alert('Export failed', e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const handleImport = async (target: ImportTarget) => {
-    setBusy(`import-${target}`);
-    try {
-      const result = await File.pickFileAsync({ mimeTypes: ['text/csv', 'text/comma-separated-values', 'text/plain'] });
-      if (result.canceled) return;
-
-      const text = await result.result.text();
-      const db = await getDatabase();
-      const importResult = await importCsvText(db, target, text);
-
-      if (importResult.errors.length > 0) {
-        Alert.alert(
-          'Imported with warnings',
-          `${importResult.rowsImported} rows imported. ${importResult.errors.length} row(s) had issues:\n${importResult.errors.slice(0, 5).join('\n')}`
-        );
-      } else {
-        Alert.alert('Import complete', `${importResult.rowsImported} rows imported into ${target}.`);
+  /** One thing at a time; anything that fails says so in plain words. */
+  const run = (key: string, failureTitle: string, work: () => Promise<void>) =>
+    void singleFlight('backup', async () => {
+      setBusy(key);
+      try {
+        await work();
+      } catch (e) {
+        recordError(key, e);
+        Alert.alert(failureTitle, problemMessage(e, 'Please try again.'));
+      } finally {
+        await refresh();
+        setBusy(null);
       }
-    } catch (e) {
-      Alert.alert('Import failed', e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(null);
-    }
-  };
+    });
 
-  const handleChooseFolder = async () => {
-    setBusy('choose-folder');
-    try {
-      const db = await getDatabase();
-      const uri = await chooseBackupFolder(db);
-      if (uri !== null) {
-        setBackupState(await getBackupSetupState(db));
-      }
-    } catch (e) {
-      Alert.alert('Could not set backup folder', e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const handleForgetFolder = () => {
+  /** The first time a file leaves Joule, say that anyone holding it can read it. */
+  const warnOnce = async (then: () => void) => {
+    if (!(await takeNoPasswordWarning(await getDatabase()))) return then();
     Alert.alert(
-      'Stop backing up to this folder?',
-      'Automatic backups will stop until you choose a folder again. Existing backup files already written there are not deleted.',
+      'Keep this file private',
+      'A backup file isn’t locked with a password. Anyone who has it can read your food, weight and coach chats.',
       [
         { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Stop backing up',
-          onPress: () =>
-            void (async () => {
-              const db = await getDatabase();
-              await clearBackupFolder(db);
-              setBackupState(await getBackupSetupState(db));
-            })(),
-        },
+        { text: 'Continue', onPress: then },
       ]
     );
   };
 
-  const handleBackupNow = async () => {
-    setBusy('backup-now');
-    try {
-      const db = await getDatabase();
-      const dir = await getBackupDirectory(db);
-      if (!dir) {
-        Alert.alert('No backup folder chosen yet', 'Choose a folder first, then backups can run automatically and on demand.');
+  const needsFolder = state?.requiresFolderSelection === true;
+
+  const chooseFolder = () =>
+    void warnOnce(() =>
+      run('choose-folder', 'Couldn’t set that folder', async () => {
+        const db = await getDatabase();
+        if ((await chooseBackupFolder(db)) === null) return;
+        await backUpNow(db);
+        showToast('Backed up');
+      })
+    );
+
+  const backUp = () =>
+    run('backup-now', 'Backup didn’t work', async () => {
+      if (!(await backUpNow(await getDatabase()))) {
+        Alert.alert('Choose a folder first', 'Then Joule can back up to it.');
         return;
       }
-      await writeSnapshotAndPrune(db, dir);
-      await recordBackupSuccess(db, Date.now());
-      setBackupState(await getBackupSetupState(db));
-      Alert.alert(
-        'Backup complete',
-        backupState?.requiresFolderSelection
-          ? 'A new snapshot was written to your chosen folder.'
-          : 'A new snapshot was written and is included in your iCloud/device backup.'
-      );
-    } catch (e) {
+      showToast('Backed up');
+    });
+
+  const confirmRestore = (title: string, snapshot: BackupSnapshot) => {
+    Alert.alert(title, restoreConfirmMessage(snapshot), [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Replace my data',
+        onPress: () =>
+          run('restore', 'Restore didn’t work', async () => {
+            const { skippedRows } = await restoreWithSafetyCopy(await getDatabase(), snapshot);
+            showToast(skippedRows > 0 ? `Restored. ${skippedRows} damaged rows were left out` : 'Restored');
+          }),
+      },
+    ]);
+  };
+
+  const restoreFromFile = () =>
+    run('pick', 'Couldn’t read that file', async () => {
+      const snapshot = await pickBackupFile();
+      if (snapshot) confirmRestore('Restore this backup?', snapshot);
+    });
+
+  const restorePrevious = () =>
+    run('previous', 'Couldn’t read that copy', async () => {
+      const snapshot = await readSafetyCopy();
+      if (snapshot) confirmRestore('Go back to before your last restore?', snapshot);
+    });
+
+  const previewImport = (plan: ImportPlan) => {
+    const skipped = plan.skippedExisting > 0 ? `Skips ${days(plan.skippedExisting)} Joule already has.` : '';
+    const problems =
+      plan.errors.length > 0
+        ? `${plan.errors.length} ${plan.errors.length === 1 ? 'row' : 'rows'} can’t be used:\n${plan.errors.slice(0, 4).join('\n')}`
+        : '';
+    const notes = [skipped, problems].filter(Boolean).join('\n\n');
+    if (plan.rows.length === 0) {
+      Alert.alert('Nothing to add', notes || 'That file has nothing new in it.');
+      return;
+    }
+    const add = `Add ${days(plan.rows.length)}`;
+    Alert.alert(`${add}?`, notes || undefined, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: add,
+        onPress: () =>
+          run('import', 'Import didn’t work', async () => {
+            const db = await getDatabase();
+            const result = await commitImport(db, plan);
+            if (plan.table === 'weight_log') await onWeighInLogged(db);
+            showToast(`Added ${days(result.rowsImported)}`);
+          }),
+      },
+    ]);
+  };
+
+  const importCsv = (target: ImportPlan['table']) =>
+    run(`import-${target}`, 'Couldn’t read that file', async () => {
+      const text = await pickCsvText();
+      if (text === null) return;
       const db = await getDatabase();
-      await recordBackupFailure(db, e instanceof Error ? e.message : String(e));
-      setBackupState(await getBackupSetupState(db));
-      Alert.alert('Backup failed', e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const handleRestoreFromFile = async () => {
-    setBusy('restore');
-    try {
-      const result = await File.pickFileAsync({ mimeTypes: ['application/json'] });
-      if (result.canceled) return;
-
-      const text = await result.result.text();
-      const snapshot = parseSnapshot(text);
-      const foodCount = snapshot.food_entry.length;
-      const weightCount = snapshot.weight_log.length;
-
-      Alert.alert(
-        'Restore this backup?',
-        `This file has ${weightCount} weight ${weightCount === 1 ? 'reading' : 'readings'} and ${foodCount} food ${foodCount === 1 ? 'entry' : 'entries'}, exported ${new Date(snapshot.exported_at).toLocaleString()}.\n\nRestoring replaces everything currently on this device — food log, weights, saved foods, pots, workouts, coach chat and targets — with the contents of this file. Progress photos are not part of a backup. This cannot be undone.`,
-        [
-          { text: 'Cancel', style: 'cancel' },
-          {
-            text: 'Replace everything',
-            onPress: () =>
-              void (async () => {
-                setBusy('restore');
-                try {
-                  const db = await getDatabase();
-                  await restoreFromSnapshot(db, snapshot);
-                  Alert.alert('Restore complete', 'Your data has been replaced with the backup’s contents.');
-                } catch (e) {
-                  Alert.alert('Restore failed', e instanceof Error ? e.message : String(e));
-                } finally {
-                  setBusy(null);
-                }
-              })(),
-          },
-        ]
-      );
-    } catch (e) {
-      Alert.alert('Could not read that file', e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(null);
-    }
-  };
+      previewImport(await (target === 'weight_log' ? planWeightImport(db, text) : planDayIntakeImport(db, text)));
+    });
 
   const anyBusy = busy !== null;
-  const needsFolder = backupState?.requiresFolderSelection === true;
 
   return (
     <View style={styles.screen}>
       <ScrollView contentContainerStyle={styles.content}>
-        <ScreenHeader title="Backup & export" style={styles.header} />
+        <ScreenHeader title="Backup & export" info="backups" style={styles.header} />
 
         <SectionHeader title="Automatic backup" />
         <Card>
-          <Text style={[type.bodySm, styles.explain]}>
-            {needsFolder
-              ? "An uninstall or a new phone wipes this app's storage completely. Choosing a folder writes a snapshot there automatically (once a day, at most) so your log, weights and targets survive that."
-              : "Backups are automatic: a snapshot is written to this app's own storage (once a day, at most), which iOS includes in your iCloud or device backup. If that backup is off for this device, use “Share a backup file” below to keep a copy yourself."}
-          </Text>
-          <View style={styles.statusBlock}>
-            <Text style={[type.label, styles.statusLine]}>
-              {needsFolder
-                ? backupState?.folderUri
-                  ? `Folder: ${formatFolderUri(backupState.folderUri)}`
-                  : 'No folder chosen yet. Nothing is backed up automatically.'
-                : 'Stored in this app, included in iCloud/device backup'}
-            </Text>
-            <Text style={[type.caption, styles.statusSub]}>
-              {backupState?.lastBackupAt ? `Last backup ${formatTimestamp(backupState.lastBackupAt)}` : 'Never backed up'}
-            </Text>
-            {backupState?.lastBackupError ? (
-              <Text style={[type.caption, styles.statusSub]}>Last attempt failed: {backupState.lastBackupError}</Text>
-            ) : null}
-          </View>
+          {state === null ? (
+            <Text style={styles.quiet}>Checking…</Text>
+          ) : (
+            <View style={styles.status}>
+              <Text style={[type.label, styles.line]}>
+                {needsFolder
+                  ? state.folderUri
+                    ? `Once a day, to the folder “${folderName(state.folderUri)}”`
+                    : 'Not set up. Nothing is backed up until you choose a folder.'
+                  : 'Once a day, included in your iCloud or iPhone backup. If that’s off, share a backup file now and then.'}
+              </Text>
+              <Text style={styles.quiet}>{state.lastBackupAt ? `Last backup ${when(state.lastBackupAt)}` : 'Never backed up'}</Text>
+              {state.lastBackupError ? (
+                <Text style={[type.caption, styles.line]}>
+                  {needsFolder
+                    ? 'The last backup didn’t work. Choose the folder again.'
+                    : 'The last backup didn’t work. Free up some space, then back up again.'}
+                </Text>
+              ) : null}
+            </View>
+          )}
           <View style={styles.buttons}>
-            <Button
-              label={busy === 'backup-now' ? 'Backing up…' : 'Back up now'}
-              onPress={() => void handleBackupNow()}
-              loading={busy === 'backup-now'}
-              disabled={anyBusy}
-              fullWidth
-            />
-            {needsFolder ? (
-              <Button
-                label={busy === 'choose-folder' ? 'Opening picker…' : backupState?.folderUri ? 'Change backup folder' : 'Choose backup folder'}
-                variant="secondary"
-                onPress={() => void handleChooseFolder()}
-                disabled={anyBusy}
-                fullWidth
-              />
-            ) : null}
-            {needsFolder && backupState?.folderUri ? (
-              <Button label="Stop backing up to this folder" variant="ghost" onPress={handleForgetFolder} disabled={anyBusy} fullWidth />
+            {needsFolder && !state?.folderUri ? (
+              <Button label="Choose a folder" onPress={chooseFolder} disabled={anyBusy} fullWidth />
+            ) : (
+              <Button label="Back up now" onPress={backUp} loading={busy === 'backup-now'} disabled={anyBusy || !state} fullWidth />
+            )}
+            {needsFolder && state?.folderUri ? (
+              <>
+                <Button label="Change folder" variant="secondary" onPress={chooseFolder} disabled={anyBusy} fullWidth />
+                <Button
+                  label="Stop backing up"
+                  variant="ghost"
+                  disabled={anyBusy}
+                  fullWidth
+                  onPress={() =>
+                    Alert.alert('Stop automatic backups?', 'Backup files already in the folder stay there.', [
+                      { text: 'Cancel', style: 'cancel' },
+                      {
+                        text: 'Stop backing up',
+                        onPress: () => run('stop', 'Couldn’t stop backups', async () => clearBackupFolder(await getDatabase())),
+                      },
+                    ])
+                  }
+                />
+              </>
             ) : null}
           </View>
         </Card>
@@ -272,25 +248,34 @@ export function BackupScreen() {
         <Card padded={false}>
           <ListRow
             title="Restore from a backup file"
-            subtitle="Replaces everything on this device. Progress photos are not included in backups."
-            onPress={() => void handleRestoreFromFile()}
+            subtitle="Replaces what’s in Joule on this phone"
+            onPress={restoreFromFile}
             disabled={anyBusy}
+            divider={safetyCopy}
           />
+          {safetyCopy ? (
+            <ListRow
+              title="Undo the last restore"
+              subtitle="Brings back what you had before it"
+              onPress={restorePrevious}
+              disabled={anyBusy}
+            />
+          ) : null}
         </Card>
 
         <SectionHeader title="Export" />
         <Card padded={false}>
           <ListRow
             title="Share a backup file"
-            subtitle="Everything, as one file. No subscription, no lock-in."
-            onPress={() => void handleExportJson()}
+            subtitle="Everything except progress photos"
+            onPress={() => void warnOnce(() => run('share', 'Couldn’t share the file', async () => exportJsonAndShare(await getDatabase())))}
             disabled={anyBusy}
             divider
           />
           <ListRow
-            title="Export all tables as CSV"
-            subtitle="One spreadsheet-friendly file per table"
-            onPress={() => void handleExportCsv()}
+            title="Export spreadsheets"
+            subtitle="One zip of CSV files"
+            onPress={() => run('csv', 'Couldn’t export', async () => exportCsvZipAndShare(await getDatabase()))}
             disabled={anyBusy}
           />
         </Card>
@@ -300,14 +285,14 @@ export function BackupScreen() {
           <ListRow
             title="Weight history (CSV)"
             subtitle="Columns: date, weight_kg"
-            onPress={() => void handleImport('weight_log')}
+            onPress={() => importCsv('weight_log')}
             disabled={anyBusy}
             divider
           />
           <ListRow
-            title="Daily intake (CSV)"
+            title="Daily totals (CSV)"
             subtitle="Columns: date, kcal, protein_g, carbs_g, fat_g"
-            onPress={() => void handleImport('day_intake')}
+            onPress={() => importCsv('day_intake')}
             disabled={anyBusy}
           />
         </Card>
@@ -320,9 +305,8 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
   content: { paddingHorizontal: spacing.gutter, paddingBottom: spacing.xxl },
   header: { paddingHorizontal: 0 },
-  explain: { color: colors.textSecondary },
-  statusBlock: { marginTop: spacing.md, gap: 2 },
-  statusLine: { color: colors.text },
-  statusSub: { color: colors.textSecondary },
+  status: { gap: spacing.xs },
+  line: { color: colors.text },
+  quiet: { ...type.caption, color: colors.textSecondary },
   buttons: { marginTop: spacing.md, gap: spacing.sm },
 });

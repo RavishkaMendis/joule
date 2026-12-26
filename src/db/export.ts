@@ -14,6 +14,10 @@
 import type { Database } from './database';
 import { toCsv, parseCsv } from '../lib/csv';
 import * as intakeRepo from './repositories/intakeRepo';
+import { inTransaction } from '../lib/transaction';
+import { UserError } from '../lib/userError';
+import { formatDate, isValidLocalISO, todayLocalISO } from '../lib/localDate';
+import { isPlausibleWeightKg, WEIGHT_KG } from '../lib/profileLimits';
 import type {
   DayIntakeRow,
   WeightLogRow,
@@ -131,6 +135,7 @@ const TABLE_COLUMNS = {
     'meal_name',
     'tare_g',
     'photo_scale',
+    'pot_fraction',
   ],
   saved_food: [
     'id',
@@ -157,6 +162,8 @@ const TABLE_COLUMNS = {
     'fat_per_g',
     'ingredients',
     'is_active',
+    'servings',
+    'remaining_fraction',
   ],
   pot_container: ['id', 'name', 'tare_g', 'use_count', 'last_used'],
   exercise: ['id', 'name', 'category', 'equipment', 'is_custom', 'is_archived', 'secondary_muscles', 'exercise_type'],
@@ -337,166 +344,203 @@ export async function exportAllCsv(db: Database): Promise<Record<TableName, stri
 }
 
 // ─── Import ──────────────────────────────────────────────────────────────
+//
+// Two steps: `plan…` reads the file and says what would happen, `commitImport`
+// does it, in one transaction. A day that already has data is never touched,
+// so importing your own export twice can't double a day.
 
 export type ImportResult = {
   table: 'weight_log' | 'day_intake';
   rowsImported: number;
+  /** Days left alone because Joule already has them. */
+  skippedExisting: number;
   errors: string[];
 };
 
-function parseNumber(value: string, field: string, errors: string[]): number | null {
-  if (value === '') return null;
-  const n = Number(value);
-  if (Number.isNaN(n)) {
-    errors.push(`invalid number for ${field}: "${value}"`);
-    return null;
+type WeightImportRow = { date: string; weight_kg: number; confounder: string | null; source: string };
+type IntakeImportRow = { date: string; kcal: number; protein_g: number; carbs_g: number; fat_g: number; is_complete: number };
+
+export type ImportPlan = { skippedExisting: number; errors: string[] } & (
+  | { table: 'weight_log'; rows: WeightImportRow[] }
+  | { table: 'day_intake'; rows: IntakeImportRow[] }
+);
+
+/** A day's total past these is a typo or the wrong column. */
+const MAX_DAY_KCAL = 20000;
+const MAX_DAY_MACRO_G = 2000;
+
+/** Header names trimmed and lower-cased, and Excel's byte-order mark removed. */
+function readCsv(csvText: string, required: string[]): Record<string, string>[] {
+  const rows = parseCsv(csvText.replace(/^\uFEFF/, '')).map((row) =>
+    Object.fromEntries(Object.entries(row).map(([k, v]) => [k.trim().toLowerCase(), v.trim()]))
+  );
+  const missing = required.filter((column) => rows.length > 0 && !(column in rows[0]));
+  if (rows.length === 0) throw new UserError('That file has no rows in it.');
+  if (missing.length > 0) {
+    throw new UserError(`That file needs columns called ${required.join(' and ')}. Missing: ${missing.join(', ')}.`);
   }
-  return n;
+  return rows;
+}
+
+function checkDate(date: string, line: number, errors: string[]): boolean {
+  if (!isValidLocalISO(date)) {
+    errors.push(`Row ${line}: the date needs to look like 2026-12-31.`);
+    return false;
+  }
+  if (date > todayLocalISO()) {
+    errors.push(`Row ${line}: the date is in the future.`);
+    return false;
+  }
+  return true;
+}
+
+/** null for a blank cell, NaN for one that isn't a number. */
+const cell = (value: string | undefined): number | null => (value === undefined || value === '' ? null : Number(value));
+
+export async function planWeightImport(db: Database, csvText: string): Promise<ImportPlan> {
+  const parsed = readCsv(csvText, ['date', 'weight_kg']);
+  const have = new Set((await db.getAllAsync<{ date: string }>('SELECT date FROM weight_log')).map((r) => r.date));
+  const seen = new Set<string>();
+  const rows: WeightImportRow[] = [];
+  const errors: string[] = [];
+  let skippedExisting = 0;
+
+  parsed.forEach((row, i) => {
+    const line = i + 2;
+    if (!checkDate(row.date, line, errors)) return;
+    const weight = cell(row.weight_kg);
+    if (weight === null || !isPlausibleWeightKg(weight)) {
+      errors.push(`Row ${line} (${row.date}): weight needs to be a number of kilograms between ${WEIGHT_KG.min} and ${WEIGHT_KG.max}.`);
+      return;
+    }
+    if (seen.has(row.date)) {
+      errors.push(`Row ${line}: a second weight for ${formatDate(row.date)}. The first one is used.`);
+      return;
+    }
+    seen.add(row.date);
+    if (have.has(row.date)) {
+      skippedExisting += 1;
+      return;
+    }
+    rows.push({
+      date: row.date,
+      weight_kg: weight,
+      confounder: row.confounder || null,
+      source: row.source || 'manual',
+    });
+  });
+
+  return { table: 'weight_log', rows, skippedExisting, errors };
 }
 
 /**
- * Generic CSV import for `weight_log` (PRD §12). Expects (at minimum) the
- * columns `date` and `weight_kg`; `confounder` and `source` are optional
- * and default to null / 'manual'. Upserts by date, same semantics as
- * weightRepo.upsertWeight — importing is just re-entering data, so a
- * re-import of the same file is idempotent.
+ * ⚠️ kcal is required: a day with no usable energy figure is not a day of zero
+ * calories (one phantom zero day corrupts the engine's whole window). Blank
+ * macros are 0: they never reach the engine.
  */
+export async function planDayIntakeImport(db: Database, csvText: string): Promise<ImportPlan> {
+  const parsed = readCsv(csvText, ['date', 'kcal']);
+  if ('grams' in parsed[0]) {
+    throw new UserError('That looks like the food list, not daily totals. Choose the file with one row per day (day_intake).');
+  }
+  const have = new Set(
+    (
+      await db.getAllAsync<{ date: string }>(
+        'SELECT date FROM food_entry UNION SELECT date FROM day_intake WHERE kcal > 0'
+      )
+    ).map((r) => r.date)
+  );
+  const counts = new Map<string, number>();
+  for (const row of parsed) counts.set(row.date, (counts.get(row.date) ?? 0) + 1);
+
+  const rows: IntakeImportRow[] = [];
+  const errors: string[] = [];
+  let skippedExisting = 0;
+
+  parsed.forEach((row, i) => {
+    const line = i + 2;
+    if (!checkDate(row.date, line, errors)) return;
+    if ((counts.get(row.date) ?? 0) > 1) {
+      errors.push(`Row ${line}: ${formatDate(row.date)} is in the file more than once, so it was left out.`);
+      return;
+    }
+    const kcal = cell(row.kcal);
+    if (kcal === null || !(kcal >= 0 && kcal <= MAX_DAY_KCAL)) {
+      errors.push(`Row ${line} (${row.date}): kcal needs to be a number between 0 and ${MAX_DAY_KCAL}.`);
+      return;
+    }
+    const macros = [row.protein_g, row.carbs_g, row.fat_g].map((v) => cell(v) ?? 0);
+    if (!macros.every((m) => m >= 0 && m <= MAX_DAY_MACRO_G)) {
+      errors.push(`Row ${line} (${row.date}): protein, carbs and fat need to be grams between 0 and ${MAX_DAY_MACRO_G}.`);
+      return;
+    }
+    if (have.has(row.date)) {
+      skippedExisting += 1;
+      return;
+    }
+    const complete = (row.is_complete ?? '').toLowerCase();
+    rows.push({
+      date: row.date,
+      kcal,
+      protein_g: macros[0],
+      carbs_g: macros[1],
+      fat_g: macros[2],
+      is_complete: complete === '0' || complete === 'false' ? 0 : 1,
+    });
+  });
+
+  return { table: 'day_intake', rows, skippedExisting, errors };
+}
+
+/**
+ * Writes a plan in one transaction.
+ *
+ * ⚠️ day_intake is a rollup of food_entry, so an imported day becomes ONE food
+ * entry (confidence 'medium': a real total, not attributable to an item) and the
+ * rollup is derived from it like any other. Writing day_intake directly let the
+ * next edit on that date recompute the imported total away.
+ */
+export async function commitImport(db: Database, plan: ImportPlan): Promise<ImportResult> {
+  await inTransaction(db, async () => {
+    if (plan.table === 'weight_log') {
+      for (const row of plan.rows) {
+        // DO NOTHING: a weigh-in logged since the preview wins.
+        await db.runAsync(
+          'INSERT INTO weight_log (date, weight_kg, confounder, source) VALUES (?, ?, ?, ?) ON CONFLICT(date) DO NOTHING',
+          [row.date, row.weight_kg, row.confounder, row.source]
+        );
+      }
+      return;
+    }
+    for (const row of plan.rows) {
+      await db.runAsync(
+        `INSERT INTO food_entry
+           (id, date, logged_at, name, grams, kcal, protein_g, carbs_g, fat_g, source, confidence, pot_id, raw_input)
+         VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, 'manual', 'medium', NULL, ?)
+         ON CONFLICT(id) DO NOTHING`,
+        [
+          `csv_import_day_${row.date}`,
+          row.date,
+          Date.now(),
+          'Imported day total',
+          row.kcal,
+          row.protein_g,
+          row.carbs_g,
+          row.fat_g,
+          'Imported from a spreadsheet file',
+        ]
+      );
+      await intakeRepo.recomputeDay(db, row.date);
+      await db.runAsync('UPDATE day_intake SET is_complete = ? WHERE date = ?', [row.is_complete, row.date]);
+    }
+  });
+  return { table: plan.table, rowsImported: plan.rows.length, skippedExisting: plan.skippedExisting, errors: plan.errors };
+}
+
 export async function importWeightLogCsv(db: Database, csvText: string): Promise<ImportResult> {
-  const rows = parseCsv(csvText);
-  const errors: string[] = [];
-  let rowsImported = 0;
-
-  for (const row of rows) {
-    if (!row.date) {
-      errors.push('row missing required "date" field, skipped');
-      continue;
-    }
-    const weight = parseNumber(row.weight_kg ?? '', 'weight_kg', errors);
-    if (weight === null) {
-      errors.push(`row for date ${row.date} missing/invalid weight_kg, skipped`);
-      continue;
-    }
-
-    await db.runAsync(
-      `INSERT INTO weight_log (date, weight_kg, confounder, source)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(date) DO UPDATE SET
-         weight_kg = excluded.weight_kg,
-         confounder = excluded.confounder,
-         source = excluded.source`,
-      [row.date, weight, row.confounder || null, row.source || 'manual']
-    );
-    rowsImported += 1;
-  }
-
-  return { table: 'weight_log', rowsImported, errors };
+  return commitImport(db, await planWeightImport(db, csvText));
 }
 
-/**
- * Generic CSV import for `day_intake` (PRD §12).
- *
- * ⚠️ AUDIT FIX: day_intake is a DERIVED ROLLUP of food_entry — see
- * src/db/repositories/intakeRepo.ts's own header: "no other code should
- * hand-write day_intake's numeric columns." This function used to do
- * exactly that (a raw `INSERT INTO day_intake`), which is a silent time
- * bomb: the imported total looked right only until the NEXT
- * `intakeRepo.recomputeDay` for that date — triggered by adding or editing
- * ANY food_entry for it, even a completely unrelated one, weeks later. At
- * that point recomputeDay re-derives the row from food_entry alone, finds
- * none (or only the new entry), and silently overwrites the imported
- * historical total down to near-zero — no error, no warning, and this
- * value feeds straight into computeTDEE's intake window (day_intake is one
- * of only two tables the engine reads). A restored backup's history could
- * evaporate the first time the user touched a logged item on that date.
- *
- * Fixed by importing each day as ONE synthetic food_entry row instead
- * (`source: 'manual'`, `confidence: 'medium'` — a whole day's total is a
- * real number but no longer attributable to a specific item, so it must
- * not read as more certain than it is; a deterministic id keyed on the
- * date so re-importing the same backup upserts that same row rather than
- * duplicating it), then calling the exact same `intakeRepo.recomputeDay`
- * every other food_entry mutation goes through. A later food_entry edit
- * for that date now recomputes CORRECTLY — the imported total is IN the
- * sum being re-derived, not a value the sum silently replaces. The
- * synthetic row is a completely normal food_entry afterwards: editable and
- * deletable forever like anything else (PRD §10).
- *
- * `is_complete` has no food_entry-derivable equivalent — it's applied as
- * an explicit column update AFTER recomputeDay runs (recomputeDay's own
- * documented behavior is to preserve whatever is already stored, which
- * would otherwise ignore this CSV's value).
- *
- * Documented tradeoff, matching this function's original intended use
- * ("restoring a JSON/CSV backup on a fresh install where food_entry
- * history may not be re-imported"): if food_entry rows already exist for
- * an imported date — e.g. re-running this import onto a device with live
- * data rather than a fresh install — the synthetic entry ADDS to them
- * rather than replacing the day's total. This assumes a fresh/empty day,
- * exactly like the JSON restore flow it exists alongside; it is not a
- * general-purpose "overwrite today's log" tool.
- */
 export async function importDayIntakeCsv(db: Database, csvText: string): Promise<ImportResult> {
-  const rows = parseCsv(csvText);
-  const errors: string[] = [];
-  let rowsImported = 0;
-
-  for (const row of rows) {
-    if (!row.date) {
-      errors.push('row missing required "date" field, skipped');
-      continue;
-    }
-    // ⚠️ kcal is REQUIRED, and this is not the same rule as the macros
-    // below it. A day-intake row IS the day's energy; a row that doesn't
-    // carry one is not an observation of anything. `?? 0` used to write a
-    // genuine 0 kcal day_intake row (and a matching 0 kcal food_entry
-    // row) for any CSV whose kcal column was missing or unreadable — the
-    // exact "one phantom zero-calorie day corrupts an entire window"
-    // shape CLAUDE.md names, made worse here because `is_complete` is
-    // taken straight from the CSV, so the day was usually marked
-    // complete too. Skipping with an error is the honest outcome: the
-    // user is told which date was dropped and why, and nothing enters the
-    // engine's intake window claiming to be measured.
-    //
-    // Macros keep `?? 0`, deliberately. They are allowed to be absent from
-    // a day's record, 0g is a meaningful reading of them, they never reach
-    // the TDEE engine (only kcal does), and this row already carries
-    // confidence 'medium' so nothing downstream presents them as measured
-    // facts.
-    const kcal = parseNumber(row.kcal ?? '', 'kcal', errors);
-    if (kcal === null) {
-      errors.push(`row for "${row.date}" has no usable kcal value, skipped`);
-      continue;
-    }
-    const protein_g = parseNumber(row.protein_g ?? '', 'protein_g', errors) ?? 0;
-    const carbs_g = parseNumber(row.carbs_g ?? '', 'carbs_g', errors) ?? 0;
-    const fat_g = parseNumber(row.fat_g ?? '', 'fat_g', errors) ?? 0;
-    const is_complete = row.is_complete === '' || row.is_complete === undefined ? 1 : Number(row.is_complete) ? 1 : 0;
-
-    // Deterministic per-date id — re-importing the same backup updates
-    // this exact synthetic row (see ON CONFLICT below) instead of piling
-    // up duplicate food_entry rows and double-counting the day.
-    const entryId = `csv_import_day_${row.date}`;
-
-    await db.runAsync(
-      `INSERT INTO food_entry
-         (id, date, logged_at, name, grams, kcal, protein_g, carbs_g, fat_g, source, confidence, pot_id, raw_input)
-       VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, 'manual', 'medium', NULL, ?)
-       ON CONFLICT(id) DO UPDATE SET
-         logged_at = excluded.logged_at,
-         kcal = excluded.kcal,
-         protein_g = excluded.protein_g,
-         carbs_g = excluded.carbs_g,
-         fat_g = excluded.fat_g`,
-      [entryId, row.date, Date.now(), 'Imported day total (CSV)', kcal, protein_g, carbs_g, fat_g, 'Imported via day_intake CSV backup']
-    );
-
-    // The one true derivation path (intakeRepo.ts) — never a second
-    // formula for how day_intake's numeric columns come to be.
-    await intakeRepo.recomputeDay(db, row.date);
-    await db.runAsync('UPDATE day_intake SET is_complete = ? WHERE date = ?', [is_complete, row.date]);
-
-    rowsImported += 1;
-  }
-
-  return { table: 'day_intake', rowsImported, errors };
+  return commitImport(db, await planDayIntakeImport(db, csvText));
 }

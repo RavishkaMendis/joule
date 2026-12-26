@@ -26,6 +26,8 @@ import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
 import { colors, radii, spacing, type } from '../lib/theme';
 import { Button, Pill, ScreenHeader, SectionHeader } from '../components/ui';
 import * as haptics from '../lib/haptics';
+import { runAction } from '../lib/runAction';
+import { useSingleFlight } from '../lib/useSingleFlight';
 import { getDatabase } from '../lib/db';
 import { generateId } from '../lib/ids';
 import * as exerciseRepo from '../db/repositories/workoutExerciseRepo';
@@ -59,21 +61,30 @@ export function WorkoutExerciseFormScreen() {
   const [error, setError] = useState<string | null>(null);
   const [removal, setRemoval] = useState<RemovalDecision | null>(null);
   const [busy, setBusy] = useState(false);
+  const [missing, setMissing] = useState(false);
+  /** Sets already logged: changing how it's logged would reinterpret them. */
+  const [typeLocked, setTypeLocked] = useState(false);
+  const single = useSingleFlight();
 
   useEffect(() => {
     if (!exerciseId) return;
-    void (async () => {
+    void runAction('open that exercise', async () => {
       const db = await getDatabase();
       const row = await exerciseRepo.getExercise(db, exerciseId);
-      if (!row) return;
+      if (!row) {
+        setMissing(true);
+        return;
+      }
       setExisting(row);
       setName(row.name);
       setCategory(row.category);
       setSecondary(parseSecondaryMuscles(row.secondary_muscles));
       setEquipment(row.equipment);
       setExerciseType(row.exercise_type);
-      setRemoval(decideExerciseRemoval(row.is_custom === 1, await exerciseRepo.countExerciseUsage(db, row.id)));
-    })();
+      const usage = await exerciseRepo.countExerciseUsage(db, row.id);
+      setTypeLocked(usage.sets > 0);
+      setRemoval(decideExerciseRemoval(row.is_custom === 1, usage));
+    });
   }, [exerciseId]);
 
   const readOnly = existing !== null && existing.is_custom !== 1;
@@ -82,10 +93,17 @@ export function WorkoutExerciseFormScreen() {
     setSecondary((cur) => (cur.includes(m) ? cur.filter((x) => x !== m) : [...cur, m]));
   };
 
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  /** One save or duplicate at a time. */
+  const guarded = (what: string, action: () => Promise<void>) =>
+    void single('save', async () => {
+      setBusy(true);
+      setError(null);
+      await runAction(what, action);
+      setBusy(false);
+    });
+
+  const save = () =>
+    guarded('save this exercise', async () => {
       const db = await getDatabase();
       const check = validateExerciseName(name, await exerciseRepo.listVisibleExerciseNames(db, exerciseId));
       if (!check.ok) {
@@ -117,31 +135,20 @@ export function WorkoutExerciseFormScreen() {
       haptics.success();
       if (sessionId) {
         await workoutSessionRepo.addSlot(db, sessionId, created.id);
-        navigation.navigate('WorkoutSession', { sessionId });
+        // Back to the workout that is already open, not a second copy of it.
+        navigation.popTo('WorkoutSession', { sessionId });
       } else {
         navigation.goBack();
       }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
-  const duplicate = async () => {
-    if (!existing) return;
-    setBusy(true);
-    try {
-      const db = await getDatabase();
-      const copy = await exerciseRepo.duplicateExercise(db, existing.id, generateId('exercise'));
+  const duplicate = () =>
+    guarded('duplicate this exercise', async () => {
+      if (!existing) return;
+      const copy = await exerciseRepo.duplicateExercise(await getDatabase(), existing.id, generateId('exercise'));
       haptics.success();
       navigation.replace('WorkoutExerciseForm', { exerciseId: copy.id, sessionId });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   const remove = () => {
     if (!existing || !removal || removal.action === 'none') return;
@@ -153,19 +160,26 @@ export function WorkoutExerciseFormScreen() {
         { text: 'Cancel', style: 'cancel' },
         {
           text: hide ? 'Hide' : 'Delete',
-          style: hide ? 'default' : 'destructive',
-          onPress: () => {
-            void (async () => {
+          onPress: () =>
+            guarded(hide ? 'hide this exercise' : 'delete this exercise', async () => {
               const db = await getDatabase();
               if (hide) await exerciseRepo.setExerciseArchived(db, existing.id, true);
               else await exerciseRepo.deleteCustomExercise(db, existing.id);
               navigation.goBack();
-            })();
-          },
+            }),
         },
       ]
     );
   };
+
+  if (missing) {
+    return (
+      <View style={[styles.screen, styles.missing]}>
+        <Text style={styles.muted}>This exercise is no longer here.</Text>
+        <Button label="Go back" variant="secondary" onPress={() => navigation.goBack()} />
+      </View>
+    );
+  }
 
   return (
     <KeyboardAvoidingView style={styles.screen} behavior={MODAL_KEYBOARD_BEHAVIOR}>
@@ -210,10 +224,13 @@ export function WorkoutExerciseFormScreen() {
         <SectionHeader title="How you log it" style={styles.section} />
         <View style={styles.chips}>
           {EXERCISE_TYPES.map((t) => (
-            <Pill key={t.value} label={t.label} selected={exerciseType === t.value} disabled={readOnly} onPress={() => setExerciseType(t.value)} />
+            <Pill key={t.value} label={t.label} selected={exerciseType === t.value} disabled={readOnly || typeLocked} onPress={() => setExerciseType(t.value)} />
           ))}
         </View>
         <Text style={styles.hint}>{EXERCISE_TYPES.find((t) => t.value === exerciseType)?.hint}</Text>
+        {typeLocked && !readOnly && (
+          <Text style={styles.hint}>You’ve logged sets with this, so how it’s logged can’t change. Create a new exercise instead.</Text>
+        )}
 
         {error && <Text style={styles.muted}>{error}</Text>}
 
@@ -222,13 +239,13 @@ export function WorkoutExerciseFormScreen() {
             label={busy ? 'Saving…' : exerciseId ? 'Save' : sessionId ? 'Create and add to workout' : 'Create'}
             fullWidth
             disabled={busy}
-            onPress={() => void save()}
+            onPress={save}
             style={styles.save}
           />
         )}
 
         {existing && (
-          <Button label="Duplicate as a custom exercise" variant="secondary" fullWidth disabled={busy} onPress={() => void duplicate()} style={styles.secondary} />
+          <Button label="Duplicate as a custom exercise" variant="secondary" fullWidth disabled={busy} onPress={duplicate} style={styles.secondary} />
         )}
 
         {existing && removal && removal.action !== 'none' && (
@@ -259,6 +276,7 @@ const styles = StyleSheet.create({
   },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   save: { marginTop: spacing.lg },
+  missing: { alignItems: 'center', justifyContent: 'center', gap: spacing.md, padding: spacing.gutter },
   secondary: { marginTop: spacing.sm },
   // Not red: removing your own exercise is a legitimate choice, the confirm
   // dialog is the safeguard (no red, no guilt).

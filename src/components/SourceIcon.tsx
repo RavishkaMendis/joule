@@ -8,25 +8,26 @@
 // accessibility label, which still announces it.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { Text, View, StyleSheet } from 'react-native';
-import { colors, type } from '../lib/theme';
+import { View, StyleSheet } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { colors } from '../lib/theme';
 import type { EntryConfidence, FoodEntrySource } from '../db/types';
 
-const SOURCE_GLYPH: Record<FoodEntrySource, string> = {
-  manual: 'M',
-  barcode: 'B',
-  label_ocr: 'L',
-  meal_photo: 'P',
-  voice: 'V',
-  pot: 'PT',
-  afcd: 'DB',
+const SOURCE_ICON: Record<FoodEntrySource, keyof typeof Ionicons.glyphMap> = {
+  manual: 'create-outline',
+  barcode: 'barcode-outline',
+  label_ocr: 'document-text-outline',
+  meal_photo: 'camera-outline',
+  voice: 'mic-outline',
+  pot: 'restaurant-outline',
+  afcd: 'library-outline',
 };
 
-const SOURCE_LABEL: Record<FoodEntrySource, string> = {
-  manual: 'Manual entry',
-  barcode: 'Barcode scan',
-  label_ocr: 'Label scan',
-  meal_photo: 'Photo estimate',
+export const SOURCE_LABEL: Record<FoodEntrySource, string> = {
+  manual: 'Typed in',
+  barcode: 'Barcode',
+  label_ocr: 'Nutrition label',
+  meal_photo: 'Meal photo',
   voice: 'Voice note',
   pot: 'Pot serving',
   afcd: 'Food database',
@@ -39,8 +40,13 @@ type Props = {
 
 export function SourceIcon({ source, confidence }: Props) {
   return (
-    <View style={styles.container} accessibilityLabel={`${SOURCE_LABEL[source]}, ${confidence} confidence`}>
-      <Text style={styles.glyph}>{SOURCE_GLYPH[source]}</Text>
+    <View
+      style={styles.container}
+      accessible
+      accessibilityRole="image"
+      accessibilityLabel={`${SOURCE_LABEL[source]}, ${confidence} confidence`}
+    >
+      <Ionicons name={SOURCE_ICON[source]} size={18} color={colors.textTertiary} />
     </View>
   );
 }
@@ -49,15 +55,5 @@ const styles = StyleSheet.create({
   container: {
     alignItems: 'center',
     minWidth: 28,
-  },
-  glyph: {
-    ...type.small,
-    color: colors.textTertiary,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderStrong,
-    borderRadius: 6,
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-    overflow: 'hidden',
   },
 });

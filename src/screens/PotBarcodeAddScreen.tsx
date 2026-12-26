@@ -36,8 +36,8 @@
 // ingredient; the untouched AI estimate for an upgrade).
 // ═══════════════════════════════════════════════════════════════════════
 
-import { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, KeyboardAvoidingView, Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult, type CameraCapturedPicture } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
 import { useNavigation, useRoute } from '@react-navigation/native';
@@ -59,6 +59,10 @@ import { describeAiFailure } from '../lib/captureJobs/jobReducer';
 import { applyPanelToRow, pendingEntryToDraftParam, potIngredientToDraftParam, resolveBarcodeUpgrade } from '../lib/potActions';
 import type { PotIngredient } from '../db/repositories/potRepo';
 import { Button, Card } from '../components/ui';
+import { useAiConsent } from '../components/AiConsent';
+import { showToast } from '../lib/toast';
+import { useSingleFlight } from '../lib/useSingleFlight';
+import { confidenceLabel } from '../lib/confidenceLabels';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'PotBarcodeAdd'>;
 type Route = RouteProp<RootStackParamList, 'PotBarcodeAdd'>;
@@ -92,6 +96,13 @@ export function PotBarcodeAddScreen() {
   const [gramsText, setGramsText] = useState('');
   const [labelCameraRef, setLabelCameraRef] = useState<CameraView | null>(null);
   const lookupInFlightRef = useRef(false);
+  const { ensureConsent, consentSheet } = useAiConsent();
+  const singleFlight = useSingleFlight();
+  const [notice, setNotice] = useState<string>();
+  const appliedRef = useRef(false);
+  // Which label read is still wanted; cancelling or leaving bumps it.
+  const run = useRef(0);
+  useEffect(() => () => void (run.current += 1), []);
 
   const goBack = useCallback(() => navigation.goBack(), [navigation]);
 
@@ -136,20 +147,29 @@ export function PotBarcodeAddScreen() {
   // ── Label-OCR escape hatch (offered on a barcode miss) ──────────────
   const analyseLabelPhoto = useCallback(
     async (uri: string, fallbackBase64?: string) => {
+      if (!(await ensureConsent())) {
+        setNotice('Nothing was sent. Allow AI features to read labels.');
+        return;
+      }
+      setNotice(undefined);
+      const mine = (run.current += 1);
       setState({ phase: 'label_analysing' });
       // Downscale like every other capture path — a full-resolution label
       // photo can blow the proxy's request-size cap.
       let base64: string;
       try {
         base64 = await downsizedBase64(uri, fallbackBase64);
-      } catch {
+      } catch (err) {
+        console.error('[PotBarcodeAdd] could not read photo', err);
+        if (run.current !== mine) return;
         setState({
           phase: 'label_error',
-          message: "That photo couldn't be read. Try again, or add this ingredient manually.",
+          message: "That photo couldn't be read. Try again, or add this ingredient yourself.",
         });
         return;
       }
       const result = await runLabelOcr(base64);
+      if (run.current !== mine) return;
       // runLabelOcr/finishRun (src/lib/ai/runs.ts) never returns `ok: true`
       // with an empty `entries` array — a zero-item response is already
       // surfaced as `ok: false, reason: 'no_items'` — so `!result.ok` alone
@@ -160,7 +180,7 @@ export function PotBarcodeAddScreen() {
         // its label-specific wording; everything else defers.
         const message =
           result.reason === 'no_items'
-            ? "Couldn't read that label — try again with the per-100g column in frame, or add this ingredient manually."
+            ? "Couldn't read that label. Try again with the per 100 g column in frame, or add this ingredient yourself."
             : describeAiFailure('label_ocr', result);
         setState({ phase: 'label_error', message });
         return;
@@ -177,32 +197,40 @@ export function PotBarcodeAddScreen() {
       const per100g = entry.per100g ?? scaleTo100(entry);
       setState({ phase: 'found', name: entry.name, per100g, confidence: entry.confidence });
     },
-    [upgradeRow]
+    [upgradeRow, ensureConsent]
   );
 
-  const captureLabelPhoto = useCallback(async () => {
+  const captureLabelPhoto = useCallback(() => singleFlight('label', async () => {
     if (!labelCameraRef) return;
     try {
       const photo: CameraCapturedPicture = await labelCameraRef.takePictureAsync({ base64: true, quality: 0.7 });
       await analyseLabelPhoto(photo.uri, photo.base64);
-    } catch {
-      // Capture failed transiently — stay on the label camera so the user can just retry the shutter.
+    } catch (err) {
+      console.error('[PotBarcodeAdd] capture failed', err);
+      showToast('Couldn\u2019t take the photo. Try again.');
     }
-  }, [labelCameraRef, analyseLabelPhoto]);
+  }), [labelCameraRef, analyseLabelPhoto, singleFlight]);
 
-  const pickLabelFromGallery = useCallback(async () => {
-    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], base64: true, quality: 0.7 });
-    if (result.canceled || result.assets.length === 0) return;
-    const asset = result.assets[0];
-    await analyseLabelPhoto(asset.uri, asset.base64 ?? undefined);
-  }, [analyseLabelPhoto]);
+  const pickLabelFromGallery = useCallback(() => singleFlight('label', async () => {
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], base64: true, quality: 0.7 });
+      if (result.canceled || result.assets.length === 0) return;
+      const asset = result.assets[0];
+      await analyseLabelPhoto(asset.uri, asset.base64 ?? undefined);
+    } catch (err) {
+      console.error('[PotBarcodeAdd] gallery failed', err);
+      showToast('Couldn\u2019t open your photos. Try again.');
+    }
+  }), [analyseLabelPhoto, singleFlight]);
 
   const parsedGrams = parseRequiredNumber(gramsText);
   const canAddNew = state.phase === 'found' && parsedGrams.valid && parsedGrams.value > 0;
 
   /** Plain "add a new ingredient" path (no upgradeRow) — unchanged: user states how many raw grams went in, one new draft row is appended. */
   const handleAddNew = () => {
-    if (state.phase !== 'found' || !parsedGrams.valid) return;
+    // A double tap would append the ingredient twice.
+    if (state.phase !== 'found' || !canAddNew || appliedRef.current) return;
+    appliedRef.current = true;
     const grams = parsedGrams.value;
     const macros = scaleFromPer100g(state.per100g, grams);
     const draft: PotIngredientDraftParam = pendingEntryToDraftParam({
@@ -235,7 +263,8 @@ export function PotBarcodeAddScreen() {
 
   /** Per-row upgrade path — the scan is already fully resolved (grams preserved, confidence raised) by the time this fires; this just hands it back to PotCreateScreen. */
   const handleApplyUpgrade = () => {
-    if (!upgradeRow || state.phase !== 'found_upgrade') return;
+    if (!upgradeRow || state.phase !== 'found_upgrade' || appliedRef.current) return;
+    appliedRef.current = true;
     const draft = potIngredientToDraftParam(state.upgraded, state.upgraded.confidence ?? upgradeRow.currentConfidence);
     // Same popTo fix as handleAddNew above — this is the "upgrade an
     // existing row" path, so losing the in-progress pot here would be
@@ -262,12 +291,16 @@ export function PotBarcodeAddScreen() {
           {permission.canAskAgain
             ? 'Joule needs the camera to scan a barcode.'
             : upgradeRow
-              ? 'Camera permission was denied. The existing estimate for this ingredient is unaffected.'
-              : 'Camera permission was denied. You can still add this ingredient manually.'}
+              ? 'Camera access is off for Joule. Turn it on in your phone settings. This ingredient\u2019s estimate is unchanged.'
+              : 'Camera access is off for Joule. Turn it on in your phone settings, or add this ingredient yourself.'}
         </Text>
         <View style={styles.statusActions}>
-          {permission.canAskAgain && <Button label="Grant camera access" onPress={() => void requestPermission()} fullWidth />}
-          <Button label={upgradeRow ? 'Back' : 'Back to manual entry'} variant="ghost" onPress={goBack} fullWidth />
+          {permission.canAskAgain ? (
+            <Button label="Allow camera access" onPress={() => void requestPermission()} fullWidth />
+          ) : (
+            <Button label="Open settings" onPress={() => void Linking.openSettings()} fullWidth />
+          )}
+          <Button label={upgradeRow ? 'Back' : 'Add it yourself'} variant="ghost" onPress={goBack} fullWidth />
         </View>
       </View>
     );
@@ -290,7 +323,15 @@ export function PotBarcodeAddScreen() {
       return (
         <View style={[styles.statusScreen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
           <ActivityIndicator color={colors.accent} size="large" />
-          <Text style={styles.statusMessage}>Reading the panel…</Text>
+          <Text style={styles.statusMessage}>Reading the label…</Text>
+          <Button
+            label="Cancel"
+            variant="secondary"
+            onPress={() => {
+              run.current += 1;
+              setState({ phase: 'label_camera' });
+            }}
+          />
         </View>
       );
     }
@@ -303,7 +344,7 @@ export function PotBarcodeAddScreen() {
           <View style={styles.statusActions}>
             <Button label="Try again" onPress={() => setState({ phase: 'label_camera' })} fullWidth />
             <Button
-              label={upgradeRow ? 'Cancel — keep the current estimate' : 'Add this ingredient manually instead'}
+              label={upgradeRow ? 'Keep the current estimate' : 'Add this ingredient yourself'}
               variant="ghost"
               onPress={goBack}
               fullWidth
@@ -321,7 +362,7 @@ export function PotBarcodeAddScreen() {
           <View style={styles.reticleArea}>
             <View style={styles.labelFrame} />
             <View style={styles.hintPill}>
-              <Text style={styles.hintText}>Frame the per-100g nutrition column</Text>
+              <Text style={styles.hintText}>{notice ?? 'Frame the per 100 g nutrition column'}</Text>
             </View>
           </View>
           <View style={styles.labelControlRow}>
@@ -334,6 +375,7 @@ export function PotBarcodeAddScreen() {
             </Pressable>
           </View>
         </View>
+        {consentSheet}
       </View>
     );
   }
@@ -344,18 +386,18 @@ export function PotBarcodeAddScreen() {
       <View style={[styles.statusScreen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
         <Text style={styles.statusTitle}>{upgraded.name}</Text>
         <Text style={styles.statusMessage}>
-          Replace &ldquo;{upgradeRow.currentName}&rdquo; ({Math.round(upgradeRow.grams)}g) with this panel data? The grams
-          stay exactly what you already entered — only the per-gram macros and confidence change.
+          Use these label figures for &ldquo;{upgradeRow.currentName}&rdquo; ({Math.round(upgradeRow.grams)} g)? Your grams
+          stay the same. Only the nutrition changes.
         </Text>
         <Card raised style={styles.estimateCard}>
           <Text style={styles.estimate}>
-            ≈ {Math.round(upgraded.kcal)} kcal at {Math.round(upgraded.grams)}g · confidence: {upgraded.confidence}
+            ≈ {Math.round(upgraded.kcal)} kcal at {Math.round(upgraded.grams)} g · {confidenceLabel(upgraded.confidence ?? upgradeRow.currentConfidence)}
           </Text>
         </Card>
         <View style={styles.statusActions}>
           <Button label="Apply to ingredient" onPress={handleApplyUpgrade} fullWidth />
           <Button label="Scan a different barcode" variant="secondary" onPress={rescan} fullWidth />
-          <Button label="Cancel — keep the current estimate" variant="ghost" onPress={goBack} fullWidth />
+          <Button label="Keep the current estimate" variant="ghost" onPress={goBack} fullWidth />
         </View>
       </View>
     );
@@ -384,6 +426,7 @@ export function PotBarcodeAddScreen() {
             placeholder="0"
             placeholderTextColor={colors.textTertiary}
             autoFocus
+            accessibilityLabel="Raw grams that went into the pot"
           />
           <Text style={styles.unit}>g</Text>
         </View>
@@ -411,7 +454,7 @@ export function PotBarcodeAddScreen() {
             <Button label="Scan the nutrition label instead" variant="secondary" onPress={() => setState({ phase: 'label_camera' })} fullWidth />
           )}
           <Button
-            label={upgradeRow ? 'Keep the current estimate for this ingredient' : 'Add this ingredient manually instead'}
+            label={upgradeRow ? 'Keep the current estimate' : 'Add this ingredient yourself'}
             variant="ghost"
             onPress={goBack}
             fullWidth
@@ -444,7 +487,7 @@ export function PotBarcodeAddScreen() {
           )}
         </View>
         <Pressable onPress={goBack} style={styles.smallButton} accessibilityRole="button">
-          <Text style={styles.smallButtonText}>{upgradeRow ? 'Cancel — keep the current estimate' : 'Cancel — add manually instead'}</Text>
+          <Text style={styles.smallButtonText}>{upgradeRow ? 'Cancel and keep the current estimate' : 'Cancel and add it yourself'}</Text>
         </Pressable>
       </View>
     </View>

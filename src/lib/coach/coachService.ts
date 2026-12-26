@@ -139,6 +139,10 @@ export async function runCoachTurn(
   }
   if (!result.ok) return { ok: false, reason: describeCoachError(result.error) };
 
+  // The chat may have been cleared while we waited: don't leave a reply with
+  // no question, or memory drawn from a conversation the person threw away.
+  if (!(await coachRepo.getMessage(db, userMessageId))) return { ok: false, reason: 'That message is no longer there.' };
+
   const replyId = newId();
   await coachRepo.addMessage(db, { id: replyId, role: 'assistant', text: result.response.reply, created_at: now() });
   const memoryResult = await applyMemoryUpdates(db, result.response.memory_updates, now());

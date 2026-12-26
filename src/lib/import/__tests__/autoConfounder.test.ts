@@ -28,7 +28,7 @@ describe('suggestConfounders', () => {
   it('suggests poor_sleep when sleep is below the threshold and a weight reading exists with no confounder', () => {
     const suggestions = suggestConfounders([estimate({ sleep_minutes: 180 })], [weight({})]);
     expect(suggestions).toEqual([
-      { date: '2026-09-05', suggested: 'poor_sleep', reason: expect.stringContaining('3.0h sleep') },
+      { date: '2026-09-05', suggested: 'poor_sleep', reason: expect.stringContaining('3.0 hours of sleep') },
     ]);
   });
 

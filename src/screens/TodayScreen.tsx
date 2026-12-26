@@ -4,25 +4,16 @@
 // Layout order:
 //   1. Date header (task addition: previous/next + calendar picker)
 //   2. At most ONE next action (capture result / check-in / first run)
-//   3. Status block (headline kcal, remaining, PCF, TDEE+trend)
+//   3. Status block (headline kcal, remaining, PCF, daily burn + trend), weight
 //   4. At most one meal prompt (dismissible for the day)
 //   5. Entry list (selected day's items, tap to edit, swipe to delete)
 //   6. FAB (tap for the input-method menu — PRD §9.1 originally also
 //      specified "hold for voice"; voice logging has since been removed)
 //
-// ⚠️ WEIGHT IS NOT ON THIS SCREEN ANY MORE (task: "Weight is also not
-// required here because we have our Trends dashboard. Current weight can
-// be displayed there"). Three things left together:
-//   - the WeightPrompt card (a morning nudge, shown only on days with no
-//     reading yet)
-//   - StatusBlock's permanent "Weight" row (the always-there second door)
-//   - the "Log this morning's weight" CTA
-// Weight is Trends' subject — that is where the trend it feeds is drawn —
-// so it lives there now, and Trends' weight figure opens the manage/edit
-// screen. See WeightHistoryScreen's header: that chain is the app's ONLY
-// route to weight logging, and src/components/__tests__/WeightDoor.test.tsx
-// pins it. Two blocks on Today for one fact that belonged to another
-// screen was the duplication the owner was pointing at.
+// WEIGHT: one row under the status block, for the day being viewed — today's
+// weigh-in or "Log weight", one tap to WeightEntry. The owner asked for it,
+// it was lost in a redesign, and TodayScreen.test.tsx now pins it. The trend
+// and the history list stay on Trends.
 //
 // NO SAVED-FOOD CHIPS, NO POT ROW (owner report: "Saved foods come up in
 // the dashboard as well which takes a lot of screen real-estate. Easy if
@@ -76,8 +67,8 @@
 // decision note below `checkInDue` for why.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { useCallback, useEffect, useState } from 'react';
-import { Alert, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -88,6 +79,12 @@ import { getDatabase } from '../lib/db';
 import { useEngine } from '../lib/useEngine';
 import { CHECK_IN_DUE_MS, checkInCountdownLabel, daysUntilCheckIn } from '../lib/checkInLogic';
 import { todayLocalISO } from '../lib/localDate';
+import { useSelectedDay } from '../lib/useToday';
+import { useSingleFlight } from '../lib/useSingleFlight';
+import { runAction } from '../lib/runAction';
+import { showToast } from '../lib/toast';
+import { formatWeightKg } from '../lib/format';
+import * as weightRepo from '../db/repositories/weightRepo';
 import { clampToToday, previousDay } from '../lib/dateNav';
 import * as foodRepo from '../db/repositories/foodRepo';
 import * as intakeRepo from '../db/repositories/intakeRepo';
@@ -101,7 +98,7 @@ import { EntryList } from '../components/EntryList';
 import { ConfirmSheet } from '../components/ConfirmSheet';
 import type { PendingEntry } from '../lib/pendingEntry';
 import type { MealGroup } from '../lib/mealGrouping';
-import { Fab } from '../components/Fab';
+import { Fab, FAB_CLEARANCE } from '../components/Fab';
 import { InputMethodMenu, type InputMethod } from '../components/InputMethodMenu';
 import { DateHeader } from '../components/DateHeader';
 // Background scan jobs (task brief: "the scanning can take a minute" —
@@ -109,7 +106,13 @@ import { DateHeader } from '../components/DateHeader';
 // entirely; rendering it is the only integration point Today needs.
 import { CaptureJobsIndicator } from '../components/capture/CaptureJobsIndicator';
 import { useCaptureJobsList } from '../lib/captureJobs';
-import { deleteFoodEntry, pendingEntriesForMealOnDate } from '../lib/foodEntryActions';
+import {
+  changeMealType,
+  deleteFoodEntry,
+  deleteMealGroup,
+  pendingEntriesForMealOnDate,
+  subscribeLogChanges,
+} from '../lib/foodEntryActions';
 import { MEAL_TYPES } from '../lib/mealType';
 import { suggestMealForNow } from '../lib/mealSuggestion';
 import { saveEntriesAsTemplate } from '../lib/mealTemplateActions';
@@ -143,14 +146,7 @@ export function TodayScreen() {
   const engine = useEngine();
   const jobs = useCaptureJobsList();
   const [entries, setEntries] = useState<FoodEntryRow[]>([]);
-  // ⚠️ Weight is deliberately NOT read on this screen any more (task:
-  // "Weight is also not required here because we have our Trends
-  // dashboard. Current weight can be displayed there"). The selected day's
-  // reading, the StatusBlock weight row and the WeightPrompt card were all
-  // removed together — weight is Trends' subject, and Trends is where the
-  // trend it feeds is drawn. Weight LOGGING is still reachable: Trends'
-  // weight figure opens WeightHistoryScreen, which is the app's door (see
-  // that screen's header — do not remove it without putting one back).
+  const [weightKg, setWeightKg] = useState<number | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   // "Did I log everything on this day?" (PRD §4.4). A date with no
@@ -162,7 +158,7 @@ export function TodayScreen() {
   // sees, so a stale TDEE would be shown otherwise.
   const [dayIsComplete, setDayIsComplete] = useState(true);
   // ⚠️ No `templates` state: saved meals no longer render on Today at all
-  // (owner: the daily bubble is gone). They live under + → Saved → Meals.
+  // (owner: the daily bubble is gone). They live under + → Saved meals.
   // The last ACCEPTED (measured) target, read only to tell the owner what a
   // live manual override is standing in front of. Never written from here.
   const [measuredKcal, setMeasuredKcal] = useState<number | null>(null);
@@ -181,23 +177,22 @@ export function TodayScreen() {
   // PendingEntry[], open the existing ConfirmSheet" plumbing every other
   // input path uses. `null` when no sheet is open.
   const [confirmEntries, setConfirmEntries] = useState<PendingEntry[] | null>(null);
-  const today = todayLocalISO();
-  // The date this screen is currently showing — defaults to today, and
-  // "Today" is always one tap away via DateHeader regardless of how far
-  // back this has been navigated (task requirement). Every load below
-  // reads/writes against `selectedDate`, never a hardcoded `today` — the
-  // one exception is capture routes (barcode/label/photo), which
-  // intentionally always log against today; see handleSelectInput below.
-  const [selectedDate, setSelectedDate] = useState(today);
+  // The date this screen is showing. Follows today across midnight (or a night
+  // in the background) while the owner is on today; a day they picked stays
+  // put. Every read and write below uses it, and every capture route is handed
+  // it.
+  const { date: selectedDate, today, setDate: setSelectedDate } = useSelectedDay();
   const isViewingToday = selectedDate === today;
+  const singleFlight = useSingleFlight();
 
-  // Single choke point: every date-nav interaction (arrows, calendar tap)
-  // passes through here, so the selected date can never end up in the
-  // future no matter which control produced the candidate value — a
-  // future-dated intake row would corrupt the TDEE engine's daily axis.
-  const changeSelectedDate = useCallback((candidate: string) => {
-    setSelectedDate(clampToToday(candidate));
-  }, []);
+  // Single choke point: no date-nav control can put the selection in the
+  // future — a future-dated intake row would corrupt the engine's daily axis.
+  const changeSelectedDate = useCallback(
+    (candidate: string) => {
+      setSelectedDate(clampToToday(candidate));
+    },
+    [setSelectedDate]
+  );
 
   // Each input path (PRD §7) is just a different way to populate the one
   // shared ConfirmSheet, so this only picks a capture route — nothing
@@ -303,15 +298,22 @@ export function TodayScreen() {
       : null
   );
 
+  // Only the newest load may write state: flicking through days quickly must
+  // not leave one day's entries under another day's heading.
+  const loadSeq = useRef(0);
   const loadDayData = useCallback(async () => {
+    const seq = ++loadSeq.current;
     const db = await getDatabase();
-    const [dayEntries, prevDayEntries, dayIntake, accepted, dismissed] = await Promise.all([
+    const [dayEntries, prevDayEntries, dayIntake, accepted, dismissed, weighIn] = await Promise.all([
       foodRepo.getEntriesForDate(db, selectedDate),
       foodRepo.getEntriesForDate(db, previousDay(selectedDate)),
       intakeRepo.getDay(db, selectedDate),
       getAcceptedTargets(db),
       isMealPromptDismissed(db, todayLocalISO()),
+      weightRepo.getByDate(db, selectedDate),
     ]);
+    if (seq !== loadSeq.current) return;
+    setWeightKg(weighIn?.weight_kg ?? null);
     setEntries(dayEntries);
     setMeasuredKcal(accepted?.targetKcal ?? null);
     setMealPromptDismissed(dismissed);
@@ -343,6 +345,16 @@ export function TodayScreen() {
     }, [loadDayData, refreshEngine])
   );
 
+  // A toast's "Undo" brings rows back while this screen is already in front.
+  useEffect(
+    () =>
+      subscribeLogChanges(() => {
+        void loadDayData();
+        void refreshEngine();
+      }),
+    [loadDayData, refreshEngine]
+  );
+
   const totals = entries.reduce(
     (acc, e) => ({
       kcal: acc.kcal + e.kcal,
@@ -353,65 +365,57 @@ export function TodayScreen() {
     { kcal: 0, protein_g: 0, carbs_g: 0, fat_g: 0 }
   );
 
+  const reloadAll = useCallback(async () => {
+    await loadDayData();
+    await refreshEngine();
+  }, [loadDayData, refreshEngine]);
+
+  // Deletes show their own "Undo" toast (foodEntryActions).
   const handleDelete = useCallback(
-    async (entry: FoodEntryRow) => {
-      const db = await getDatabase();
-      await deleteFoodEntry(db, entry.id);
-      await loadDayData();
-      await refreshEngine();
-    },
-    [loadDayData, refreshEngine]
+    (entry: FoodEntryRow) =>
+      singleFlight(`delete:${entry.id}`, async () => {
+        await runAction('delete that', async () => deleteFoodEntry(await getDatabase(), entry.id));
+        await reloadAll();
+      }),
+    [singleFlight, reloadAll]
   );
 
-  // Deleting a collapsed meal row deletes every entry in its group in one
-  // go — foodRepo.deleteGroup already triggers intakeRepo.recomputeDay
-  // for every affected date, so this must NOT call recomputeDay itself.
   const handleDeleteGroup = useCallback(
-    async (mealGroupId: string) => {
-      const db = await getDatabase();
-      await foodRepo.deleteGroup(db, mealGroupId);
-      await loadDayData();
-      await refreshEngine();
-    },
-    [loadDayData, refreshEngine]
+    (mealGroupId: string) =>
+      singleFlight(`delete:${mealGroupId}`, async () => {
+        await runAction('delete that meal', async () => deleteMealGroup(await getDatabase(), mealGroupId));
+        await reloadAll();
+      }),
+    [singleFlight, reloadAll]
   );
 
-  // Reassigning meal type after the fact (task requirement — PRD §10
-  // "everything editable forever"). Not on the logging fast path, so a
-  // plain sequential loop over foodRepo.updateEntry is fine here even for
-  // a multi-item meal-photo group — foodRepo already re-triggers
-  // intakeRepo.recomputeDay per call, which is a harmless no-op for the
-  // day's totals since meal_type doesn't feed the TDEE engine or
-  // day_intake's kcal/macro columns at all.
+  // Moving a row or a whole meal. Meal type doesn't feed the engine.
   const handleChangeMealType = useCallback(
-    async (entryIds: string[], mealType: MealType) => {
-      const db = await getDatabase();
-      for (const id of entryIds) {
-        await foodRepo.updateEntry(db, id, { meal_type: mealType });
-      }
-      await loadDayData();
-    },
-    [loadDayData]
+    (entryIds: string[], mealType: MealType) =>
+      singleFlight('meal-type', async () => {
+        await runAction('move that', async () => changeMealType(await getDatabase(), entryIds, mealType));
+        await loadDayData();
+      }),
+    [singleFlight, loadDayData]
   );
 
   // R2 — yesterday's entries rebuilt as PendingEntry[] for a fresh confirm.
   const handleTapRepeatMeal = useCallback(
-    async (mealType: MealType) => {
-      const db = await getDatabase();
-      const entries = await pendingEntriesForMealOnDate(db, previousDay(selectedDate), mealType);
-      setConfirmEntries(entries);
-    },
-    [selectedDate]
+    (mealType: MealType) =>
+      singleFlight('repeat', () =>
+        runAction('open yesterday\u2019s meal', async () => {
+          const db = await getDatabase();
+          setConfirmEntries(await pendingEntriesForMealOnDate(db, previousDay(selectedDate), mealType));
+        })
+      ),
+    [singleFlight, selectedDate]
   );
 
-  // Fired once the shared ConfirmSheet has written every row (its own
-  // foodRepo.addEntry loop already triggered intakeRepo.recomputeDay per
-  // entry) — only the reload/refresh every confirm path here does.
+  // ConfirmSheet has already written every row; this only reloads.
   const handleConfirmRepeat = useCallback(async () => {
     setConfirmEntries(null);
-    await loadDayData();
-    await refreshEngine();
-  }, [loadDayData, refreshEngine]);
+    await reloadAll();
+  }, [reloadAll]);
 
   const handleCancelConfirm = useCallback(() => {
     setConfirmEntries(null);
@@ -419,30 +423,21 @@ export function TodayScreen() {
 
   const handleDismissMealPrompt = useCallback(async () => {
     setMealPromptDismissed(true);
-    const db = await getDatabase();
-    await dismissMealPromptForDay(db, todayLocalISO());
+    await runAction('hide that', async () => dismissMealPromptForDay(await getDatabase(), todayLocalISO()));
   }, []);
 
-  // R1's write side — opens the naming sheet for a grouped row's own
-  // members (EntryList's swipe action).
-  // The one writer of `is_complete` in the app (see DayCompletenessNote's
-  // header for why this is a correction the owner reaches for rather than
-  // a prompt the app raises). `setDayIsComplete` first so the tap feels
-  // instant, then the reload overwrites it with what the database actually
-  // holds — the state is never the source of truth, only a preview of it.
-  //
-  // The engine refresh is not optional: this flag changes which days
-  // computeTDEE includes, so leaving it out would leave the TDEE range on
-  // screen describing a series the user just corrected.
+  // The one writer of `is_complete` in the app. The engine refresh is not
+  // optional: this flag changes which days computeTDEE includes.
   const handleSetDayComplete = useCallback(
-    async (isComplete: boolean) => {
-      setDayIsComplete(isComplete);
-      const db = await getDatabase();
-      await intakeRepo.setComplete(db, selectedDate, isComplete);
-      await loadDayData();
-      await refreshEngine();
-    },
-    [selectedDate, loadDayData, refreshEngine]
+    (isComplete: boolean) =>
+      singleFlight('complete', async () => {
+        setDayIsComplete(isComplete);
+        await runAction('update this day', async () =>
+          intakeRepo.setComplete(await getDatabase(), selectedDate, isComplete)
+        );
+        await reloadAll();
+      }),
+    [singleFlight, selectedDate, reloadAll]
   );
 
   const handleRequestSaveAsTemplate = useCallback((group: MealGroup) => {
@@ -450,45 +445,50 @@ export function TodayScreen() {
   }, []);
 
   const handleSaveTemplateName = useCallback(
-    async (name: string) => {
-      if (!saveTemplateTarget) return;
-      const db = await getDatabase();
-      await saveEntriesAsTemplate(db, name, saveTemplateTarget.members);
-      setSaveTemplateTarget(null);
-      Alert.alert('Saved as a meal', `"${name}" is under + → Saved → Meals.`);
-    },
-    [saveTemplateTarget]
+    (name: string) =>
+      singleFlight('template', async () => {
+        if (!saveTemplateTarget) return;
+        const ok = await runAction('save this meal', async () =>
+          saveEntriesAsTemplate(await getDatabase(), name, saveTemplateTarget.members)
+        );
+        if (!ok) return;
+        setSaveTemplateTarget(null);
+        showToast(`Saved \u201c${name}\u201d to Saved meals`);
+      }),
+    [singleFlight, saveTemplateTarget]
   );
 
-  // "Save to my foods" from a logged entry. Saving twice is harmless —
-  // saveEntryToMyFoods returns the existing food rather than duplicating it.
-  const handleSaveEntryToFoods = useCallback(async (entry: FoodEntryRow) => {
-    try {
-      const db = await getDatabase();
-      const { food, created } = await saveEntryToMyFoods(db, entry);
-      Alert.alert(created ? 'Saved to my foods' : 'Already in my foods', `"${food.name}" is under + → Saved → Foods.`);
-    } catch (e) {
-      Alert.alert('Could not save', e instanceof Error ? e.message : String(e));
-    }
-  }, []);
+  // Saving twice is harmless — the existing food is returned, not duplicated.
+  const handleSaveEntryToFoods = useCallback(
+    (entry: FoodEntryRow) =>
+      singleFlight(`save:${entry.id}`, () =>
+        runAction('save this food', async () => {
+          const { food, created } = await saveEntryToMyFoods(await getDatabase(), entry);
+          showToast(created ? `Saved \u201c${food.name}\u201d to Saved foods` : 'Already in Saved foods');
+        })
+      ),
+    [singleFlight]
+  );
 
   const handleRenameGroup = useCallback(
-    async (name: string) => {
-      if (!renameTarget) return;
-      const db = await getDatabase();
-      await renameMealGroup(db, renameTarget.members, name);
-      setRenameTarget(null);
-      await loadDayData();
-    },
-    [renameTarget, loadDayData]
+    (name: string) =>
+      singleFlight('rename', async () => {
+        if (!renameTarget) return;
+        const ok = await runAction('rename this meal', async () =>
+          renameMealGroup(await getDatabase(), renameTarget.members, name)
+        );
+        if (!ok) return;
+        setRenameTarget(null);
+        await loadDayData();
+      }),
+    [singleFlight, renameTarget, loadDayData]
   );
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
-    await loadDayData();
-    await refreshEngine();
+    await runAction('refresh', reloadAll);
     setRefreshing(false);
-  }, [loadDayData, refreshEngine]);
+  }, [reloadAll]);
 
   // First-run guidance: a brand-new install has no targets and no entries
   // yet — instead of a bare "0" and dead space, tell the user the two
@@ -533,8 +533,10 @@ export function TodayScreen() {
   // and already renders nothing when there are no jobs), so this is only
   // used to make the OTHER two defer to it, never to gate its mount.
   const hasCaptureResult = jobs.length > 0;
-  const nextAction: 'capture' | 'checkin' | 'firstrun' | null = hasCaptureResult
+  const nextAction: 'capture' | 'details' | 'checkin' | 'firstrun' | null = hasCaptureResult
     ? 'capture'
+    : engine.detailsProblem
+    ? 'details'
     : checkInDue
       ? 'checkin'
       : isFirstRun
@@ -554,7 +556,11 @@ export function TodayScreen() {
   return (
     <View style={styles.screen}>
       <ScrollView
-        contentContainerStyle={[styles.scrollContent, { paddingTop: insets.top + spacing.md }]}
+        contentContainerStyle={[
+          styles.scrollContent,
+          // Room under the last row so the + button never covers its calories.
+          { paddingTop: insets.top + spacing.md, paddingBottom: FAB_CLEARANCE + insets.bottom },
+        ]}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={colors.textSecondary} />}
       >
         <ScreenHeader
@@ -590,6 +596,21 @@ export function TodayScreen() {
             "today", not yet a new section; StatusBlock below gets the
             larger sectionSpacer regardless of whether anything rendered
             here, so the layout doesn't jump when there's nothing to show. */}
+        {nextAction === 'details' && (
+          <>
+            <View style={styles.blockSpacer} />
+            <Card padded={false} style={styles.banner}>
+              <ListRow
+                testID="today-details-row"
+                title="Check your details"
+                subtitle={engine.detailsProblem ?? undefined}
+                onPress={() => navigation.navigate('Profile')}
+                left={<Ionicons name="person-circle-outline" size={24} color={colors.accent} />}
+              />
+            </Card>
+          </>
+        )}
+
         {nextAction === 'checkin' && (
           <>
             <View style={styles.blockSpacer} />
@@ -610,9 +631,7 @@ export function TodayScreen() {
             <Card style={styles.banner}>
               <Text style={styles.firstRunTitle}>Welcome to Joule</Text>
               <Text style={styles.firstRunBody}>
-                Two things get the engine started: log your first meal below, and weigh in each morning. There&apos;s
-                no target yet — that arrives after your first weekly check-in, once there&apos;s a week of data to
-                measure.
+                Log what you eat with the + button and weigh in each morning. Joule adjusts your target once a week.
               </Text>
             </Card>
           </>
@@ -643,13 +662,23 @@ export function TodayScreen() {
           <Text style={styles.checkInCountdown}>{checkInCountdown}</Text>
         )}
 
+        <View style={styles.tightSpacer} />
+        <Card padded={false} style={styles.banner}>
+          <ListRow
+            testID="today-weight-row"
+            title={weightKg === null ? 'Log weight' : 'Weight'}
+            subtitle={weightKg === null ? undefined : formatWeightKg(weightKg)}
+            onPress={() => navigation.navigate('WeightEntry', { date: selectedDate })}
+            left={<Ionicons name="scale-outline" size={22} color={colors.accent} />}
+          />
+        </Card>
+
         {/* Action group: the one meal prompt, when there is one and it has
             not been dismissed for the day. Tap = one-tap-then-review (a
             mandatory ConfirmSheet beat); × hides it until tomorrow.
 
-            Saved meals are deliberately NOT here any more — they were a row
-            of pills on every day, every time. They live under + → Saved →
-            Meals, one or two taps away. */}
+            Saved meals are deliberately NOT here — they live under
+            + → Saved meals. */}
         {repeatableMealNow && !mealPromptDismissed && (
           <>
             <View style={styles.sectionSpacer} />
@@ -667,6 +696,7 @@ export function TodayScreen() {
         <View style={styles.sectionSpacer} />
         <EntryList
           entries={entries}
+          isToday={isViewingToday}
           onEdit={(entry) => navigation.navigate('FoodEntry', { date: entry.date, entryId: entry.id })}
           onDelete={(entry) => void handleDelete(entry)}
           onDeleteGroup={(mealGroupId) => void handleDeleteGroup(mealGroupId)}
@@ -689,8 +719,6 @@ export function TodayScreen() {
           entryCount={entries.length}
           onSetComplete={(next) => void handleSetDayComplete(next)}
         />
-
-        <View style={styles.bottomPadding} />
       </ScrollView>
 
       <Fab onPress={() => setMenuOpen(true)} />
@@ -789,8 +817,5 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.gutter,
     marginTop: spacing.sm,
     marginBottom: spacing.sm,
-  },
-  bottomPadding: {
-    height: 96,
   },
 });

@@ -31,14 +31,10 @@ export function TrendBadge({ progression }: { progression: ExerciseProgression }
     return <Text style={styles.hint}>Log this exercise again to see progress</Text>;
   }
 
-  if (progression.percentChangeVsPrevious === null) {
-    // previous_weight_zero: a bodyweight exercise with no added load has
-    // no weight basis for a % change — say so plainly rather than hiding
-    // the badge or showing a misleading 0%/blank.
-    return <Text style={styles.hint}>No weight basis for a % change yet (bodyweight exercise)</Text>;
-  }
+  // Bodyweight or timed: there is no weight to compare. The sets above show it.
+  if (progression.percentChangeVsPrevious === null) return null;
 
-  const label = progression.confidence === 'comparison' ? 'since last time' : 'vs last session';
+  const label = progression.confidence === 'comparison' ? 'since last time' : 'vs last workout';
   // Two points is a comparison, not a trend, so it doesn't earn the same
   // visual weight — reuse the same confidence ladder food entries use
   // (PRD §10) rather than inventing a second dimming scheme.
@@ -64,10 +60,10 @@ const styles = StyleSheet.create({
   },
   label: {
     ...type.caption,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
   },
   hint: {
     ...type.caption,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
   },
 });

@@ -15,6 +15,8 @@
 import { StyleSheet, Text, View } from 'react-native';
 import { colors, numeric, spacing, type } from '../../lib/theme';
 import { chartCard } from '../charts/chartCard';
+import { InfoButton } from '../ui';
+import { formatNumber } from '../../lib/format';
 import type { MuscleGroupVolume } from '../../lib/training/muscleGroupBalance';
 
 type Props = {
@@ -28,39 +30,47 @@ const CATEGORY_LABELS: Record<string, string> = {
   shoulders: 'Shoulders',
   arms: 'Arms',
   core: 'Core',
-  uncategorized: 'Uncategorized',
+  uncategorized: 'Other',
 };
 
 function fmtVolume(v: number): string {
-  return `${Math.round(v).toLocaleString()} kg`;
+  return `${formatNumber(v)} kg`;
 }
 
 export function MuscleGroupBalanceChart({ balance }: Props) {
   const totalSets = balance.reduce((sum, b) => sum + b.setCount, 0);
 
+  const header = (
+    <View style={styles.titleRow}>
+      <Text style={styles.title}>Muscle balance</Text>
+      <InfoButton id="muscleBalance" />
+    </View>
+  );
+
   if (totalSets === 0) {
     return (
       <View style={styles.container}>
-        <Text style={styles.title}>Muscle-group balance</Text>
-        <Text style={styles.empty}>
-          Needs at least one logged working set — this will show which regions are getting volume and which aren&apos;t,
-          across chest/back/legs/shoulders/arms/core.
-        </Text>
+        {header}
+        <Text style={styles.empty}>No working sets logged yet.</Text>
       </View>
     );
   }
 
   const maxVolume = Math.max(...balance.map((b) => b.volume), 1);
-  const anyBodyweightOnly = balance.some((b) => b.setCount > 0 && b.volume === 0);
 
   return (
     <View style={styles.container}>
-      <Text style={styles.title}>Muscle-group balance</Text>
+      {header}
       <View style={styles.list}>
         {balance.map((row) => {
           const widthFraction = maxVolume > 0 ? row.volume / maxVolume : 0;
           return (
-            <View key={row.category} style={styles.row}>
+            <View
+              key={row.category}
+              style={styles.row}
+              accessible
+              accessibilityLabel={`${CATEGORY_LABELS[row.category] ?? row.category}: ${row.setCount === 0 ? 'no sets' : `${row.setCount} sets, ${fmtVolume(row.volume)}`}`}
+            >
               <Text style={styles.rowLabel}>{CATEGORY_LABELS[row.category] ?? row.category}</Text>
               <View style={styles.barTrack}>
                 <View style={[styles.barFill, { flex: Math.max(widthFraction, 0.015) }]} />
@@ -76,17 +86,6 @@ export function MuscleGroupBalanceChart({ balance }: Props) {
           );
         })}
       </View>
-      <Text style={styles.footnote}>
-        Volume = Σ(weight × reps) over working sets only (warm-ups excluded), grouped by each exercise&apos;s muscle
-        category and summed over the selected window. Bar length is each region&apos;s share of the busiest region
-        shown here, not a percentage of an anatomical total.
-      </Text>
-      {anyBodyweightOnly && (
-        <Text style={styles.footnote}>
-          A region can show 0 kg but still have working sets logged (bodyweight-only work, e.g. plank/hanging leg
-          raise) — that&apos;s real training with no added-load basis for a volume figure, not neglect.
-        </Text>
-      )}
     </View>
   );
 }
@@ -106,13 +105,13 @@ const styles = StyleSheet.create({
   // title straight onto the list/empty text, so they restore the 8px
   // the hand-rolled style had — without it the heading sits flush
   // against the paragraph in the empty state.
+  titleRow: { flexDirection: 'row', alignItems: 'center', marginBottom: spacing.sm },
   title: {
     ...chartCard.title,
-    marginBottom: spacing.sm,
   },
   empty: {
     ...type.caption,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
     lineHeight: 19,
   },
   list: {
@@ -125,8 +124,8 @@ const styles = StyleSheet.create({
   },
   rowLabel: {
     ...type.sectionLabel,
-    color: colors.textTertiary,
-    width: 84,
+    color: colors.textSecondary,
+    minWidth: 84,
   },
   barTrack: {
     flex: 1,
@@ -142,7 +141,7 @@ const styles = StyleSheet.create({
     borderRadius: 5,
   },
   rowValues: {
-    width: 82,
+    minWidth: 82,
     alignItems: 'flex-end',
   },
   rowVolume: {
@@ -153,12 +152,6 @@ const styles = StyleSheet.create({
   rowFraction: {
     ...type.small,
     ...numeric,
-    color: colors.textTertiary,
-  },
-  footnote: {
-    ...type.small,
-    color: colors.textTertiary,
-    marginTop: spacing.sm,
-    lineHeight: 16,
+    color: colors.textSecondary,
   },
 });

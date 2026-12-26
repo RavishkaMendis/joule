@@ -18,26 +18,17 @@
 // thing on this screen — it visually asserts a measured result that
 // isn't one yet.
 //
-// Chosen treatment (neutral, not a warning):
-//   - The expenditure line over 'seeding' days renders further dimmed
-//     (via `colors.confidence.low` instead of `colors.textSecondary`),
-//     on top of the dashing it already had — a second, independent signal
-//     that this segment is less certain, same hue family throughout.
-//   - The shaded gap fill is SUPPRESSED entirely over 'seeding' days.
-//     Any gap fill already implies "this area under the curve is a real
-//     quantity"; over a seeded segment that quantity is arithmetic, not
-//     observation, so no fill is drawn rather than a fainter version of
-//     the same claim. A once-per-chart footnote explains why days near
-//     the start of a data set show no shading, so the absence doesn't
-//     read as a rendering bug.
-// No red/amber introduced — only the existing confidence-ladder opacity
-// steps and the dashing the expenditure line already used.
+// So: "Burned" is a solid line when measured and DASHED while it is a first
+// estimate, and no gap is shaded (or averaged) over those days.
+// Only fully logged days are passed in (see analytics/trendsData.ts).
 // ═══════════════════════════════════════════════════════════════════════
 
 import { View, Text, StyleSheet } from 'react-native';
-import Svg, { Polyline, Polygon } from 'react-native-svg';
+import Svg, { Circle, G, Line, Polyline, Polygon } from 'react-native-svg';
 import { colors, spacing, type } from '../../lib/theme';
 import { chartCard } from './chartCard';
+import { ChartHeader } from './ChartHeader';
+import { formatNumber } from '../../lib/format';
 import { ChartGrid, CHART_GRID_LEFT } from './ChartGrid';
 import { useChartWidth } from './chartWidth';
 import { StatFigure } from '../StatFigure';
@@ -95,10 +86,9 @@ export function EnergyBalanceChart({ series, height = 170 }: Props) {
   if (series.length === 0 || knownDaysCount < MIN_POINTS_TO_RENDER) {
     return (
       <View style={chartCard.container}>
-        <Text style={chartCard.title}>Energy balance</Text>
+        <ChartHeader title="Energy balance" info="energyBalance" />
         <Text style={chartCard.empty}>
-          Needs a few days of both logged intake and an expenditure estimate — this fills in as you log food and
-          weigh in.
+          Appears after {MIN_POINTS_TO_RENDER} fully logged days and a weigh-in.
         </Text>
       </View>
     );
@@ -141,77 +131,79 @@ export function EnergyBalanceChart({ series, height = 170 }: Props) {
     return { points: [...forward, ...backward].join(' '), seeded: group.seeded };
   });
 
-  const latest = [...series].reverse().find(bothKnown);
-  const avgBalance = (() => {
-    const balances = series.map((p) => p.balanceKcal).filter((b): b is number => b !== null);
-    if (balances.length === 0) return null;
-    return balances.reduce((a, b) => a + b, 0) / balances.length;
-  })();
+  // Averaged over measured days only: a difference against a first estimate
+  // is not a surplus or deficit.
+  const balances = series
+    .filter((p) => p.expenditureQuality !== 'seeding')
+    .map((p) => p.balanceKcal)
+    .filter((b): b is number => b !== null);
+  const avgBalance = balances.length === 0 ? null : balances.reduce((a, b) => a + b, 0) / balances.length;
+  const direction =
+    avgBalance === null || Math.round(avgBalance) === 0 ? 'vs burn' : avgBalance < 0 ? 'under burn' : 'over burn';
+  const summary =
+    avgBalance === null
+      ? 'Calories eaten and burned each day. Your daily burn is still a first estimate.'
+      : `Calories eaten and burned each day. On average you ate ${formatNumber(Math.abs(avgBalance))} kcal a day ${direction}, over ${balances.length} days.`;
+
+  // A day with gaps either side would draw as an invisible one-point line.
+  const lonely = runs.filter((run) => run.length === 1).map((run) => run[0]);
 
   return (
     <View style={chartCard.container}>
-      <View style={chartCard.headerRow}>
-        <Text style={chartCard.title}>Energy balance</Text>
+      <ChartHeader title="Energy balance" info="energyBalance">
         {avgBalance !== null && (
-          // The sign stays ON the figure — it is part of the number, not a
-          // qualifier. `+320` and `320` are opposite claims about the energy
-          // balance, so a reader skimming must not have to reach the unit.
-          <StatFigure
-            value={`${avgBalance >= 0 ? '+' : ''}${Math.round(avgBalance).toLocaleString()}`}
-            unit="kcal/day avg"
-          />
+          // The direction is part of the number: over and under are opposite
+          // claims, so it is spelled out beside the figure.
+          <StatFigure value={formatNumber(Math.abs(avgBalance))} unit={`kcal a day ${direction}`} />
         )}
+      </ChartHeader>
+      <View accessible accessibilityRole="image" accessibilityLabel={summary}>
+        <Svg width={width} height={height}>
+          <ChartGrid domain={yDomain} yScale={yScale} width={width} right={CHART_PADDING.right} />
+          {gapSegments.map(
+            (seg, i) =>
+              // Fill suppressed over first-estimate days: see module header.
+              !seg.seeded && <Polygon key={`gap-${i}`} points={seg.points} fill={colors.accent} opacity={0.1} />
+          )}
+          {expenditureSegments.map((seg, i) => (
+            <Polyline
+              key={`exp-${i}`}
+              points={seg.points}
+              fill="none"
+              stroke={colors.textSecondary}
+              strokeWidth={2}
+              strokeDasharray={seg.seeded ? '4,3' : undefined}
+            />
+          ))}
+          {intakePolylines.map((points, i) => (
+            <Polyline key={`intake-${i}`} points={points} fill="none" stroke={colors.accent} strokeWidth={2} />
+          ))}
+          {lonely.map((i) => (
+            <G key={`dot-${i}`}>
+              <Circle cx={xScale(i)} cy={yScale(series[i].expenditureKcal as number)} r={2} fill={colors.textSecondary} />
+              <Circle cx={xScale(i)} cy={yScale(series[i].intakeKcal as number)} r={2.5} fill={colors.accent} />
+            </G>
+          ))}
+        </Svg>
       </View>
-      <Svg width={width} height={height}>
-        <ChartGrid domain={yDomain} yScale={yScale} width={width} right={CHART_PADDING.right} />
-        {gapSegments.map(
-          (seg, i) =>
-            // Fill suppressed over seeded days — see module header. The
-            // shaded area is meant to read as a measured surplus/deficit;
-            // over a cold-start seed it would be shading arithmetic.
-            !seg.seeded && <Polygon key={`gap-${i}`} points={seg.points} fill={colors.accent} opacity={0.1} />
-        )}
-        {expenditureSegments.map((seg, i) => (
-          <Polyline
-            key={`exp-${i}`}
-            points={seg.points}
-            fill="none"
-            stroke={seg.seeded ? colors.confidence.low : colors.textSecondary}
-            strokeWidth={2}
-            strokeDasharray="4,3"
-          />
-        ))}
-        {intakePolylines.map((points, i) => (
-          <Polyline key={`intake-${i}`} points={points} fill="none" stroke={colors.accent} strokeWidth={2} />
-        ))}
-      </Svg>
       <View style={styles.legendRow}>
-        <View style={styles.legendItem}>
-          <View style={[styles.legendSwatch, { backgroundColor: colors.accent }]} />
-          <Text style={styles.legendText}>Intake (logged)</Text>
-        </View>
-        <View style={styles.legendItem}>
-          <View style={[styles.legendSwatch, styles.legendSwatchDashed]} />
-          <Text style={styles.legendText}>Expenditure (estimated)</Text>
-        </View>
-        {anySeeding && (
-          <View style={styles.legendItem}>
-            <View style={[styles.legendSwatch, styles.legendSwatchSeeded]} />
-            <Text style={styles.legendText}>Expenditure (seeded)</Text>
-          </View>
+        <LegendItem label="Eaten" color={colors.accent} />
+        {series.some((p) => bothKnown(p) && p.expenditureQuality !== 'seeding') && (
+          <LegendItem label="Burned" color={colors.textSecondary} />
         )}
+        {anySeeding && <LegendItem label="Burned (first estimate)" color={colors.textSecondary} dashed />}
       </View>
-      <Text style={styles.hint}>
-        {latest
-          ? `Shaded gap is the day's surplus or deficit — it's the same neutral tone either direction.`
-          : ''}
-      </Text>
-      {anySeeding && (
-        <Text style={styles.hint}>
-          Faint dashed segments with no shading are days before roughly two weeks of data exist — expenditure there
-          is a height/weight/age estimate, not yet a measurement, so no surplus/deficit is shaded.
-        </Text>
-      )}
+    </View>
+  );
+}
+
+function LegendItem({ label, color, dashed = false }: { label: string; color: string; dashed?: boolean }) {
+  return (
+    <View style={styles.legendItem}>
+      <Svg width={16} height={4}>
+        <Line x1={0} x2={16} y1={2} y2={2} stroke={color} strokeWidth={2} strokeDasharray={dashed ? '4,3' : undefined} />
+      </Svg>
+      <Text style={styles.legendText}>{label}</Text>
     </View>
   );
 }
@@ -219,7 +211,9 @@ export function EnergyBalanceChart({ series, height = 170 }: Props) {
 const styles = StyleSheet.create({
   legendRow: {
     flexDirection: 'row',
-    gap: spacing.md,
+    flexWrap: 'wrap',
+    columnGap: spacing.md,
+    rowGap: spacing.xs,
     marginTop: spacing.xs,
   },
   legendItem: {
@@ -227,24 +221,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: spacing.sm,
   },
-  legendSwatch: {
-    width: 10,
-    height: 2,
-    borderRadius: 1,
-  },
-  legendSwatchDashed: {
-    backgroundColor: colors.textSecondary,
-  },
-  legendSwatchSeeded: {
-    backgroundColor: colors.confidence.low,
-  },
   legendText: {
     ...type.small,
     color: colors.textTertiary,
-  },
-  hint: {
-    ...type.small,
-    color: colors.textTertiary,
-    marginTop: spacing.xs,
   },
 });

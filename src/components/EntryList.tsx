@@ -45,7 +45,8 @@ import { useState } from 'react';
 import { Pressable, Text, View, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import Swipeable from 'react-native-gesture-handler/Swipeable';
-import { colors, numeric, radii, spacing, type } from '../lib/theme';
+import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
+import { formatGrams, formatKcal, formatNumber } from '../lib/format';
 import * as haptics from '../lib/haptics';
 import { confidenceStripe } from '../lib/cardStyle';
 import { confidenceRank, formatPhotoScale } from '../lib/confidenceLabels';
@@ -53,7 +54,7 @@ import type { EntryConfidence, FoodEntryRow, MealType } from '../db/types';
 import { type MealGroup } from '../lib/mealGrouping';
 import { groupEntriesBySection, type MealSection } from '../lib/mealSections';
 import { groupDisplayLabel } from '../lib/mealGroupActions';
-import { SourceIcon } from './SourceIcon';
+import { SourceIcon, SOURCE_LABEL } from './SourceIcon';
 import { Button, Card } from './ui';
 import { MealTypeSheet } from './MealTypeSheet';
 
@@ -69,6 +70,28 @@ function worstConfidence(members: FoodEntryRow[]): EntryConfidence {
     'exact'
   );
 }
+
+/** Medium and low figures are estimates: marked with "≈" as well as the stripe, so it is never shade alone. */
+export function isEstimate(confidence: EntryConfidence): boolean {
+  return confidence === 'medium' || confidence === 'low';
+}
+
+export function rowKcalText(kcal: number, confidence: EntryConfidence): string {
+  return `${isEstimate(confidence) ? '≈' : ''}${formatNumber(kcal)}`;
+}
+
+function rowKcalSpoken(kcal: number, confidence: EntryConfidence): string {
+  return `${formatNumber(kcal)} calories${isEstimate(confidence) ? ', estimate' : ''}`;
+}
+
+const macroLine = (m: { protein_g: number; carbs_g: number; fat_g: number }) =>
+  `P${formatNumber(m.protein_g)} C${formatNumber(m.carbs_g)} F${formatNumber(m.fat_g)}`;
+
+/** A supplement logged as food has no weight: show none rather than "0 g". */
+const gramsPrefix = (grams: number) => (grams > 0 ? `${formatGrams(grams)} · ` : '');
+
+const entryLabel = (e: FoodEntryRow) =>
+  `${e.name}, ${e.grams > 0 ? `${formatGrams(e.grams)}, ` : ''}${rowKcalSpoken(e.kcal, e.confidence)}, ${SOURCE_LABEL[e.source]}`;
 
 /** The leading confidence stripe (design/Main.dc.html) — a 3px rounded bar, fill = confidence tier. The one confidence signal per row; SourceIcon stays neutral so the two don't duplicate each other. */
 function ConfidenceStripe({ confidence }: { confidence: EntryConfidence }) {
@@ -102,6 +125,8 @@ function PhotoScaleBadge({ scale }: { scale: number | null }) {
 
 type Props = {
   entries: FoodEntryRow[];
+  /** Wording of the empty state: "today" only when the day on screen is today. */
+  isToday?: boolean;
   onEdit: (entry: FoodEntryRow) => void;
   onDelete: (entry: FoodEntryRow) => void;
   /** Deletes every entry in a meal group at once (the collapsed row's swipe-to-delete action). */
@@ -135,6 +160,7 @@ type SheetTarget = {
 
 export function EntryList({
   entries,
+  isToday = true,
   onEdit,
   onDelete,
   onDeleteGroup,
@@ -148,15 +174,8 @@ export function EntryList({
   if (entries.length === 0) {
     return (
       <Card style={styles.emptyCard}>
-        <Text style={styles.emptyText}>Nothing logged yet today.</Text>
-        {/* Named as a second option rather than a hint to hunt for a chip
-            row above — there is no longer one there (saved foods moved
-            wholly to the Foods tab; see TodayScreen's header). Copy is
-            unconditional now: it used to branch on whether the old
-            quick-add chip row (since deleted, see TodayScreen's header)
-            happened to be rendering, which was the only reason it could
-            ever mention a control that wasn't on screen. */}
-        <Text style={styles.emptySubtext}>Tap + to log a meal, or pick one you saved under Saved.</Text>
+        <Text style={styles.emptyText}>{isToday ? 'Nothing logged yet today.' : 'Nothing logged on this day.'}</Text>
+        <Text style={styles.emptySubtext}>Tap + to log a meal or pick a saved food.</Text>
       </Card>
     );
   }
@@ -218,12 +237,13 @@ function SectionBlock({
         <Text style={styles.sectionTitle} accessibilityRole="header">
           {section.label}
         </Text>
-        <Text style={styles.sectionKcal}>{Math.round(section.totals.kcal)} kcal</Text>
+        <Text style={styles.sectionKcal}>{formatKcal(section.totals.kcal)}</Text>
       </View>
       <Card padded={false}>
         {section.groups.map((group, index) => (
         <View key={group.key} style={index > 0 ? styles.rowDivider : undefined}>
-          {group.mealGroupId === null ? (
+          {/* A meal with one item left is just that item. */}
+          {group.mealGroupId === null || group.members.length === 1 ? (
             <StandaloneRow
               entry={group.members[0]}
               onEdit={onEdit}
@@ -242,7 +262,7 @@ function SectionBlock({
               group={group}
               onEdit={onEdit}
               onDeleteGroup={() => onDeleteGroup(group.mealGroupId as string)}
-              onLongPress={() =>
+              onChangeMeal={() =>
                 onRequestReassign({
                   entryIds: group.members.map((m) => m.id),
                   subjectLabel: groupDisplayLabel(group),
@@ -284,7 +304,7 @@ function StandaloneRow({
               onPress={onSaveToFoods}
               style={styles.saveTemplateAction}
               accessibilityRole="button"
-              accessibilityLabel={`Save ${entry.name} to my foods`}
+              accessibilityLabel={`Save ${entry.name} to Saved foods`}
             >
               <Text style={styles.saveTemplateText}>Save</Text>
             </Pressable>
@@ -300,39 +320,42 @@ function StandaloneRow({
         </>
       )}
     >
-      <Pressable
-        onPress={() => onEdit(entry)}
-        onLongPress={onLongPress}
-        style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-        accessibilityRole="button"
-        accessibilityHint="Long press to change meal"
-      >
-        <ConfidenceStripe confidence={entry.confidence} />
-        <SourceIcon source={entry.source} confidence={entry.confidence} />
-        <View style={styles.rowMiddle}>
-          <View style={styles.rowNameLine}>
-            <Text style={styles.rowName} numberOfLines={1}>
-              {entry.name}
+      <View style={styles.rowOuter}>
+        <Pressable
+          onPress={() => onEdit(entry)}
+          onLongPress={onLongPress}
+          style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
+          accessibilityRole="button"
+          accessibilityLabel={entryLabel(entry)}
+          accessibilityHint="Opens it to edit. Long press to change meal."
+        >
+          <ConfidenceStripe confidence={entry.confidence} />
+          <SourceIcon source={entry.source} confidence={entry.confidence} />
+          <View style={styles.rowMiddle}>
+            <View style={styles.rowNameLine}>
+              <Text style={styles.rowName} numberOfLines={1}>
+                {entry.name}
+              </Text>
+              <PhotoScaleBadge scale={entry.photo_scale} />
+            </View>
+            <Text style={styles.rowMacros}>
+              {gramsPrefix(entry.grams)}
+              {macroLine(entry)}
             </Text>
-            <PhotoScaleBadge scale={entry.photo_scale} />
           </View>
-          <Text style={styles.rowMacros}>
-            {Math.round(entry.grams)}g · P{Math.round(entry.protein_g)} C{Math.round(entry.carbs_g)} F
-            {Math.round(entry.fat_g)}
-          </Text>
-        </View>
+          <Text style={styles.rowKcal}>{rowKcalText(entry.kcal, entry.confidence)}</Text>
+        </Pressable>
         {onSaveToFoods && (
           <Pressable
             onPress={onSaveToFoods}
-            hitSlop={10}
+            style={styles.bookmark}
             accessibilityRole="button"
-            accessibilityLabel={`Save ${entry.name} to my foods`}
+            accessibilityLabel={`Save ${entry.name} to Saved foods`}
           >
             <Ionicons name="bookmark-outline" size={18} color={colors.textSecondary} />
           </Pressable>
         )}
-        <Text style={styles.rowKcal}>{Math.round(entry.kcal)}</Text>
-      </Pressable>
+      </View>
     </Swipeable>
   );
 }
@@ -341,7 +364,7 @@ function GroupedRow({
   group,
   onEdit,
   onDeleteGroup,
-  onLongPress,
+  onChangeMeal,
   onSaveAsTemplate,
   onRename,
 }: {
@@ -349,7 +372,7 @@ function GroupedRow({
   onEdit: (entry: FoodEntryRow) => void;
   onDeleteGroup: () => void;
   /** Opens MealTypeSheet for the WHOLE group — reassigns every member together, since the group renders as one row and must stay in one section. */
-  onLongPress: () => void;
+  onChangeMeal: () => void;
   /** R1 — swipe action alongside Delete. Undefined when the caller doesn't wire template support (renders Delete only, unchanged from before this feature existed). */
   onSaveAsTemplate?: () => void;
   /** Opens the rename sheet. Undefined hides the control. */
@@ -384,42 +407,44 @@ function GroupedRow({
           </>
         )}
       >
-        <Pressable
-          onPress={() => {
-            haptics.selection();
-            setExpanded((v) => !v);
-          }}
-          onLongPress={onLongPress}
-          style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-          accessibilityRole="button"
-          accessibilityLabel={`${label}, ${Math.round(group.totals.kcal)} calories, ${group.members.length} items, ${expanded ? 'expanded' : 'collapsed'}`}
-          accessibilityHint="Long press to change meal"
-        >
-          <ConfidenceStripe confidence={worstConfidence(group.members)} />
-          <View style={styles.groupIconStack}>
-            <Ionicons name={expanded ? 'chevron-down' : 'chevron-forward'} size={18} color={colors.textTertiary} />
-          </View>
-          <View style={styles.rowMiddle}>
-            <Text style={styles.rowName} numberOfLines={1}>
-              {label}
-            </Text>
-            <Text style={styles.rowMacros}>
-              {group.members.length} items · P{Math.round(group.totals.protein_g)} C{Math.round(group.totals.carbs_g)} F
-              {Math.round(group.totals.fat_g)}
-            </Text>
-          </View>
+        <View style={styles.rowOuter}>
+          <Pressable
+            onPress={() => {
+              haptics.selection();
+              setExpanded((v) => !v);
+            }}
+            onLongPress={onChangeMeal}
+            style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
+            accessibilityRole="button"
+            accessibilityState={{ expanded }}
+            accessibilityLabel={`${label}, ${rowKcalSpoken(group.totals.kcal, worstConfidence(group.members))}, ${group.members.length} items`}
+            accessibilityHint="Shows the items. Long press to change meal."
+          >
+            <ConfidenceStripe confidence={worstConfidence(group.members)} />
+            <View style={styles.groupIconStack}>
+              <Ionicons name={expanded ? 'chevron-down' : 'chevron-forward'} size={18} color={colors.textTertiary} />
+            </View>
+            <View style={styles.rowMiddle}>
+              <Text style={styles.rowName} numberOfLines={1}>
+                {label}
+              </Text>
+              <Text style={styles.rowMacros}>
+                {group.members.length} items · {macroLine(group.totals)}
+              </Text>
+            </View>
+            <Text style={styles.rowKcal}>{rowKcalText(group.totals.kcal, worstConfidence(group.members))}</Text>
+          </Pressable>
           {onSaveAsTemplate && (
             <Pressable
               onPress={onSaveAsTemplate}
-              hitSlop={10}
+              style={styles.bookmark}
               accessibilityRole="button"
               accessibilityLabel={`Save ${label} as a meal`}
             >
               <Ionicons name="bookmark-outline" size={18} color={colors.textSecondary} />
             </Pressable>
           )}
-          <Text style={styles.rowKcal}>{Math.round(group.totals.kcal)}</Text>
-        </Pressable>
+        </View>
       </Swipeable>
 
       {expanded && (
@@ -430,6 +455,7 @@ function GroupedRow({
               onPress={() => onEdit(member)}
               style={({ pressed }) => [styles.componentRow, pressed && styles.rowPressed]}
               accessibilityRole="button"
+              accessibilityLabel={entryLabel(member)}
             >
               <ConfidenceStripe confidence={member.confidence} />
               <SourceIcon source={member.source} confidence={member.confidence} />
@@ -441,19 +467,19 @@ function GroupedRow({
                   <PhotoScaleBadge scale={member.photo_scale} />
                 </View>
                 <Text style={styles.rowMacros}>
-                  {Math.round(member.grams)}g · P{Math.round(member.protein_g)} C{Math.round(member.carbs_g)} F
-                  {Math.round(member.fat_g)}
+                  {gramsPrefix(member.grams)}
+                  {macroLine(member)}
                 </Text>
               </View>
-              <Text style={styles.rowKcalSmall}>{Math.round(member.kcal)}</Text>
+              <Text style={styles.rowKcalSmall}>{rowKcalText(member.kcal, member.confidence)}</Text>
             </Pressable>
           ))}
-          {(onSaveAsTemplate || onRename) && (
-            <View style={styles.groupActions}>
-              {onSaveAsTemplate && <Button label="Save as meal" variant="ghost" size="sm" onPress={onSaveAsTemplate} />}
-              {onRename && <Button label="Rename" variant="ghost" size="sm" onPress={onRename} />}
-            </View>
-          )}
+          <View style={styles.groupActions}>
+            <Button label="Change meal" variant="ghost" size="sm" onPress={onChangeMeal} />
+            {onSaveAsTemplate && <Button label="Save as meal" variant="ghost" size="sm" onPress={onSaveAsTemplate} />}
+            {onRename && <Button label="Rename" variant="ghost" size="sm" onPress={onRename} />}
+            <Button label="Delete meal" variant="ghost" size="sm" onPress={onDeleteGroup} />
+          </View>
         </View>
       )}
     </View>
@@ -500,7 +526,18 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     marginTop: spacing.xs,
   },
+  rowOuter: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    backgroundColor: colors.surface,
+  },
+  bookmark: {
+    minWidth: minTouchTarget,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   row: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     minHeight: 60,
@@ -584,6 +621,7 @@ const styles = StyleSheet.create({
   },
   groupActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: spacing.sm,
     paddingBottom: spacing.sm,
     paddingHorizontal: spacing.sm,

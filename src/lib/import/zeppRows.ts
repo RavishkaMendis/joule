@@ -37,10 +37,12 @@ export type RowParseOutcome =
 
 function parseOptionalNumber(raw: string | undefined): number | null {
   if (raw === undefined) return null;
-  const trimmed = raw.trim();
+  let trimmed = raw.trim();
   if (trimmed === '') return null;
+  // "12,345" is twelve thousand, not junk. Nothing a watch records is negative.
+  if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(trimmed)) trimmed = trimmed.replace(/,/g, '');
   const n = Number(trimmed);
-  return Number.isFinite(n) ? n : null;
+  return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
 /**
@@ -70,7 +72,7 @@ export function parseZeppRow(
   if (!iso) {
     return {
       ok: false,
-      failure: { rowIndex, reason: `could not parse date "${rawDate}" (column "${dateColumn}") in any known format` },
+      failure: { rowIndex, reason: `could not read the date "${rawDate}"` },
     };
   }
 
@@ -84,6 +86,10 @@ export function parseZeppRow(
     ok: true,
     row: { date: iso, tdee_est, active_kcal, steps, sleep_minutes, readiness, ambiguityNote },
   };
+}
+
+function hasAnyValue(r: ParsedZeppRow): boolean {
+  return [r.tdee_est, r.active_kcal, r.steps, r.sleep_minutes, r.readiness].some((v) => v !== null);
 }
 
 /**
@@ -102,9 +108,14 @@ export function parseZeppRows(
   const rows: ParsedZeppRow[] = [];
   const failures: RowParseFailure[] = [];
 
+  const mapsAnyValue = [mapping.tdee_est, mapping.active_kcal, mapping.steps, mapping.sleep_minutes, mapping.readiness].some(Boolean);
+
   rawRows.forEach((raw, i) => {
     const outcome = parseZeppRow(raw, mapping, i);
-    if (outcome.ok) {
+    // An all-empty row would overwrite a day already imported with nothing.
+    if (outcome.ok && mapsAnyValue && !hasAnyValue(outcome.row)) {
+      failures.push({ rowIndex: i, reason: 'no numbers on this row' });
+    } else if (outcome.ok) {
       rows.push(outcome.row);
     } else {
       failures.push(outcome.failure);

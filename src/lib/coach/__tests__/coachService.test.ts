@@ -170,3 +170,18 @@ describe('runCoachTurn', () => {
     expect(d.call).not.toHaveBeenCalled();
   });
 });
+
+describe('runCoachTurn and a chat cleared while waiting', () => {
+  it('saves no orphan reply and no memory', async () => {
+    const db = await coachDb();
+    const id = await saveUserMessage(db, 'hello', []);
+    const { d } = deps(async () => {
+      await coachRepo.clearConversation(db);
+      return { ok: true, retried: false, response: { reply: 'hi', memory_updates: [{ op: 'add', text: 'x' }] } };
+    });
+    const result = await runCoachTurn(db, id, TODAY, d);
+    expect(result.ok).toBe(false);
+    expect(await coachRepo.listMessages(db)).toEqual([]);
+    expect(await coachRepo.listMemory(db)).toEqual([]);
+  });
+});

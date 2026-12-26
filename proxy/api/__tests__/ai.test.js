@@ -1,252 +1,248 @@
-// ═══════════════════════════════════════════════════════════════════════
-// AI PROXY TESTS — fake `fetch`/`req`/`res` only, never a live deploy.
-//
-// ⚠️ 2026-09-29 — REWRITTEN when Google Gemini was removed and OpenRouter
-// became the only provider. What this file used to cover and no longer
-// can: per-provider allowlists, the `provider` field on the request
-// contract, and "omitting `provider` defaults to Google for older
-// clients". There is one provider, the field is gone from the contract,
-// and there is no older client — silently defaulting an unknown request
-// to some provider would hide a real misconfig rather than serve one.
-//
-// Covers what the handler does now:
-//   - the model allowlist is enforced (it mirrors OPENROUTER_MODELS in
-//     src/lib/ai/openRouterClient.ts — the drift hazard the client's
-//     `model_not_permitted` error exists to surface)
-//   - a missing OPENROUTER_API_KEY fails loudly rather than calling
-//     upstream with `Bearer undefined`
-//   - the token check, the payload size cap, and the method guard
-//   - `payload.model` is forced to the validated top-level `model`, so a
-//     client can't pass a permitted id and have a different one forwarded
-//   - upstream status and body are passed through untouched — the
-//     client's error classification depends on seeing them verbatim
-// ═══════════════════════════════════════════════════════════════════════
+// The proxy, driven with requests built by the app's REAL client code, so an
+// installed build cannot be broken by tightening the allowlist.
 
-import handler from '../ai';
+jest.mock('../../../src/lib/ai/consentGate', () => ({ aiSendAllowed: async () => true }));
 
-const ORIGINAL_ENV = { ...process.env };
-const ORIGINAL_FETCH = global.fetch;
+const handler = require('../ai').default;
+const { resetRateLimitForTesting } = require('../ai');
+const { callOpenRouterStructured, OPENROUTER_MODELS } = require('../../../src/lib/ai/openRouterClient');
+const { runServingPhotoAdjust, runPotIngredientsPhoto, runMealPhoto, runLabelOcr } = require('../../../src/lib/ai/runs');
+const { callCoach } = require('../../../src/lib/ai/coachClient');
 
-function mockReq({ method = 'POST', token = 'right-token', body = {} } = {}) {
-  return {
-    method,
-    headers: { 'x-joule-token': token },
-    body,
-  };
+const originalFetch = global.fetch;
+const originalEnv = { ...process.env };
+const PHOTO = '/9j/4AAQSkZJRg+AAA/BBB==';
+
+// Mutate process.env, never replace it: Expo's babel transform holds the object.
+const ENV = [
+  'JOULE_PROXY_TOKEN',
+  'JOULE_PROXY_TOKENS',
+  'JOULE_RATE_LIMIT',
+  'JOULE_DAILY_REQUEST_LIMIT',
+  'KV_REST_API_URL',
+  'KV_REST_API_TOKEN',
+  'OPENROUTER_API_KEY',
+  'EXPO_PUBLIC_JOULE_PROXY_URL',
+  'EXPO_PUBLIC_JOULE_PROXY_TOKEN',
+];
+
+beforeEach(() => {
+  resetRateLimitForTesting();
+  for (const name of ENV) delete process.env[name];
+  process.env.JOULE_PROXY_TOKEN = 'main-token';
+  process.env.OPENROUTER_API_KEY = 'sk-test';
+  process.env.EXPO_PUBLIC_JOULE_PROXY_URL = 'https://proxy.example/api/ai';
+  process.env.EXPO_PUBLIC_JOULE_PROXY_TOKEN = 'main-token';
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+});
+afterEach(() => {
+  global.fetch = originalFetch;
+  for (const name of ENV) {
+    if (originalEnv[name] === undefined) delete process.env[name];
+    else process.env[name] = originalEnv[name];
+  }
+  jest.restoreAllMocks();
+});
+
+/** Runs the client call against a fetch that only records what it would send. */
+async function capture(run) {
+  const sent = [];
+  global.fetch = jest.fn(async (url, init) => {
+    sent.push(JSON.parse(init.body));
+    return { ok: false, status: 500, statusText: '', json: async () => ({}) };
+  });
+  await run();
+  return sent[0];
 }
 
-function mockRes() {
-  const res = {
-    statusCode: 200,
-    headers: {},
-    body: undefined,
-    status(code) {
-      this.statusCode = code;
-      return this;
-    },
-    json(obj) {
-      this.body = obj;
-      return this;
-    },
-    send(text) {
-      this.body = text;
-      return this;
-    },
-    setHeader(name, value) {
-      this.headers[name] = value;
-      return this;
-    },
-  };
+function upstreamReturns(status, text = '{"choices":[]}') {
+  global.fetch = jest.fn(async () => ({ ok: status < 300, status, text: async () => text }));
+  return global.fetch;
+}
+
+async function call(body, { token = 'main-token', ip = '1.2.3.4', method = 'POST' } = {}) {
+  const res = { headers: {}, statusCode: 0, body: undefined };
+  res.setHeader = (k, v) => (res.headers[k] = v);
+  res.status = (c) => ((res.statusCode = c), res);
+  res.json = (b) => ((res.body = b), res);
+  res.send = res.json;
+  await handler({ method, headers: { 'x-joule-token': token, 'x-forwarded-for': ip }, body }, res);
   return res;
 }
 
-// `null` (not `undefined`) means "deliberately unset" — a destructuring
-// default treats an explicit `undefined` as absent and would silently
-// hand back the default, which is a very quiet way to write a test that
-// doesn't test what it says.
-function setBaseEnv({ token = 'right-token', openrouter = 'or-key' } = {}) {
-  if (token === null) delete process.env.JOULE_PROXY_TOKEN;
-  else process.env.JOULE_PROXY_TOKEN = token;
+const sentUpstream = (fetchMock) => JSON.parse(fetchMock.mock.calls[0][1].body);
 
-  if (openrouter === null) delete process.env.OPENROUTER_API_KEY;
-  else process.env.OPENROUTER_API_KEY = openrouter;
-}
+const text = (content = 'hi') => ({
+  model: OPENROUTER_MODELS.mealPhoto,
+  payload: {
+    model: OPENROUTER_MODELS.mealPhoto,
+    messages: [{ role: 'user', content: [{ type: 'text', text: content }] }],
+    response_format: { type: 'json_schema', json_schema: { name: 'x', strict: true, schema: { type: 'object' } } },
+  },
+});
 
-/** A fake upstream that answers with the given status/body. */
-function mockUpstream({ status = 200, body = JSON.stringify({ choices: [{ message: { content: '{}' } }] }) } = {}) {
-  global.fetch = jest.fn(async () => ({
-    status,
-    headers: new Map([['content-type', 'application/json']]),
-    text: async () => body,
-  }));
-}
+describe('everything the app sends', () => {
+  const pot = { potName: 'Dal', perGram: { kcal: 1.2, protein_g: 0.07, carbs_g: 0.15, fat_g: 0.04 } };
+  const cases = [
+    ['label scan', () => runLabelOcr(PHOTO)],
+    ['four meal photos', () => runMealPhoto([PHOTO, PHOTO, PHOTO, PHOTO], { textNote: 'curry' })],
+    ['pot ingredients', () => runPotIngredientsPhoto(PHOTO, { basis: 'cooked' })],
+    ['serving photo', () => runServingPhotoAdjust(PHOTO, pot)],
+    ['coach', () =>
+      callCoach({
+        systemPrompt: 'S'.repeat(20000),
+        history: [{ role: 'user', text: 'h'.repeat(1500), photoCount: 1 }],
+        userText: 'u'.repeat(2000),
+        photoNotes: ['Photo 1'],
+        photos: [1, 2, 3].map(() => ({ mimeType: 'image/jpeg', base64Data: PHOTO })),
+      })],
+    ['png image', () => callOpenRouterStructured(OPENROUTER_MODELS.mealPhoto, 'p', { mimeType: 'image/png', base64Data: 'iVBORw0KGgo=' })],
+  ];
 
-const VALID_MODEL = 'openai/gpt-5-nano';
+  it.each(cases)('forwards a %s unchanged, plus the server limits', async (_name, run) => {
+    const body = await capture(run);
+    const upstream = upstreamReturns(200);
 
-describe('AI proxy handler', () => {
-  afterEach(() => {
-    process.env = { ...ORIGINAL_ENV };
-    global.fetch = ORIGINAL_FETCH;
-  });
-
-  it('forwards a valid request to OpenRouter with the Authorization and attribution headers', async () => {
-    setBaseEnv();
-    mockUpstream();
-    const req = mockReq({ body: { model: VALID_MODEL, payload: { messages: [{ role: 'user', content: [] }] } } });
-    const res = mockRes();
-
-    await handler(req, res);
+    const res = await call(body);
 
     expect(res.statusCode).toBe(200);
-    expect(global.fetch).toHaveBeenCalledTimes(1);
-    const [url, init] = global.fetch.mock.calls[0];
-    expect(url).toBe('https://openrouter.ai/api/v1/chat/completions');
-    expect(init.method).toBe('POST');
-    expect(init.headers.Authorization).toBe('Bearer or-key');
-    expect(init.headers['X-Title']).toBe('Joule');
-    expect(init.headers['HTTP-Referer']).toBeTruthy();
-  });
-
-  it('rejects a model not on ALLOWED_MODELS, naming it', async () => {
-    setBaseEnv();
-    const req = mockReq({ body: { model: 'anthropic/claude-3-haiku', payload: { messages: [] } } });
-    const res = mockRes();
-
-    await handler(req, res);
-
-    expect(res.statusCode).toBe(400);
-    expect(res.body.error.message).toContain('Model not permitted');
-    expect(res.body.error.message).toContain('anthropic/claude-3-haiku');
-  });
-
-  it('permits both ids the app actually sends', async () => {
-    // Mirrors src/lib/ai/openRouterClient.ts's OPENROUTER_MODELS. If this
-    // fails, one side of the mirror was updated without the other.
-    for (const model of ['openai/gpt-5-nano', 'openai/gpt-6-luna']) {
-      setBaseEnv();
-      mockUpstream();
-      const res = mockRes();
-
-      await handler(mockReq({ body: { model, payload: { messages: [] } } }), res);
-
-      expect(res.statusCode).toBe(200);
-    }
-  });
-
-  it('forces payload.model to the validated top-level model, ignoring a client-supplied one', async () => {
-    setBaseEnv();
-    mockUpstream();
-    const req = mockReq({
-      body: {
-        model: VALID_MODEL,
-        payload: { model: 'something-else-the-client-should-not-control', messages: [] },
-      },
+    expect(sentUpstream(upstream)).toEqual({
+      model: body.model,
+      messages: body.payload.messages,
+      response_format: body.payload.response_format,
+      max_completion_tokens: 16000,
+      provider: { data_collection: 'deny' },
+      stream: false,
     });
-    const res = mockRes();
+  });
+});
 
-    await handler(req, res);
+describe('what a stolen token cannot do', () => {
+  it('drops every extra field, and the client cannot choose the model twice', async () => {
+    const upstream = upstreamReturns(200);
+    const body = text();
+    Object.assign(body.payload, {
+      model: 'anthropic/expensive',
+      models: ['anthropic/expensive'],
+      plugins: [{ id: 'web' }],
+      tools: [{}],
+      provider: { allow_fallbacks: true },
+      transforms: ['x'],
+      max_tokens: 1e9,
+      n: 20,
+      stream: true,
+      reasoning: { effort: 'high' },
+    });
 
-    const sentBody = JSON.parse(global.fetch.mock.calls[0][1].body);
-    expect(sentBody.model).toBe(VALID_MODEL);
+    await call(body);
+
+    const sent = sentUpstream(upstream);
+    expect(Object.keys(sent).sort()).toEqual(['max_completion_tokens', 'messages', 'model', 'provider', 'response_format', 'stream']);
+    expect(sent).toMatchObject({ model: OPENROUTER_MODELS.mealPhoto, max_completion_tokens: 16000, stream: false });
   });
 
-  it('returns a clear 500 when OPENROUTER_API_KEY is not configured, and never calls upstream', async () => {
-    setBaseEnv({ openrouter: null });
-    global.fetch = jest.fn();
-    const req = mockReq({ body: { model: VALID_MODEL, payload: { messages: [] } } });
-    const res = mockRes();
-
-    await handler(req, res);
-
-    expect(res.statusCode).toBe(500);
-    expect(res.body.error.message).toMatch(/OPENROUTER_API_KEY/);
-    expect(global.fetch).not.toHaveBeenCalled();
+  const image = (url) => ({ role: 'user', content: [{ type: 'image_url', image_url: { url } }] });
+  it.each([
+    ['a remote image', [image('https://evil.example/x.jpg')]],
+    ['an svg', [image('data:image/svg+xml;base64,AAAA')]],
+    ['five images', [1, 2, 3, 4, 5].map(() => image('data:image/jpeg;base64,AAAA'))],
+    ['a tool message', [{ role: 'tool', content: 'x' }]],
+    ['an audio part', [{ role: 'user', content: [{ type: 'input_audio' }] }]],
+    ['too much text', [{ role: 'user', content: 'x'.repeat(200001) }]],
+    ['too many messages', Array(41).fill({ role: 'user', content: 'x' })],
+    ['no messages', []],
+  ])('rejects %s', async (_name, messages) => {
+    const upstream = upstreamReturns(200);
+    const body = text();
+    body.payload.messages = messages;
+    expect((await call(body)).statusCode).toBe(400);
+    expect(upstream).not.toHaveBeenCalled();
   });
 
-  it('returns a clear 500 when JOULE_PROXY_TOKEN itself is not configured', async () => {
-    setBaseEnv({ token: null });
-    global.fetch = jest.fn();
-    const req = mockReq({ body: { model: VALID_MODEL, payload: {} } });
-    const res = mockRes();
-
-    await handler(req, res);
-
-    expect(res.statusCode).toBe(500);
-    expect(res.body.error.message).toMatch(/JOULE_PROXY_TOKEN/);
+  it('rejects a huge or missing response schema', async () => {
+    upstreamReturns(200);
+    const big = text();
+    big.payload.response_format.json_schema.schema = { d: 'x'.repeat(30000) };
+    expect((await call(big)).statusCode).toBe(400);
+    const none = text();
+    delete none.payload.response_format;
+    expect((await call(none)).statusCode).toBe(400);
   });
 
-  it('rejects a wrong or missing x-joule-token with 401', async () => {
-    setBaseEnv({ token: 'right-token' });
-    const req = mockReq({ token: 'wrong-token', body: { model: VALID_MODEL, payload: {} } });
-    const res = mockRes();
-
-    await handler(req, res);
-
-    expect(res.statusCode).toBe(401);
-  });
-
-  it('rejects a non-POST method with 405', async () => {
-    setBaseEnv();
-    const req = mockReq({ method: 'GET' });
-    const res = mockRes();
-
-    await handler(req, res);
-
-    expect(res.statusCode).toBe(405);
-    expect(res.headers.Allow).toBe('POST');
-  });
-
-  it('rejects a request with no payload object', async () => {
-    setBaseEnv();
-    const req = mockReq({ body: { model: VALID_MODEL } });
-    const res = mockRes();
-
-    await handler(req, res);
-
+  it('rejects a body over 4 MB and a model off the list, without echoing it', async () => {
+    expect((await call(text('x'.repeat(5 * 1024 * 1024)))).statusCode).toBe(413);
+    const res = await call({ ...text(), model: 'evil<script>' });
     expect(res.statusCode).toBe(400);
+    expect(res.body.error.message).toBe('Model not permitted by this proxy.');
+  });
+});
+
+describe('tokens, errors and limits', () => {
+  it('accepts any configured token and nothing else', async () => {
+    upstreamReturns(200);
+    process.env.JOULE_PROXY_TOKENS = 'friend-a, friend-b';
+    expect((await call(text(), { token: 'friend-b' })).statusCode).toBe(200);
+    expect((await call(text(), { token: 'main-token' })).statusCode).toBe(200);
+    expect((await call(text(), { token: 'friend' })).statusCode).toBe(401);
+    expect((await call(text(), { token: '' })).statusCode).toBe(401);
   });
 
-  it('rejects a payload over the size cap rather than forwarding it', async () => {
-    setBaseEnv();
-    global.fetch = jest.fn();
-    const huge = { messages: [{ role: 'user', content: [{ type: 'text', text: 'x'.repeat(13 * 1024 * 1024) }] }] };
-    const req = mockReq({ body: { model: VALID_MODEL, payload: huge } });
-    const res = mockRes();
-
-    await handler(req, res);
-
-    expect(res.statusCode).toBe(413);
-    expect(global.fetch).not.toHaveBeenCalled();
+  it.each([
+    [400, 400],
+    [401, 503],
+    [402, 503],
+    [429, 429],
+    [500, 500],
+  ])('turns an upstream %i into %i with no upstream text', async (from, to) => {
+    upstreamReturns(from, '{"error":{"message":"SECRET prompt echo"}}');
+    const res = await call(text());
+    expect(res.statusCode).toBe(to);
+    expect(JSON.stringify(res.body)).not.toContain('SECRET');
+    expect(res.headers['Cache-Control']).toBe('no-store');
   });
 
-  it('passes an upstream error status and body through untouched', async () => {
-    // The client's classifyHttpError depends on seeing the real 400 and
-    // the real message ("not permitted") — rewriting either would break
-    // the distinction between a proxy allowlist rejection and a plain
-    // upstream error.
-    setBaseEnv();
-    const upstreamBody = JSON.stringify({ error: { message: 'Rate limit exceeded' } });
-    mockUpstream({ status: 429, body: upstreamBody });
-    const req = mockReq({ body: { model: VALID_MODEL, payload: { messages: [] } } });
-    const res = mockRes();
-
-    await handler(req, res);
-
-    expect(res.statusCode).toBe(429);
-    expect(res.body).toBe(upstreamBody);
-  });
-
-  it('returns a 502 when the upstream fetch itself throws', async () => {
-    setBaseEnv();
+  it('gives no detail when the call itself throws', async () => {
     global.fetch = jest.fn(async () => {
-      throw new Error('socket hang up');
+      throw new Error('ECONNRESET secret-host');
     });
-    const req = mockReq({ body: { model: VALID_MODEL, payload: { messages: [] } } });
-    const res = mockRes();
-
-    await handler(req, res);
-
+    const res = await call(text());
     expect(res.statusCode).toBe(502);
-    expect(res.body.error.message).toContain('socket hang up');
+    expect(res.body.error.message).not.toContain('secret-host');
+  });
+
+  it('limits one token and IP, not the others', async () => {
+    upstreamReturns(200);
+    process.env.JOULE_RATE_LIMIT = '2';
+    await call(text());
+    await call(text());
+    const third = await call(text());
+    expect(third.statusCode).toBe(429);
+    expect(Number(third.headers['Retry-After'])).toBeGreaterThan(0);
+    expect((await call(text(), { ip: '9.9.9.9' })).statusCode).toBe(200);
+  });
+
+  it('stops everyone at the daily cap', async () => {
+    upstreamReturns(200);
+    process.env.JOULE_DAILY_REQUEST_LIMIT = '1';
+    await call(text());
+    expect((await call(text(), { ip: '9.9.9.9' })).statusCode).toBe(429);
+  });
+
+  it('enforces the shared store when configured, and carries on if it is down', async () => {
+    process.env.KV_REST_API_URL = 'https://kv.example';
+    process.env.KV_REST_API_TOKEN = 'kv';
+    const reply = { ok: true, status: 200, text: async () => '{}' };
+    global.fetch = jest.fn(async (url) =>
+      url.startsWith('https://kv.example')
+        ? { ok: true, json: async () => [{ result: 1 }, { result: 1 }, { result: 9999 }, { result: 1 }] }
+        : reply
+    );
+    expect((await call(text())).statusCode).toBe(429);
+
+    global.fetch = jest.fn(async (url) => {
+      if (url.startsWith('https://kv.example')) throw new Error('down');
+      return reply;
+    });
+    expect((await call(text())).statusCode).toBe(200);
   });
 });

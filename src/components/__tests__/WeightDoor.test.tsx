@@ -26,6 +26,11 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { act, create } from 'react-test-renderer';
+
+// The card's ⓘ sheet reads safe-area insets; there is no provider here.
+jest.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
 import { WeightChart } from '../charts/WeightChart';
 import type { WeightChartPoint } from '../../lib/useTrendsData';
 
@@ -34,19 +39,28 @@ const SERIES: WeightChartPoint[] = [
   { date: '2026-08-02', rawKg: 83.6, smoothedKg: 83.8 },
 ];
 
-function render(series: WeightChartPoint[], onPressWeight: () => void) {
+function render(series: WeightChartPoint[], onPressWeight: () => void, onLogWeight: () => void = () => {}) {
   let renderer!: ReturnType<typeof create>;
   act(() => {
-    renderer = create(<WeightChart series={series} onPressWeight={onPressWeight} />);
+    renderer = create(
+      <WeightChart series={series} onPressWeight={onPressWeight} onLogWeight={onLogWeight} />
+    );
   });
   return renderer;
 }
 
-/** The door itself — found by role, so a non-pressable figure fails here. */
-function findDoor(renderer: ReturnType<typeof create>) {
-  return renderer.root.find(
-    (node) => node.props.accessibilityRole === 'button' && typeof node.props.onPress === 'function'
-  );
+/**
+ * The door itself: the labelled "Log weight" button, present in every state.
+ * (The card also has an ⓘ, "See all weigh-ins" and the figure, so "the only
+ * button" no longer identifies it.)
+ */
+function findDoor(renderer: ReturnType<typeof create>, label = /^Log weight$/) {
+  return renderer.root.findAll(
+    (node) =>
+      node.props.accessibilityRole === 'button' &&
+      typeof node.props.onPress === 'function' &&
+      label.test(String(node.props.accessibilityLabel))
+  )[0];
 }
 
 describe('the weight door', () => {
@@ -55,41 +69,44 @@ describe('the weight door', () => {
     // door that only rendered alongside a figure would be a door nobody
     // could reach on the one day they most need it.
     const renderer = render([], () => {});
-    expect(() => findDoor(renderer)).not.toThrow();
+    expect(findDoor(renderer)).toBeDefined();
   });
 
   test('exists once there are readings, too', () => {
     const renderer = render(SERIES, () => {});
-    expect(() => findDoor(renderer)).not.toThrow();
+    expect(findDoor(renderer)).toBeDefined();
   });
 
   // Two tests rather than one: building a second renderer inside the same
   // act() as a press nests the acts and react-test-renderer rejects the
   // second root. Each state gets its own render and its own press.
   test('pressing it fires the handler — with readings', () => {
-    const onPress = jest.fn();
-    const renderer = render(SERIES, onPress);
+    const onLog = jest.fn();
+    const renderer = render(SERIES, () => {}, onLog);
     act(() => {
       findDoor(renderer).props.onPress();
     });
-    expect(onPress).toHaveBeenCalledTimes(1);
+    expect(onLog).toHaveBeenCalledTimes(1);
   });
 
   test('pressing it fires the handler — with no readings', () => {
-    const onPress = jest.fn();
-    const renderer = render([], onPress);
+    const onLog = jest.fn();
+    const renderer = render([], () => {}, onLog);
     act(() => {
       findDoor(renderer).props.onPress();
     });
-    expect(onPress).toHaveBeenCalledTimes(1);
+    expect(onLog).toHaveBeenCalledTimes(1);
   });
 
-  test('carries an accessibility label that says what it opens', () => {
-    // Not cosmetic: with the figure as the only route to weight logging, a
-    // screen-reader user has no other way to discover it exists.
-    const renderer = render(SERIES, () => {});
-    const label = String(findDoor(renderer).props.accessibilityLabel);
-    expect(label).toMatch(/weight/i);
-    expect(label).toMatch(/manage|log|weigh/i);
+  test('the figure and "See all" open the history, and say so', () => {
+    const onHistory = jest.fn();
+    const renderer = render(SERIES, onHistory);
+    const figure = findDoor(renderer, /Weight trend .*See all weigh-ins/);
+    expect(figure).toBeDefined();
+    act(() => {
+      figure.props.onPress();
+      findDoor(renderer, /^See all weigh-ins$/).props.onPress();
+    });
+    expect(onHistory).toHaveBeenCalledTimes(2);
   });
 });

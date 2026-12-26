@@ -1,5 +1,7 @@
 // Coach client tests — fake `fetch` only, never the live API.
 
+jest.mock('../consentGate', () => ({ aiSendAllowed: jest.fn(async () => true) }));
+
 import { OPENROUTER_MODELS } from '../openRouterClient';
 import {
   COACH_MODEL,
@@ -10,6 +12,7 @@ import {
   normalizeCoachResponse,
   type CoachCallInput,
 } from '../coachClient';
+import { TIMEOUT_MESSAGE } from '../openRouterClient';
 
 const ORIGINAL_URL = process.env.EXPO_PUBLIC_JOULE_PROXY_URL;
 const ORIGINAL_TOKEN = process.env.EXPO_PUBLIC_JOULE_PROXY_TOKEN;
@@ -113,7 +116,7 @@ describe('callCoach', () => {
     expect(res.ok).toBe(false);
     if (!res.ok) {
       expect(res.error.kind).toBe('parse_failed_twice');
-      expect(describeCoachError(res.error)).toMatch(/unreadable twice/);
+      expect(describeCoachError(res.error)).toMatch(/come through properly/);
     }
   });
 
@@ -131,7 +134,7 @@ describe('callCoach', () => {
     const res = await callCoach(input, f as unknown as typeof fetch);
     expect(f).toHaveBeenCalledTimes(1);
     expect(res.ok).toBe(false);
-    if (!res.ok) expect(describeCoachError(res.error)).toMatch(/429/);
+    if (!res.ok) expect(describeCoachError(res.error)).toMatch(/busy right now/);
   });
 
   it('reports a missing proxy honestly, without calling out', async () => {
@@ -187,5 +190,12 @@ describe('buildCoachPrompt', () => {
 
   it('says so when there is no earlier conversation', () => {
     expect(buildCoachPrompt({ ...input, history: [], photoNotes: [], photos: [] })).toContain('(no earlier messages)');
+  });
+});
+
+describe('describeCoachError for consent and timeouts', () => {
+  it('words both plainly', () => {
+    expect(describeCoachError({ kind: 'consent_required' })).toBe('Allow AI features to use the coach.');
+    expect(describeCoachError({ kind: 'network_error', message: TIMEOUT_MESSAGE })).toMatch(/in time/);
   });
 });

@@ -29,6 +29,8 @@
 // proxy request contract, and the proxy-specific error classification.
 // ═══════════════════════════════════════════════════════════════════════
 
+jest.mock('../consentGate', () => ({ aiSendAllowed: jest.fn(async () => true) }));
+
 import { callOpenRouterStructured, OPENROUTER_MODELS } from '../openRouterClient';
 
 const ORIGINAL_URL = process.env.EXPO_PUBLIC_JOULE_PROXY_URL;

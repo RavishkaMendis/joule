@@ -26,71 +26,62 @@ import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { File } from 'expo-file-system';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, radii, spacing, type } from '../lib/theme';
 import { getDatabase } from '../lib/db';
 import { Button, Card } from '../components/ui';
-import { parseSnapshot } from '../lib/backup/snapshot';
-import { restoreFromSnapshot } from '../lib/backup/restore';
+import { ONBOARDING_INTRO } from '../lib/onboardingActions';
+import type { BackupSnapshot } from '../lib/backup/snapshot';
+import { pickBackupFile, restoreConfirmMessage, restoreWithSafetyCopy } from '../lib/backup/restoreActions';
+import { getProfile } from '../db/repositories/profileRepo';
+import { recordError } from '../lib/errorLog';
+import { problemMessage } from '../lib/userError';
+import { showToast } from '../lib/toast';
+import { useSingleFlight } from '../lib/useSingleFlight';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'RestoreOffer'>;
 
 export function RestoreOfferScreen() {
   const navigation = useNavigation<Nav>();
   const [busy, setBusy] = useState(false);
+  const singleFlight = useSingleFlight();
 
   const startFresh = () => {
     navigation.reset({ index: 0, routes: [{ name: 'Onboarding' }] });
   };
 
-  const handleRestore = async () => {
-    setBusy(true);
-    try {
-      const result = await File.pickFileAsync({ mimeTypes: ['application/json'] });
-      if (result.canceled) return;
+  const run = (failureTitle: string, work: () => Promise<void>) =>
+    void singleFlight('restore', async () => {
+      setBusy(true);
+      try {
+        await work();
+      } catch (e) {
+        recordError('restore', e);
+        Alert.alert(failureTitle, problemMessage(e, 'Nothing was changed. Please try again.'));
+      } finally {
+        setBusy(false);
+      }
+    });
 
-      const text = await result.result.text();
-      const snapshot = parseSnapshot(text);
-
-      const dateRange =
-        snapshot.weight_log.length > 0
-          ? `weight readings from ${snapshot.weight_log[0].date} to ${snapshot.weight_log[snapshot.weight_log.length - 1].date}`
-          : 'no weight readings';
-      const foodCount = snapshot.food_entry.length;
-
-      Alert.alert(
-        'Restore this backup?',
-        `This file contains ${dateRange} and ${foodCount} food ${foodCount === 1 ? 'entry' : 'entries'}, exported ${new Date(snapshot.exported_at).toLocaleString()}.\n\nThis replaces everything on this device with the backup's contents. There is nothing to undo afterwards.`,
-        [
-          { text: 'Cancel', style: 'cancel' },
-          {
-            text: 'Restore',
-            onPress: () => void doRestore(snapshot),
-          },
-        ]
-      );
-    } catch (e) {
-      Alert.alert('Could not read that file', e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const doRestore = async (snapshot: Parameters<typeof restoreFromSnapshot>[1]) => {
-    setBusy(true);
-    try {
+  const doRestore = (snapshot: BackupSnapshot) =>
+    run('Restore didn’t work', async () => {
       const db = await getDatabase();
-      await restoreFromSnapshot(db, snapshot);
-      // A profile now exists (restored), so Tabs renders normally —
-      // there is nothing left for Onboarding to do.
-      navigation.reset({ index: 0, routes: [{ name: 'Tabs' }] });
-    } catch (e) {
-      Alert.alert('Restore failed', e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+      const { skippedRows } = await restoreWithSafetyCopy(db, snapshot);
+      // A backup can be from before the welcome questions were answered.
+      const profile = await getProfile(db);
+      navigation.reset({ index: 0, routes: [{ name: profile ? 'Tabs' : 'Onboarding' }] });
+      showToast(skippedRows > 0 ? `Restored. ${skippedRows} damaged rows were left out` : 'Restored');
+    });
+
+  const handleRestore = () =>
+    run('Couldn’t read that file', async () => {
+      const snapshot = await pickBackupFile();
+      if (!snapshot) return;
+      Alert.alert('Restore this backup?', restoreConfirmMessage(snapshot), [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Restore', onPress: () => doRestore(snapshot) },
+      ]);
+    });
 
   return (
     <View style={styles.screen}>
@@ -102,12 +93,12 @@ export function RestoreOfferScreen() {
           Welcome to Joule
         </Text>
         <Text style={styles.subtitle}>
-          Joule works out how much energy you actually burn from what you eat and how your weight moves, then sets
-          your targets from that.
+          Joule works out your daily burn from what you eat and how your weight moves, then sets your targets from
+          that.
         </Text>
 
         <Card style={styles.points}>
-          <Point icon="create-outline" text="Eight quick questions, about a minute." />
+          <Point icon="create-outline" text={ONBOARDING_INTRO} />
           <Point icon="restaurant-outline" text="Log food in a few taps: scan, snap or search." />
           <Point icon="stats-chart-outline" text="Your number sharpens as you log. Missed days never count against you." />
         </Card>
@@ -116,10 +107,10 @@ export function RestoreOfferScreen() {
         <Button
           label={busy ? 'Working…' : 'I have a backup file'}
           variant="ghost"
-          onPress={() => void handleRestore()}
+          onPress={handleRestore}
           disabled={busy}
           fullWidth
-          accessibilityHint="Restores your food log, weights and targets from a Joule backup"
+          accessibilityHint="Brings back your food log, weights and targets from a Joule backup"
         />
       </ScrollView>
     </View>

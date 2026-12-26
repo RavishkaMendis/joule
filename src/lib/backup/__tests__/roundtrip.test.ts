@@ -1117,7 +1117,7 @@ describe('backup round-trip', () => {
 
     const snapshot = {
       exported_at: '2026-06-01T00:00:00.000Z',
-      schema_version: 13,
+      schema_version: 14,
       backup_format_version: 1,
       day_intake: [],
       weight_log: [],
@@ -1308,5 +1308,57 @@ describe('restore: day_intake rows with no food_entry rows behind them', () => {
     const day = await intakeRepo.getDay(dest, '2026-05-29');
     expect(day?.kcal).toBe(640);
     expect(day?.is_complete).toBe(0);
+  });
+});
+
+describe('pot portions in a backup (schema v14)', () => {
+  // Each side is a fresh database, so the "table already made" caches must be dropped.
+  const forgetTables = () => {
+    resetTargetsStoreForTesting();
+    resetOnboardingStoreForTesting();
+    resetCheckInHistoryForTesting();
+    resetNotificationSettingsStoreForTesting();
+    resetTargetOverrideForTesting();
+  };
+  beforeEach(forgetTables);
+
+  async function potWithPortion() {
+    const db = await freshDb();
+    const pot = await potRepo.createPot(db, {
+      id: 'pot_v14',
+      name: 'Dal',
+      created_at: 1,
+      total_weight_g: null,
+      ingredients: [{ name: 'Lentils', grams: 500, kcal: 1700, protein_g: 120, carbs_g: 250, fat_g: 6 }],
+      servings: 4,
+    });
+    await potRepo.logPortion(db, { potId: pot.id, fraction: 0.25, entryId: 'entry_v14', date: '2026-12-26', loggedAt: 2 });
+    return db;
+  }
+
+  it('keeps servings, the share left and the portion', async () => {
+    const source = await potWithPortion();
+    const snapshot = parseSnapshot(serializeSnapshot(await buildBackupSnapshot(source)));
+    const target = await freshDb();
+    forgetTables();
+    await restoreFromSnapshot(target, snapshot);
+    expect(await potRepo.getPot(target, 'pot_v14')).toEqual(await potRepo.getPot(source, 'pot_v14'));
+    expect((await foodRepo.getEntry(target, 'entry_v14'))?.pot_fraction).toBe(0.25);
+  });
+
+  it('restores a backup made before these columns existed', async () => {
+    const snapshot = parseSnapshot(serializeSnapshot(await buildBackupSnapshot(await potWithPortion())));
+    for (const row of snapshot.pot as unknown as Record<string, unknown>[]) {
+      delete row.servings;
+      delete row.remaining_fraction;
+    }
+    for (const row of snapshot.food_entry as unknown as Record<string, unknown>[]) delete row.pot_fraction;
+    const target = await freshDb();
+    forgetTables();
+    await restoreFromSnapshot(target, { ...snapshot, schema_version: 13 });
+    const pot = (await potRepo.getPot(target, 'pot_v14'))!;
+    expect(pot.servings).toBeNull();
+    expect(potRepo.potFractionLeft(pot)).toBe(1);
+    expect((await foodRepo.getEntry(target, 'entry_v14'))?.kcal).toBe(425);
   });
 });

@@ -10,9 +10,11 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { View, Text, StyleSheet } from 'react-native';
-import Svg, { Rect } from 'react-native-svg';
-import { colors, spacing, type } from '../../lib/theme';
+import Svg, { G, Rect, Text as SvgText } from 'react-native-svg';
+import { colors, fonts, spacing, type } from '../../lib/theme';
+import { formatNumber } from '../../lib/format';
 import { chartCard } from './chartCard';
+import { ChartHeader } from './ChartHeader';
 import { useChartWidth } from './chartWidth';
 import { StatFigure } from '../StatFigure';
 import { linearScale } from '../../lib/chartScale';
@@ -23,18 +25,22 @@ type Props = {
   height?: number;
 };
 
-const CHART_PADDING = { top: 12, bottom: 16, left: 8, right: 8 };
+const CHART_PADDING = { top: 16, bottom: 4, left: 4, right: 4 };
 const BAR_GAP = 6;
+/** Fewer logged days than this is not a pattern. */
+const MIN_DAYS = 3;
+const FULL_DAY = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
 export function DayOfWeekChart({ pattern, height = 150 }: Props) {
   const width = useChartWidth();
   const withData = pattern.filter((p) => p.avgKcal !== null);
+  const sampleDays = withData.reduce((sum, p) => sum + p.sampleCount, 0);
 
-  if (withData.length === 0) {
+  if (sampleDays < MIN_DAYS) {
     return (
       <View style={chartCard.container}>
-        <Text style={chartCard.title}>By day of week</Text>
-        <Text style={chartCard.empty}>Needs a few logged days spread across different weekdays to show a pattern.</Text>
+        <ChartHeader title="By day of week" />
+        <Text style={chartCard.empty}>Appears after {MIN_DAYS} fully logged days.</Text>
       </View>
     );
   }
@@ -46,48 +52,52 @@ export function DayOfWeekChart({ pattern, height = 150 }: Props) {
   const barWidth = Math.max(barSlotWidth - BAR_GAP, 1);
 
   const maxKcal = Math.max(...withData.map((p) => p.avgKcal as number), 1);
-  const yScale = linearScale([0, maxKcal * 1.15], [CHART_PADDING.top + plotHeight, CHART_PADDING.top]);
+  const yScale = linearScale([0, maxKcal], [CHART_PADDING.top + plotHeight, CHART_PADDING.top]);
 
-  const overallAvg = withData.reduce((sum, p) => sum + (p.avgKcal as number), 0) / withData.length;
+  // The average day, not the average of the seven weekday averages.
+  const overallAvg = withData.reduce((sum, p) => sum + (p.avgKcal as number) * p.sampleCount, 0) / sampleDays;
+  const summary = `Average calories by weekday: ${pattern
+    .map((p, i) => (p.avgKcal === null ? null : `${FULL_DAY[i]} ${formatNumber(p.avgKcal)}`))
+    .filter(Boolean)
+    .join(', ')}.`;
 
   return (
     <View style={chartCard.container}>
-      <View style={chartCard.headerRow}>
-        <Text style={chartCard.title}>By day of week</Text>
-        {/* Thousands-separated: this is a headline figure now, and `2180`
-            reads as a different order of magnitude than `2,180` at 20px. */}
-        <StatFigure value={Math.round(overallAvg).toLocaleString()} unit="kcal avg" />
+      <ChartHeader title="By day of week">
+        <StatFigure value={formatNumber(overallAvg)} unit="kcal a day" />
+      </ChartHeader>
+      <View accessible accessibilityRole="image" accessibilityLabel={summary}>
+        <Svg width={width} height={height}>
+          {pattern.map((day, i) => {
+            if (day.avgKcal === null) return null;
+            const x = CHART_PADDING.left + i * barSlotWidth + BAR_GAP / 2;
+            const barHeight = Math.max(yScale(0) - yScale(day.avgKcal), 1);
+            const y = yScale(day.avgKcal);
+            return (
+              <G key={day.label}>
+                <Rect x={x} y={y} width={barWidth} height={barHeight} fill={colors.accent} opacity={0.9} rx={4} />
+                <SvgText
+                  x={x + barWidth / 2}
+                  y={y - 4}
+                  fontSize={10}
+                  fontFamily={fonts.regular}
+                  fill={colors.textSecondary}
+                  textAnchor="middle"
+                >
+                  {formatNumber(day.avgKcal)}
+                </SvgText>
+              </G>
+            );
+          })}
+        </Svg>
       </View>
-      <Svg width={width} height={height}>
-        {pattern.map((day, i) => {
-          if (day.avgKcal === null) return null;
-          const x = CHART_PADDING.left + i * barSlotWidth + BAR_GAP / 2;
-          const barHeight = Math.max(yScale(0) - yScale(day.avgKcal), 1);
-          const y = yScale(day.avgKcal);
-          return (
-            <Rect
-              key={day.label}
-              x={x}
-              y={y}
-              width={barWidth}
-              height={barHeight}
-              fill={colors.accent}
-              opacity={0.9}
-              rx={4}
-            />
-          );
-        })}
-      </Svg>
-      <View style={styles.labelRow}>
+      <View style={styles.labelRow} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
         {pattern.map((day) => (
-          <Text key={day.label} style={[styles.dayLabel, { width: barSlotWidth }]}>
+          <Text key={day.label} style={[styles.dayLabel, { width: barSlotWidth }]} numberOfLines={1} adjustsFontSizeToFit>
             {day.label}
           </Text>
         ))}
       </View>
-      {withData.length < pattern.length && (
-        <Text style={styles.hint}>Blank days don&apos;t have enough logged data yet.</Text>
-      )}
     </View>
   );
 }
@@ -95,15 +105,12 @@ export function DayOfWeekChart({ pattern, height = 150 }: Props) {
 const styles = StyleSheet.create({
   labelRow: {
     flexDirection: 'row',
+    paddingHorizontal: CHART_PADDING.left,
+    marginTop: spacing.xs,
   },
   dayLabel: {
     ...type.small,
     color: colors.textTertiary,
     textAlign: 'center',
-  },
-  hint: {
-    ...type.small,
-    color: colors.textTertiary,
-    marginTop: spacing.xs,
   },
 });

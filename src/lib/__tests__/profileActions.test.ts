@@ -203,7 +203,7 @@ describe('describeProfileChanges', () => {
 
     expect(describeProfileChanges(BASE_PROFILE, after)).toEqual([
       'Goal: Lose weight → Gain weight',
-      'Target rate: 0.5 → 0.25 kg/week',
+      'Weekly change: 0.5 → 0.25 kg',
       'Activity level: Sedentary → Moderately active',
       'Height: 183 → 180 cm',
       'Birth year: 1988 → 1989',
@@ -231,20 +231,20 @@ describe('explainProfileRetarget', () => {
       changes: ['Goal: Lose weight → Maintain'],
     });
     expect(text).toContain('Goal: Lose weight → Maintain');
-    expect(text).toContain('first one at 2240 kcal');
+    expect(text).toContain('first target: 2,240 kcal');
   });
 
   it('says up or down with the real magnitude', () => {
     const up = explainProfileRetarget({ tdee, targets, previousKcal: 2000, goalRateKgPerWeek: 0.5, changes: ['Goal: Lose weight → Gain weight'] });
-    expect(up).toContain('moves up 240 kcal, to 2240 kcal');
+    expect(up).toContain('moves up 240 kcal, to 2,240 kcal');
 
-    const down = explainProfileRetarget({ tdee, targets, previousKcal: 2500, goalRateKgPerWeek: 0.5, changes: ['Target rate: 0.5 → 0.25 kg/week'] });
-    expect(down).toContain('moves down 260 kcal, to 2240 kcal');
+    const down = explainProfileRetarget({ tdee, targets, previousKcal: 2500, goalRateKgPerWeek: 0.5, changes: ['Weekly change: 0.5 → 0.25 kg'] });
+    expect(down).toContain('moves down 260 kcal, to 2,240 kcal');
   });
 
   it('says so plainly when the number works out the same', () => {
     const text = explainProfileRetarget({ tdee, targets, previousKcal: 2240, goalRateKgPerWeek: 0.5, changes: ['Height: 183 → 181 cm'] });
-    expect(text).toContain('works out the same: 2240 kcal');
+    expect(text).toContain('works out the same: 2,240 kcal');
   });
 });
 
@@ -308,21 +308,16 @@ describe('previewProfileRetarget — the "ask each time" decision', () => {
     expect(await getLastCheckIn(db)).toBeNull();
   });
 
-  it('a goal change alone moves the MACROS while the calorie anchor stays put', async () => {
-    // Isolates `computeTargets`' use of the EDITED profile. The activity
-    // factor is untouched, so `computeTDEE` returns the identical estimate;
-    // and `rate_kg_per_week` is signed independently of `goal` (see the
-    // sign-convention note in engine/targets.ts), so the calorie anchor
-    // genuinely does NOT move here. What `goal` drives is the protein
-    // derivation — 2.2 g/kg cutting against 1.6 g/kg otherwise — and with
-    // carbohydrate absorbing the remainder, the difference lands in carbs.
+  it('switching to a gain goal turns the deficit into a surplus and moves protein with it', async () => {
+    // The rate is a size; the goal decides the direction (goalRate.ts). This
+    // test used to pin the opposite: "gain" keeping the cut's calories.
     const cut = await previewProfileRetarget(db, BASE_PROFILE, TODAY);
     const gain = await previewProfileRetarget(db, { ...BASE_PROFILE, goal: 'gain' }, TODAY);
 
     expect(gain.tdee.tdee).toBeCloseTo(cut.tdee.tdee, 6);
     expect(cut.targets.proteinG).toBeGreaterThan(gain.targets.proteinG);
-    expect(gain.targets.carbsG).toBeGreaterThan(cut.targets.carbsG);
-    expect(gain.targets.targetKcal).toBeCloseTo(cut.targets.targetKcal, 6);
+    expect(gain.targets.targetKcal).toBeGreaterThan(gain.tdee.tdee);
+    expect(cut.targets.targetKcal).toBeLessThan(cut.tdee.tdee);
   });
 
   it('reports the delta against the number actually in effect, and says when an override supersedes it', async () => {
@@ -335,6 +330,6 @@ describe('previewProfileRetarget — the "ask each time" decision', () => {
     expect(preview.deltaKcal).toBeCloseTo(preview.targets.targetKcal - 1800, 6);
     // The honest sentence — a tap here does NOT change what Today shows
     // while a hand-set target is live.
-    expect(preview.explanation).toContain("won't take effect until you hand control back");
+    expect(preview.explanation).toContain("won't take effect until you switch back");
   });
 });

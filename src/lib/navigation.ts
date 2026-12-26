@@ -165,6 +165,10 @@ export type RootStackParamList = {
    */
   Profile: undefined;
   Settings: undefined;
+  /** Version, "Report a problem" and data credits. */
+  About: undefined;
+  /** What is stored and sent, the AI switch, and "Delete all my data". */
+  Privacy: undefined;
   /** Backup, restore, export and import — one screen, reached from Settings → Backup & export. */
   Backup: undefined;
   /**

@@ -1,4 +1,5 @@
-import { buildDayNutrients, formatCoverage, formatNutrientAmount, nutrientSexFromProfile } from '../nutrientReport';
+import { buildDayNutrients,
+  splitByData, formatCoverage, formatNutrientAmount, nutrientSexFromProfile } from '../nutrientReport';
 import type { FoodNutrientRow } from '../../db/repositories/nutrientRepo';
 
 const row = (entry: string, nutrient: string, amount: number, source: FoodNutrientRow['source'] = 'label'): FoodNutrientRow => ({
@@ -108,5 +109,14 @@ describe('formatting', () => {
     expect(nutrientSexFromProfile('female')).toBe('female');
     expect(nutrientSexFromProfile('other')).toBeNull();
     expect(nutrientSexFromProfile(undefined)).toBeNull();
+  });
+});
+
+describe('splitByData', () => {
+  it('separates nutrients nothing had a value for', () => {
+    const lines = buildDayNutrients([{ id: 'a', grams: 100 }], [], 'male');
+    const { known, missing } = splitByData(lines);
+    expect(known).toHaveLength(0);
+    expect(missing).toEqual(lines.map((l) => l.def.label));
   });
 });

@@ -1,103 +1,87 @@
 // ═══════════════════════════════════════════════════════════════════════
-// OnboardingScreen — PRD §9.5.
+// OnboardingScreen — PRD §9.5. First run only; everything here is editable
+// later in Settings → Your details.
 //
-// "Height, birth year, sex, current weight, goal, target rate, activity
-// level, typical meals/day. All editable later in settings. Ends by
-// asking who cooks — used to frame pot-logging prompts."
-//
-// ⚠️ Uses the REVISED expectation-setting copy verbatim (task brief — the
-// original "two weeks" promise was replaced 2026-08-26 after measurement
-// showed it isn't achievable; see PRD Appendix). Do not restore it.
-//
-// Only writes user_profile (+ first weight reading + household prefs) via
-// src/lib/onboardingActions.ts — never touches targets. A fresh install
-// therefore has a profile but no target snapshot until the first weekly
-// check-in, which Today already renders correctly ("No targets set yet").
+// Only writes user_profile, the first weight reading and (when there is no
+// target yet) a provisional target, via src/lib/onboardingActions.ts. The
+// steps are listed there so the screen before this one can count them.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { useState } from 'react';
-import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { BackHandler, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../lib/navigation';
 import { SCREEN_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
 import { colors, radii, spacing, type, minTouchTarget } from '../lib/theme';
-import { Button, Card } from '../components/ui';
+import { Button, Card, InfoButton } from '../components/ui';
 import { getDatabase } from '../lib/db';
 import { todayLocalISO } from '../lib/localDate';
-import { completeOnboarding, WHO_COOKS_OPTIONS, type WhoCooks } from '../lib/onboardingActions';
+import { completeOnboarding, ONBOARDING_STEPS, type OnboardingStep } from '../lib/onboardingActions';
 import { ACTIVITY_OPTIONS, GOAL_OPTIONS, SEX_OPTIONS } from '../lib/profileLabels';
 import type { UserProfile } from '../engine/types';
+import type { InfoId } from '../lib/infoCopy';
 import { parseRequiredNumber } from '../lib/numericInput';
+import {
+  birthYearProblem,
+  heightProblem,
+  isUnderweight,
+  rateProblem,
+  UNDERWEIGHT_CUT_MESSAGE,
+  weightProblem,
+  type Problem,
+} from '../lib/profileLimits';
+import { runAction } from '../lib/runAction';
+import { useSingleFlight } from '../lib/useSingleFlight';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'Onboarding'>;
 
-// The option lists live in src/lib/profileLabels.ts (and, for who-cooks,
-// onboardingActions.ts) rather than here. ProfileScreen edits the same
-// fields, and profileActions renders the same values inside sentences —
-// one label list in one place is the only way those three can't end up
-// describing the same stored value three different ways.
+export type StepValues = {
+  heightCm: string;
+  birthYear: string;
+  currentWeightKg: string;
+  goal: UserProfile['goal'];
+  rateKgPerWeek: string;
+};
 
-const TOTAL_STEPS = 9; // 8 data steps + 1 expectation-setting screen
+function stepProblem(step: OnboardingStep, values: StepValues): Problem {
+  switch (step) {
+    case 'height':
+      return heightProblem(values.heightCm);
+    case 'birthYear':
+      return birthYearProblem(values.birthYear);
+    case 'weight':
+      return weightProblem(values.currentWeightKg);
+    case 'goal': {
+      const weight = parseRequiredNumber(values.currentWeightKg);
+      const height = parseRequiredNumber(values.heightCm);
+      return values.goal === 'cut' && weight.valid && height.valid && isUnderweight(weight.value, height.value)
+        ? UNDERWEIGHT_CUT_MESSAGE
+        : null;
+    }
+    case 'rate':
+      // Maintain has no rate, and its step is skipped.
+      return values.goal === 'maintain' ? null : rateProblem(values.rateKgPerWeek);
+    default:
+      return null;
+  }
+}
 
 /**
- * Steps that gate on a free-text numeric field before allowing `next`/
- * finish. This is the fix for the onboarding half of the numericInput bug
- * (task brief): height/weight/rate/birth-year/meals-per-day used to fall
- * back to `Number(x) || <placeholder>` on save, so leaving a field blank
- * silently seeded Mifflin-St Jeor — the cold-start TDEE (PRD §4.3) and the
- * provisional target (onboardingActions.ts) — from a fabricated 170cm/70kg
- * rather than blocking. `parseRequiredNumber` makes "blank" a distinct,
- * checkable state instead of a coerced 0.
- *
- * Exported so this can be unit-tested directly without mounting the
- * screen (this repo has no React Native Testing Library dependency —
- * every existing test operates at the logic/data layer).
+ * Whether a step's answer can be accepted, and what to say under the field if
+ * not. Shared with Your details, so the two can never disagree.
  */
-export function validateOnboardingStep(
-  step: number,
-  values: {
-    heightCm: string;
-    birthYear: string;
-    currentWeightKg: string;
-    goal: UserProfile['goal'];
-    rateKgPerWeek: string;
-    mealsPerDay: string;
-  }
-): { blocked: boolean; message: string | null } {
-  switch (step) {
-    case 0:
-      return parseRequiredNumber(values.heightCm).valid
-        ? { blocked: false, message: null }
-        : { blocked: true, message: 'Enter your height to continue.' };
-    case 1:
-      return parseRequiredNumber(values.birthYear).valid
-        ? { blocked: false, message: null }
-        : { blocked: true, message: 'Enter your birth year to continue.' };
-    case 3:
-      return parseRequiredNumber(values.currentWeightKg).valid
-        ? { blocked: false, message: null }
-        : { blocked: true, message: 'Enter your current weight to continue.' };
-    case 5:
-      // Maintain fixes the rate at 0 and auto-advances (see AutoAdvance
-      // below) — this step never even renders an input to leave blank in
-      // that case, so it's never blocked.
-      if (values.goal === 'maintain') return { blocked: false, message: null };
-      return parseRequiredNumber(values.rateKgPerWeek).valid
-        ? { blocked: false, message: null }
-        : { blocked: true, message: 'Enter a target rate to continue.' };
-    case 7:
-      return parseRequiredNumber(values.mealsPerDay).valid
-        ? { blocked: false, message: null }
-        : { blocked: true, message: 'Enter how many meals you typically eat per day.' };
-    default:
-      return { blocked: false, message: null };
-  }
+export function validateOnboardingStep(step: OnboardingStep, values: StepValues): { blocked: boolean; message: string | null } {
+  const message = stepProblem(step, values);
+  return { blocked: message !== null, message };
 }
 
 export function OnboardingScreen() {
   const navigation = useNavigation<Nav>();
-  const [step, setStep] = useState(0);
+  const insets = useSafeAreaInsets();
+  const singleFlight = useSingleFlight();
+  const [index, setIndex] = useState(0);
   const [saving, setSaving] = useState(false);
   const [showValidation, setShowValidation] = useState(false);
 
@@ -108,98 +92,90 @@ export function OnboardingScreen() {
   const [goal, setGoal] = useState<UserProfile['goal']>('cut');
   const [rateKgPerWeek, setRateKgPerWeek] = useState('0.5');
   const [activitySeed, setActivitySeed] = useState<UserProfile['activity_seed']>('sedentary');
-  const [mealsPerDay, setMealsPerDay] = useState('3');
-  const [whoCooks, setWhoCooks] = useState<WhoCooks>('both');
 
-  const stepValidation = validateOnboardingStep(step, {
-    heightCm,
-    birthYear,
-    currentWeightKg,
-    goal,
-    rateKgPerWeek,
-    mealsPerDay,
-  });
+  const step = ONBOARDING_STEPS[index];
+  const values: StepValues = { heightCm, birthYear, currentWeightKg, goal, rateKgPerWeek };
+  const validation = validateOnboardingStep(step, values);
+  const rateIndex = ONBOARDING_STEPS.indexOf('rate');
 
-  // Re-arm the "show validation message" flag on every step change so an
-  // old step's message never bleeds into a fresh one, and so a step the
-  // user hasn't tried to leave yet stays quiet (task brief's 10-second
-  // test: "don't nag while typing — surface the problem when the user
-  // tries to proceed").
-  const goToStep = (updater: (s: number) => number) => {
+  // A new step starts quiet: messages appear once the person tries to move on.
+  const goToIndex = (next: number) => {
     setShowValidation(false);
-    setStep(updater);
+    // Maintain has no rate, so that step is skipped in both directions.
+    const target = next === rateIndex && goal === 'maintain' ? next + (next > index ? 1 : -1) : next;
+    setIndex(Math.min(Math.max(target, 0), ONBOARDING_STEPS.length - 1));
   };
 
   const next = () => {
-    if (stepValidation.blocked) {
+    if (validation.blocked) {
       setShowValidation(true);
       return;
     }
-    // Maintain fixes the rate at 0, so the rate step is skipped in BOTH
-    // directions. It used to auto-advance on arrival, which meant Back from
-    // the activity step landed on it and bounced forward again — the user
-    // could never go back past step 6.
-    goToStep((s) => (s === 4 && goal === 'maintain' ? 6 : Math.min(s + 1, TOTAL_STEPS - 1)));
+    goToIndex(index + 1);
   };
-  const back = () => goToStep((s) => (s === 6 && goal === 'maintain' ? 4 : Math.max(s - 1, 0)));
+  const back = () => goToIndex(index - 1);
+
+  // Android's back button goes back a step instead of throwing the answers away.
+  useEffect(() => {
+    if (index === 0) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      const previous = index - 1;
+      setShowValidation(false);
+      setIndex(previous === rateIndex && goal === 'maintain' ? previous - 1 : previous);
+      return true;
+    });
+    return () => sub.remove();
+  }, [index, goal, rateIndex]);
 
   const handleFinish = async () => {
-    if (stepValidation.blocked) {
-      setShowValidation(true);
-      return;
-    }
-    // Defensive re-parse rather than trusting the fields blindly: this is
-    // the last line of defence before writing user_profile, and a wrong
-    // height/weight here silently poisons every downstream Mifflin-St
-    // Jeor estimate (PRD §4.3) with no visible sign anything is wrong.
-    const heightResult = parseRequiredNumber(heightCm);
-    const birthYearResult = parseRequiredNumber(birthYear);
-    const weightResult = parseRequiredNumber(currentWeightKg);
-    const rateResult = goal === 'maintain' ? { valid: true as const, value: 0 } : parseRequiredNumber(rateKgPerWeek);
-    const mealsResult = parseRequiredNumber(mealsPerDay);
-    if (!heightResult.valid || !birthYearResult.valid || !weightResult.valid || !rateResult.valid || !mealsResult.valid) {
+    // Every answer is checked again: a wrong height here skews every estimate
+    // after it, and an earlier answer may have changed a later one.
+    const failing = ONBOARDING_STEPS.findIndex((s) => validateOnboardingStep(s, values).blocked);
+    if (failing >= 0) {
+      setIndex(failing);
       setShowValidation(true);
       return;
     }
 
-    setSaving(true);
-    try {
-      const db = await getDatabase();
-      await completeOnboarding(
-        db,
-        {
-          height_cm: heightResult.value,
-          birth_year: birthYearResult.value,
-          sex,
-          currentWeightKg: weightResult.value,
-          goal,
-          rateKgPerWeek: rateResult.value,
-          activity_seed: activitySeed,
-          mealsPerDay: mealsResult.value,
-          whoCooks,
-        },
-        todayLocalISO()
-      );
-      // On first launch Onboarding is the stack's initial route (no
-      // screen behind it — see App.tsx), so goBack() alone is a no-op
-      // and the screen would appear to hang after a successful save.
-      // When reached from Settings to edit answers, Onboarding *is*
-      // pushed on top of Tabs, so goBack() there is correct. Handle
-      // both by only resetting when there's nothing to go back to.
+    await singleFlight('finish', async () => {
+      setSaving(true);
+      const ok = await runAction('save your details', async () => {
+        const db = await getDatabase();
+        await completeOnboarding(
+          db,
+          {
+            height_cm: parseRequiredNumber(heightCm).value ?? 0,
+            birth_year: parseRequiredNumber(birthYear).value ?? 0,
+            sex,
+            currentWeightKg: parseRequiredNumber(currentWeightKg).value ?? 0,
+            goal,
+            rateKgPerWeek: goal === 'maintain' ? 0 : parseRequiredNumber(rateKgPerWeek).value ?? 0,
+            activity_seed: activitySeed,
+          },
+          todayLocalISO()
+        );
+      });
+      setSaving(false);
+      if (!ok) return;
+      // On first launch there may be nothing behind this screen, where
+      // goBack() would do nothing and it would appear to hang.
       if (navigation.canGoBack()) {
         navigation.goBack();
       } else {
         navigation.reset({ index: 0, routes: [{ name: 'Tabs' }] });
       }
-    } finally {
-      setSaving(false);
-    }
+    });
   };
+
+  const message = <ValidationMessage show={showValidation} message={validation.message} />;
 
   return (
     <KeyboardAvoidingView style={styles.screen} behavior={SCREEN_KEYBOARD_BEHAVIOR}>
       <ScrollView
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[
+          styles.content,
+          { paddingTop: insets.top + spacing.lg, paddingBottom: insets.bottom + spacing.lg },
+        ]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
       >
@@ -207,146 +183,77 @@ export function OnboardingScreen() {
           style={styles.progressTrack}
           accessible
           accessibilityRole="progressbar"
-          accessibilityLabel={`Step ${step + 1} of ${TOTAL_STEPS}`}
+          accessibilityLabel={`Step ${index + 1} of ${ONBOARDING_STEPS.length}`}
         >
-          <View style={[styles.progressFill, { width: `${((step + 1) / TOTAL_STEPS) * 100}%` }]} />
+          <View style={[styles.progressFill, { width: `${((index + 1) / ONBOARDING_STEPS.length) * 100}%` }]} />
         </View>
 
-        {step === 0 && (
+        {step === 'height' && (
           <StepShell title="Height">
-            <TextInput
-              style={styles.bigInput}
-              value={heightCm}
-              onChangeText={setHeightCm}
-              keyboardType="decimal-pad"
-              placeholder="170"
-              placeholderTextColor={colors.textTertiary}
-              autoFocus
-              returnKeyType="next"
-              onSubmitEditing={next}
-            />
-            <Text style={styles.unitLabel}>cm</Text>
-            <ValidationMessage show={showValidation} message={stepValidation.message} />
+            <NumberInput label="Height in centimetres" unit="cm" value={heightCm} onChange={setHeightCm} placeholder="170" keyboardType="decimal-pad" onSubmit={next} />
+            {message}
           </StepShell>
         )}
 
-        {step === 1 && (
+        {step === 'birthYear' && (
           <StepShell title="Birth year">
-            <TextInput
-              style={styles.bigInput}
-              value={birthYear}
-              onChangeText={setBirthYear}
-              keyboardType="number-pad"
-              placeholder="1995"
-              placeholderTextColor={colors.textTertiary}
-              autoFocus
-              returnKeyType="next"
-              onSubmitEditing={next}
-            />
-            <ValidationMessage show={showValidation} message={stepValidation.message} />
+            <NumberInput label="Birth year" value={birthYear} onChange={setBirthYear} placeholder="1995" keyboardType="number-pad" onSubmit={next} />
+            {message}
           </StepShell>
         )}
 
-        {step === 2 && (
-          <StepShell title="Sex">
-            <Text style={styles.hint}>Only used for your starting estimate. After about three weeks Joule goes by your own data instead.</Text>
+        {step === 'sex' && (
+          <StepShell title="Sex" info="aboutYou">
             <ChoiceRow options={SEX_OPTIONS} selected={sex} onSelect={setSex} />
           </StepShell>
         )}
 
-        {step === 3 && (
+        {step === 'weight' && (
           <StepShell title="Current weight">
-            <TextInput
-              style={styles.bigInput}
-              value={currentWeightKg}
-              onChangeText={setCurrentWeightKg}
-              keyboardType="decimal-pad"
-              placeholder="70.0"
-              placeholderTextColor={colors.textTertiary}
-              autoFocus
-              returnKeyType="next"
-              onSubmitEditing={next}
-            />
-            <Text style={styles.unitLabel}>kg</Text>
-            <ValidationMessage show={showValidation} message={stepValidation.message} />
+            <NumberInput label="Current weight in kilograms" unit="kg" value={currentWeightKg} onChange={setCurrentWeightKg} placeholder="70.0" keyboardType="decimal-pad" onSubmit={next} />
+            {message}
           </StepShell>
         )}
 
-        {step === 4 && (
+        {step === 'goal' && (
           <StepShell title="Goal">
             <ChoiceRow options={GOAL_OPTIONS} selected={goal} onSelect={setGoal} />
+            {message}
           </StepShell>
         )}
 
-        {step === 5 && goal !== 'maintain' && (
-          <StepShell title="Target rate">
+        {step === 'rate' && (
+          <StepShell title="Weekly change" info="targetRate">
             <Text style={styles.hint}>
-              {goal === 'cut' ? 'How much weight would you like to lose per week?' : 'How much weight would you like to gain per week?'}
+              {goal === 'gain' ? 'How much weight would you like to gain per week?' : 'How much weight would you like to lose per week?'}
             </Text>
-            <View style={styles.inputRow}>
-              <TextInput
-                style={styles.bigInput}
-                value={rateKgPerWeek}
-                onChangeText={setRateKgPerWeek}
-                keyboardType="decimal-pad"
-                placeholder="0.5"
-                placeholderTextColor={colors.textTertiary}
-                selectTextOnFocus
-                autoFocus
-                returnKeyType="next"
-                onSubmitEditing={next}
-              />
-              <Text style={styles.unitLabel}>kg/wk</Text>
-            </View>
-            <Text style={styles.hintSmall}>A safety rail caps anything too aggressive — you&apos;ll see it plainly if it binds.</Text>
-            <ValidationMessage show={showValidation} message={stepValidation.message} />
+            <NumberInput label="Kilograms per week" unit="kg a week" value={rateKgPerWeek} onChange={setRateKgPerWeek} placeholder="0.5" keyboardType="decimal-pad" onSubmit={next} />
+            {message}
           </StepShell>
         )}
 
-        {step === 6 && (
-          <StepShell title="Activity level">
+        {step === 'activity' && (
+          <StepShell title="Activity level" info="activityLevel">
             <ChoiceColumn options={ACTIVITY_OPTIONS} selected={activitySeed} onSelect={setActivitySeed} />
           </StepShell>
         )}
 
-        {step === 7 && (
-          <StepShell title="Typical meals per day">
-            <TextInput
-              style={styles.bigInput}
-              value={mealsPerDay}
-              onChangeText={setMealsPerDay}
-              keyboardType="number-pad"
-              placeholder="3"
-              placeholderTextColor={colors.textTertiary}
-              selectTextOnFocus
-              autoFocus
-              returnKeyType="next"
-              onSubmitEditing={next}
-            />
-            <ValidationMessage show={showValidation} message={stepValidation.message} />
-          </StepShell>
-        )}
-
-        {step === 8 && (
-          <StepShell title="Who cooks?">
-            <Text style={styles.hint}>Used to frame pot-logging prompts — either person can log a pot regardless.</Text>
-            <ChoiceColumn options={WHO_COOKS_OPTIONS} selected={whoCooks} onSelect={setWhoCooks} />
-
-            <Card style={styles.expectationBox}>
+        {step === 'ready' && (
+          <StepShell title="Ready to start">
+            <Card>
               <Text style={styles.expectationText}>
-                For the first couple of weeks I&apos;ll show a wide range rather than a single number — that range is
-                honest, not a placeholder. It tightens as you log. Expect a number you can lean on after about six
-                weeks of daily weigh-ins.
+                For the first couple of weeks you’ll see a range rather than one number. It narrows as you log food
+                and weigh in. Expect about six weeks for a number you can lean on.
               </Text>
-              <Text style={styles.expectationSubtext}>The band is the feature. No apology needed.</Text>
+              <Text style={styles.expectationSubtext}>General guidance, not medical advice.</Text>
             </Card>
           </StepShell>
         )}
 
         <View style={styles.navRow}>
-          {step > 0 ? <Button label="Back" variant="ghost" onPress={back} /> : null}
+          {index > 0 ? <Button label="Back" variant="ghost" onPress={back} /> : null}
           <View style={styles.navSpacer} />
-          {step < TOTAL_STEPS - 1 ? (
+          {step !== 'ready' ? (
             <Button label="Next" onPress={next} style={styles.nextButton} />
           ) : (
             <Button label="Start using Joule" onPress={() => void handleFinish()} loading={saving} style={styles.nextButton} />
@@ -357,21 +264,62 @@ export function OnboardingScreen() {
   );
 }
 
-/**
- * Blank-field guidance, shown only once the user has actually tried to
- * proceed (`show`) — never while typing, per the 10-second test ("don't
- * nag while typing"). Neutral tone, no red, no exclamation (PRD §10) —
- * this is guidance ("Enter your height to continue"), not an error.
- */
-function ValidationMessage({ show, message }: { show: boolean; message: string | null }) {
-  if (!show || !message) return null;
-  return <Text style={styles.validationMessage}>{message}</Text>;
+function NumberInput({
+  label,
+  unit,
+  value,
+  onChange,
+  placeholder,
+  keyboardType,
+  onSubmit,
+}: {
+  label: string;
+  unit?: string;
+  value: string;
+  onChange: (v: string) => void;
+  placeholder: string;
+  keyboardType: 'decimal-pad' | 'number-pad';
+  onSubmit: () => void;
+}) {
+  return (
+    <View style={styles.inputRow}>
+      <TextInput
+        style={styles.bigInput}
+        value={value}
+        onChangeText={onChange}
+        keyboardType={keyboardType}
+        placeholder={placeholder}
+        placeholderTextColor={colors.textTertiary}
+        accessibilityLabel={label}
+        selectTextOnFocus
+        autoFocus
+        returnKeyType="next"
+        onSubmitEditing={onSubmit}
+      />
+      {unit ? <Text style={styles.unitLabel}>{unit}</Text> : null}
+    </View>
+  );
 }
 
-function StepShell({ title, children }: { title: string; children: React.ReactNode }) {
+/** Shown under the field once the person has tried to move on. Neutral, never red. */
+function ValidationMessage({ show, message }: { show: boolean; message: string | null }) {
+  if (!show || !message) return null;
+  return (
+    <Text style={styles.validationMessage} accessibilityLiveRegion="polite">
+      {message}
+    </Text>
+  );
+}
+
+function StepShell({ title, info, children }: { title: string; info?: InfoId; children: React.ReactNode }) {
   return (
     <View style={styles.stepShell}>
-      <Text style={styles.stepTitle}>{title}</Text>
+      <View style={styles.titleRow}>
+        <Text style={styles.stepTitle} accessibilityRole="header">
+          {title}
+        </Text>
+        {info ? <InfoButton id={info} /> : null}
+      </View>
       {children}
     </View>
   );
@@ -411,7 +359,7 @@ function ChoiceColumn<T extends string>({
   selected,
   onSelect,
 }: {
-  options: { value: T; label: string }[];
+  options: { value: T; label: string; detail?: string }[];
   selected: T;
   onSelect: (v: T) => void;
 }) {
@@ -428,6 +376,7 @@ function ChoiceColumn<T extends string>({
             accessibilityState={{ selected: active }}
           >
             <Text style={[styles.choiceRowItemText, active && styles.choiceChipTextActive]}>{opt.label}</Text>
+            {opt.detail ? <Text style={styles.choiceDetail}>{opt.detail}</Text> : null}
           </Pressable>
         );
       })}
@@ -443,8 +392,6 @@ const styles = StyleSheet.create({
   content: {
     flexGrow: 1,
     paddingHorizontal: spacing.gutter,
-    paddingVertical: spacing.lg,
-    justifyContent: 'center',
   },
   progressTrack: {
     height: 4,
@@ -461,20 +408,20 @@ const styles = StyleSheet.create({
   stepShell: {
     marginBottom: spacing.xl,
   },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: spacing.md,
+  },
   stepTitle: {
     ...type.title,
     color: colors.text,
-    marginBottom: spacing.md,
+    flexShrink: 1,
   },
   hint: {
     ...type.body,
     color: colors.textSecondary,
     marginBottom: spacing.md,
-  },
-  hintSmall: {
-    ...type.small,
-    color: colors.textTertiary,
-    marginTop: spacing.sm,
   },
   validationMessage: {
     ...type.body,
@@ -493,7 +440,7 @@ const styles = StyleSheet.create({
   unitLabel: {
     ...type.h2,
     color: colors.textSecondary,
-    marginTop: spacing.xs,
+    flexShrink: 1,
   },
   inputRow: {
     flexDirection: 'row',
@@ -547,9 +494,6 @@ const styles = StyleSheet.create({
     ...type.body,
     color: colors.textSecondary,
   },
-  expectationBox: {
-    marginTop: spacing.xl,
-  },
   expectationText: {
     ...type.body,
     color: colors.text,
@@ -558,6 +502,11 @@ const styles = StyleSheet.create({
     ...type.caption,
     color: colors.textTertiary,
     marginTop: spacing.sm,
+  },
+  choiceDetail: {
+    ...type.caption,
+    color: colors.textSecondary,
+    marginTop: spacing.xs,
   },
   navRow: {
     flexDirection: 'row',

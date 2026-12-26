@@ -27,17 +27,6 @@ the code looks the way it does:
 that points the app at `/api/ai` — an app on `/api/ai` against an undeployed proxy
 404s on every call, which looks exactly like an outage.
 
-## What it protects, and what it doesn't
-
-**It does** keep the OpenRouter key off every device. A leaked `JOULE_PROXY_TOKEN`
-is rotated here in seconds; a leaked upstream key is a credential on that account.
-
-**It doesn't** make the client trustworthy. The shared token still ships inside the
-app and is extractable by anyone willing to unpack an IPA. What that buys an
-attacker is quota on a paid account, behind a model allowlist, on an endpoint you
-can revoke — not an upstream credential. That is the honest posture, and the one
-PRD §8 asks for.
-
 ## Environment variables
 
 Set in the Vercel project (Settings → Environment Variables):
@@ -45,59 +34,69 @@ Set in the Vercel project (Settings → Environment Variables):
 | Name | Value | Required? |
 |---|---|---|
 | `OPENROUTER_API_KEY` | Your key from [openrouter.ai/keys](https://openrouter.ai/keys) | Yes |
-| `JOULE_PROXY_TOKEN` | Any long random string — generate with `openssl rand -hex 32` | Yes |
-| `OPENROUTER_APP_URL` | A public URL for this app, sent as OpenRouter's `HTTP-Referer` attribution header | No — defaults to an inert placeholder |
+| `JOULE_PROXY_TOKEN` | A long random string (`openssl rand -hex 32`) | One of these two |
+| `JOULE_PROXY_TOKENS` | Comma-separated extra tokens, so one friend or platform can be revoked alone | One of these two |
+| `JOULE_RATE_LIMIT` | Requests per 10 minutes per token and IP (default 40) | No |
+| `JOULE_DAILY_REQUEST_LIMIT` | Requests per UTC day for everyone together (default 400) | No |
+| `KV_REST_API_URL`, `KV_REST_API_TOKEN` | Upstash / Vercel KV REST store (`UPSTASH_REDIS_REST_*` also works) | No |
+| `OPENROUTER_APP_URL` | Public URL sent as OpenRouter's `HTTP-Referer` | No |
 
-If `OPENROUTER_API_KEY` is unset the proxy returns a clear `500` naming it rather
-than calling upstream with `Bearer undefined`. It never crashes.
-
-The app sends `JOULE_PROXY_TOKEN` as an `x-joule-token` header. It is **not** the
-upstream key and is safe to rotate independently.
+Also set a spending limit on the OpenRouter key itself. It is the only cap that
+holds whatever happens here.
 
 ## Contract
 
 ```
 POST /api/ai
-x-joule-token: <JOULE_PROXY_TOKEN>
+x-joule-token: <token>
 Content-Type: application/json
 
-{ "model": "<model id>", "payload": { ... } }
+{ "model": "<model id>", "payload": { "model": "...", "messages": [...], "response_format": {...} } }
 ```
 
-`payload` is an untouched OpenAI-shaped chat-completions body. `model` is
-validated against `ALLOWED_MODELS` and then forced onto `payload.model` before
-forwarding — never trusted from the client payload alone, since a client could
-otherwise pass a permitted top-level id while smuggling a different one into the
-body. The request goes to `https://openrouter.ai/api/v1/chat/completions` with
-`Authorization: Bearer <OPENROUTER_API_KEY>`, `HTTP-Referer`, and `X-Title` added
-server-side.
+The upstream request is **rebuilt**, never spread from `payload`:
 
-The upstream status and body are passed through **untouched**. That is deliberate:
-the app's own error classification (`classifyHttpError` in
-`src/lib/ai/openRouterClient.ts`) depends on seeing the real response — in
-particular the `400` that says *"not permitted"*, which the client turns into its
-own distinct, differently-worded failure. Rewriting either would break it.
+- `messages`: roles `system`, `user`, `assistant`; content is a string or
+  `text` / `image_url` parts; images must be inline
+  `data:image/(jpeg|png|webp);base64,` (no remote URLs); at most 40 messages,
+  200,000 characters of text and 4 images.
+- `response_format`: a `json_schema` (name and schema kept, `strict` forced,
+  schema at most 20 kB).
+- Set by the server: `model` (from the allowlist), `max_completion_tokens`,
+  `provider: { data_collection: "deny" }`, `stream: false`.
+- Everything else (`models`, `tools`, `plugins`, `provider`, `n`, `reasoning`,
+  and so on) is dropped.
+
+Request bodies are capped at 4 MB (Vercel's own limit is 4.5 MB). The function
+may run for 60 s and gives up on OpenRouter after 55 s.
+
+A successful upstream body is returned as is. Errors are replaced by a generic
+message: `429` stays `429` (with `Retry-After` when it is our limit), our own
+account problems (upstream `401`, `402`, `403`) become `503`, a timeout is
+`504`. Responses carry `Cache-Control: no-store`. Nothing is logged.
 
 ## Adding a model
 
-`ALLOWED_MODELS` in `api/ai.js` mirrors `OPENROUTER_MODELS` in
-`src/lib/ai/openRouterClient.ts`. Update both together, or the app will `400` for
-a model it believes is fine — surfaced to the user as
-*"The Joule proxy doesn't allow this model yet"*.
+`MODELS` in `api/ai.js` mirrors `OPENROUTER_MODELS` in
+`src/lib/ai/openRouterClient.ts`. Update both together and deploy the proxy first.
 
-An allowlist rather than a pattern: even though OpenRouter's model id isn't
-interpolated into a URL today, a permissive check here is one refactor away from
-becoming a traversal surface, and an explicit list makes *"what can this endpoint
-spend my credits on"* answerable at a glance. There is one model per AI path:
-`openai/gpt-5-nano` for label OCR (one nutrition panel — cheap, highly
-constrained) and `openai/gpt-6-luna` for meal photos and pot ingredients (the
-app's hardest vision task).
+## Rate limiting, honestly
 
-## Not included
+Without a KV store the counts live in one function instance's memory: Vercel can
+run several, and a cold start resets them. It slows a single abuser; it is not a
+guarantee. With the KV variables set, the same limits are shared by all
+instances. If the store is unreachable, requests fall back to the in-memory
+limits.
 
-No rate limiting. Vercel serverless functions don't share memory between
-invocations, so an in-process counter would be theatre. If quota abuse ever becomes
-real, use Vercel KV or Upstash — deliberately not faked here.
+## What it protects, and what it doesn't
+
+The OpenRouter key never reaches a phone. The app token does ship inside the app
+and can be extracted by anyone who unpacks it. With it they can do what the app
+does, on the two allowed models, within the rate limits, until you rotate it.
+
+## Tests
+
+`npx jest proxy` (no network).
 
 ## Why `vercel.json` lives at the REPO ROOT, not here
 

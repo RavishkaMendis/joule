@@ -3,16 +3,14 @@
 // average volume/session, over the selected window. Task brief's
 // "headline stats" bullet.
 //
-// Zero sessions in the window gets a full explanatory empty state (task
-// brief: "state what it needs and when it appears, rather than rendering
-// ... a one-bar chart that looks broken") — not a wall of zero tiles,
-// which would look like a bug rather than an honest "nothing here yet."
 // ═══════════════════════════════════════════════════════════════════════
 
 import { StyleSheet, Text, View } from 'react-native';
 import { colors, spacing, type } from '../../lib/theme';
 import { chartCard } from '../charts/chartCard';
 import { StatCard } from '../StatCard';
+import { InfoButton } from '../ui';
+import { formatNumber } from '../../lib/format';
 import type { HeadlineStats } from '../../lib/training/dashboardStats';
 
 type Props = {
@@ -21,14 +19,21 @@ type Props = {
 };
 
 export function DashboardHeadlineStats({ stats, windowLabel }: Props) {
+  const header = (
+    <View style={styles.headerRow}>
+      <View style={styles.titleRow}>
+        <Text style={styles.title}>Totals</Text>
+        <InfoButton id="trainingVolume" />
+      </View>
+      <Text style={styles.subtitle}>{windowLabel}</Text>
+    </View>
+  );
+
   if (stats.sessionCount === 0) {
     return (
       <View style={styles.container}>
-        <Text style={styles.title}>Headline stats</Text>
-        <Text style={styles.empty}>
-          No sessions logged ({windowLabel}) — start a workout and this fills in with total volume, sets, and your
-          average per session.
-        </Text>
+        {header}
+        <Text style={styles.empty}>No workouts in this range.</Text>
       </View>
     );
   }
@@ -37,22 +42,15 @@ export function DashboardHeadlineStats({ stats, windowLabel }: Props) {
   // number and the unit is what it means — the same split every other
   // figure in the app now uses.
   const tiles: { label: string; value: string; unit: string }[] = [
-    { label: 'Total volume', value: Math.round(stats.totalVolume).toLocaleString(), unit: 'kg' },
-    { label: 'Working sets', value: stats.workingSetCount.toLocaleString(), unit: 'sets' },
-    { label: 'Sessions', value: stats.sessionCount.toLocaleString(), unit: 'logged' },
-    {
-      label: 'Avg volume/session',
-      value: stats.avgVolumePerSession !== null ? Math.round(stats.avgVolumePerSession).toLocaleString() : '—',
-      unit: 'kg avg',
-    },
+    { label: 'Total volume', value: formatNumber(stats.totalVolume), unit: 'kg' },
+    { label: 'Working sets', value: formatNumber(stats.workingSetCount), unit: 'sets' },
+    { label: 'Workouts', value: formatNumber(stats.sessionCount), unit: 'logged' },
+    { label: 'Average per workout', value: formatNumber(stats.avgVolumePerSession), unit: 'kg' },
   ];
 
   return (
     <View style={styles.container}>
-      <View style={styles.headerRow}>
-        <Text style={styles.title}>Headline stats</Text>
-        <Text style={styles.subtitle}>{windowLabel}</Text>
-      </View>
+      {header}
       <View style={styles.grid}>
         {tiles.map((tile) => (
           // `figure` (20px), not `display` (40px). These tiles are ~135px of
@@ -63,20 +61,6 @@ export function DashboardHeadlineStats({ stats, windowLabel }: Props) {
           <StatCard key={tile.label} variant="tile" style={styles.tile} value={tile.value} unit={tile.unit} label={tile.label} />
         ))}
       </View>
-      {stats.warmupSetCount > 0 && (
-        <Text style={styles.footnote}>
-          Volume = Σ(weight × reps) over working sets; {stats.warmupSetCount} warm-up set
-          {stats.warmupSetCount === 1 ? '' : 's'} in this window {stats.warmupSetCount === 1 ? 'is' : 'are'} excluded
-          from volume and this set count. Sessions with no session in a given week aren&apos;t zeros dragging the
-          average down — the average is only ever over sessions that actually happened.
-        </Text>
-      )}
-      {stats.warmupSetCount === 0 && (
-        <Text style={styles.footnote}>
-          Volume = Σ(weight × reps) over working sets (warm-ups excluded). The average is over sessions that
-          actually happened — a week with no session isn&apos;t counted as a zero-volume week.
-        </Text>
-      )}
     </View>
   );
 }
@@ -91,6 +75,7 @@ const styles = StyleSheet.create({
   headerRow: {
     ...chartCard.headerRow,
   },
+  titleRow: { flexDirection: 'row', alignItems: 'center' },
   title: {
     ...chartCard.title,
   },
@@ -99,7 +84,7 @@ const styles = StyleSheet.create({
   },
   empty: {
     ...type.caption,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
     lineHeight: 19,
   },
   grid: {
@@ -113,11 +98,5 @@ const styles = StyleSheet.create({
   tile: {
     flexBasis: '47%',
     flexGrow: 1,
-  },
-  footnote: {
-    ...type.small,
-    color: colors.textTertiary,
-    marginTop: spacing.sm,
-    lineHeight: 16,
   },
 });

@@ -55,3 +55,15 @@ export function dropPlaceholder(weightAboveKg: number, previousSegment: Previous
   const kg = Math.max(2.5, Math.round((weightAboveKg * 0.8) / 2.5) * 2.5);
   return { kg, reps: null };
 }
+
+/**
+ * A typed correction to a set that is already ticked. Null when it isn't a
+ * number that could have been lifted: the field then goes back to what is saved.
+ * An emptied added-weight field means none.
+ */
+export function parseEdit(kgText: string, repsText: string, exerciseType: ExerciseType = 'weight_reps'): DraftNumbers | null {
+  const kg = kgText.trim() === '' && exerciseType !== 'weight_reps' ? 0 : parseNum(kgText);
+  const reps = parseNum(repsText);
+  if (kg === null || kg < 0 || reps === null || !Number.isInteger(reps) || reps <= 0) return null;
+  return { weightKg: kg, reps };
+}

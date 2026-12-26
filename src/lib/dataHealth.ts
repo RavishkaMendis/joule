@@ -28,8 +28,8 @@
 //      the macros themselves cannot be trusted to derive a suggestion.
 //   2. Implausible energy density — kcal per gram of food exceeds ~9.1
 //      (pure fat is 9 kcal/g; nothing edible legitimately exceeds that
-//      by more than rounding noise) once grams > 0, or any positive kcal
-//      on a zero/negative-gram entry (energy from nothing).
+//      by more than rounding noise) once grams > 0. An entry with 0 g has
+//      no weight recorded (supplement, imported day total), which is normal.
 //   3. Zero energy with real macros — kcal is exactly 0 while at least
 //      one macro is > 0. This is the OFF bug's worst-case shape verbatim
 //      (a divide-by-4.184 applied to an already-near-zero source value
@@ -49,7 +49,8 @@
 // and the UI must never auto-apply a null suggestion.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { checkAtwaterConsistency, expectedKcalFromMacros, formatAtwaterNote } from './atwaterCheck';
+import { checkAtwaterConsistency, expectedKcalFromMacros } from './atwaterCheck';
+import { formatKcal, formatNumber } from './format';
 import type { FoodEntryRow } from '../db/types';
 
 /** Above pure fat's 9 kcal/g, with a small margin for rounding — see module header. */
@@ -69,6 +70,12 @@ export type DataHealthFinding = {
   statedKcal: number;
   /** Macro-derived (4P+4C+9F), rounded to the nearest kcal — or null if the entry's macros themselves cannot be trusted to derive a number. Never invented. */
   suggestedKcal: number | null;
+  /**
+   * Safe to apply without looking at each one. False when the fix would LOWER an
+   * entry whose figure is possible: alcohol and fibre carry energy that protein,
+   * carbs and fat don't show.
+   */
+  bulkSafe: boolean;
 };
 
 function macrosAreTrustworthy(entry: FoodEntryRow): boolean {
@@ -84,7 +91,10 @@ function macrosAreTrustworthy(entry: FoodEntryRow): boolean {
 
 function macroSuggestion(entry: FoodEntryRow): number | null {
   if (!macrosAreTrustworthy(entry)) return null;
-  return Math.round(expectedKcalFromMacros(entry.protein_g, entry.carbs_g, entry.fat_g));
+  const derived = Math.round(expectedKcalFromMacros(entry.protein_g, entry.carbs_g, entry.fat_g));
+  // Never offer to turn a calorie figure into zero: with no protein, carbs or
+  // fat recorded there is nothing to work it out from.
+  return derived === 0 && entry.kcal > 0 ? null : derived;
 }
 
 function hasAnyNegativeValue(entry: FoodEntryRow): boolean {
@@ -102,11 +112,9 @@ function hasAnyNegativeValue(entry: FoodEntryRow): boolean {
   );
 }
 
-/** kcal-per-gram of logged food, or null when it isn't a meaningful ratio (zero/negative grams with zero kcal). */
+/** kcal per gram of logged food, or null when no weight was recorded. */
 function kcalPerGram(entry: FoodEntryRow): number | null {
-  if (entry.grams > 0) return entry.kcal / entry.grams;
-  if (entry.kcal > 0) return Infinity; // positive energy from nothing
-  return null;
+  return entry.grams > 0 ? entry.kcal / entry.grams : null;
 }
 
 function classifyEntry(entry: FoodEntryRow): DataHealthFinding | null {
@@ -116,22 +124,23 @@ function classifyEntry(entry: FoodEntryRow): DataHealthFinding | null {
     return {
       entry,
       category: 'implausible_values',
-      message: 'This entry has a negative or non-numeric value in its energy or macros — a data entry or import error, not a rounding difference.',
+      message: 'One of the numbers is below zero or missing. Open the entry and type it in again.',
       statedKcal: entry.kcal,
       suggestedKcal: null,
+      bulkSafe: false,
     };
   }
 
   // 2. Implausible energy density.
   const density = kcalPerGram(entry);
-  if (density !== null && (density > IMPLAUSIBLE_KCAL_PER_GRAM || !Number.isFinite(density))) {
-    const densityLabel = Number.isFinite(density) ? `${density.toFixed(1)} kcal per gram` : 'energy with no recorded weight to divide it by';
+  if (density !== null && density > IMPLAUSIBLE_KCAL_PER_GRAM) {
     return {
       entry,
       category: 'implausible_density',
-      message: `Stated energy works out to ${densityLabel} of food — above pure fat's ~9 kcal/g, which nothing edible legitimately exceeds.`,
+      message: `That is ${formatNumber(density, 1)} kcal per gram. Nothing you can eat has more than about 9.`,
       statedKcal: entry.kcal,
       suggestedKcal: macroSuggestion(entry),
+      bulkSafe: macroSuggestion(entry) !== null,
     };
   }
 
@@ -141,13 +150,18 @@ function classifyEntry(entry: FoodEntryRow): DataHealthFinding | null {
     return {
       entry,
       category: 'zero_energy_with_macros',
-      message: 'Stated energy is 0 kcal despite protein, carbs, or fat being logged for this entry — the energy figure was likely lost or misconverted.',
+      message: 'It has protein, carbs or fat, but 0 kcal.',
       statedKcal: entry.kcal,
       suggestedKcal: macroSuggestion(entry),
+      bulkSafe: true,
     };
   }
 
   // 4. General Atwater mismatch.
+  // Not for entries with no weight: supplements (calories and protein only),
+  // imported day totals and unweighed pot portions never recorded every macro,
+  // so there is nothing to compare.
+  if (entry.grams === 0) return null;
   const atwater = checkAtwaterConsistency({
     kcal: entry.kcal,
     protein_g: entry.protein_g,
@@ -158,9 +172,14 @@ function classifyEntry(entry: FoodEntryRow): DataHealthFinding | null {
     return {
       entry,
       category: 'atwater_mismatch',
-      message: formatAtwaterNote(atwater),
+      message: `Protein, carbs and fat add up to about ${formatKcal(atwater.expectedKcal)}, but this entry says ${formatKcal(entry.kcal)}. ${
+        atwater.diffKcal < 0
+          ? 'The label may list kilojoules (kJ): kcal = kJ ÷ 4.184.'
+          : 'If it has alcohol or a lot of fibre, leave it as it is.'
+      }`,
       statedKcal: entry.kcal,
       suggestedKcal: macroSuggestion(entry),
+      bulkSafe: atwater.diffKcal < 0,
     };
   }
 

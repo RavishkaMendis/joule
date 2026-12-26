@@ -85,12 +85,19 @@ export const MAX_CODE_LENGTH = 20_000;
 /** A pot with more ingredient rows than this is not a real batch — reject rather than build a 500-row screen. */
 export const MAX_INGREDIENTS = 80;
 
+/** Longer names are cut: a code is text from someone else and must not break the screens it lands on. */
+const MAX_NAME_CHARS = 80;
+/** No single ingredient, or whole batch, in a home kitchen weighs more than this. */
+const MAX_WEIGHT_G = 100_000;
+
 /** What one code decodes to — everything `potRepo.createPot` needs, and nothing about the sender's own usage of the pot. */
 export type DecodedPot = {
   name: string;
   /** Cooked/finished batch weight, or `null` when the sender hadn't weighed it yet (see PotRow.total_weight_g). */
   totalWeightG: number | null;
   ingredients: PotIngredient[];
+  /** How many servings the batch makes; absent when the sender didn't say. */
+  servings?: number;
 };
 
 /** Compact on-the-wire ingredient. Keys are abbreviated purely to keep the code short enough to send as one message. */
@@ -110,6 +117,8 @@ type SharePayload = {
   n: string;
   w: number | null;
   i: ShareIngredient[];
+  /** Servings; added later, so older codes don't have it. */
+  s?: number;
 };
 
 // The shared list, not a local copy (src/lib/confidenceLabels.ts). This
@@ -161,15 +170,15 @@ function parseStoredIngredients(pot: PotRow): PotIngredient[] {
 export function encodePotCode(pot: PotRow): string {
   const name = pot.name.trim();
   if (name === '') {
-    throw new Error('encodePotCode: this pot has no name to share');
+    throw new Error('This pot has no name. Add one before sharing it.');
   }
 
   const ingredients = parseStoredIngredients(pot);
   if (ingredients.length === 0) {
-    throw new Error('encodePotCode: this pot has no ingredients to share');
+    throw new Error('This pot has no ingredients to share. Edit it and add some first.');
   }
   if (ingredients.length > MAX_INGREDIENTS) {
-    throw new Error(`encodePotCode: this pot has more than ${MAX_INGREDIENTS} ingredients`);
+    throw new Error(`Pot codes hold up to ${MAX_INGREDIENTS} ingredients, and this pot has more.`);
   }
 
   const payload: SharePayload = {
@@ -201,6 +210,8 @@ export function encodePotCode(pot: PotRow): string {
     }),
   };
 
+  if (pot.servings) payload.s = pot.servings;
+
   const json = JSON.stringify(payload);
   return `${POT_SHARE_PREFIX}${checksumOf(json)}/${json}`;
 }
@@ -220,15 +231,20 @@ function readIngredient(raw: unknown, index: number): PotIngredient {
   if (typeof r.n !== 'string' || r.n.trim() === '') {
     throw new Error(`${row} in this code has no name.`);
   }
-  if (!isFiniteAtLeast(r.g, 0)) {
+  if (!isFiniteAtLeast(r.g, 0) || r.g === 0 || r.g > MAX_WEIGHT_G) {
     throw new Error(`${row} in this code has an invalid weight.`);
   }
   if (!isFiniteAtLeast(r.k, 0) || !isFiniteAtLeast(r.p, 0) || !isFiniteAtLeast(r.c, 0) || !isFiniteAtLeast(r.f, 0)) {
     throw new Error(`${row} in this code has an invalid calorie or macro figure.`);
   }
+  // More than 9 kcal per gram, or more protein/carbs/fat than the ingredient
+  // weighs, is impossible food. The small allowances cover rounding.
+  if (r.k > r.g * 9 + 5 || r.p > r.g * 1.05 + 1 || r.c > r.g * 1.05 + 1 || r.f > r.g * 1.05 + 1) {
+    throw new Error(`${row} in this code has more calories or macros than its weight allows.`);
+  }
 
   const ingredient: PotIngredient = {
-    name: r.n,
+    name: r.n.trim().slice(0, MAX_NAME_CHARS),
     grams: r.g,
     kcal: r.k,
     protein_g: r.p,
@@ -248,7 +264,10 @@ function readIngredient(raw: unknown, index: number): PotIngredient {
       throw new Error(`${row} in this code has an unreadable per-100g basis.`);
     }
     const basis = r.p100 as Record<string, unknown>;
-    if (!isFiniteAtLeast(basis.k, 0) || !isFiniteAtLeast(basis.p, 0) || !isFiniteAtLeast(basis.c, 0) || !isFiniteAtLeast(basis.f, 0)) {
+    if (
+      !isFiniteAtLeast(basis.k, 0) || !isFiniteAtLeast(basis.p, 0) || !isFiniteAtLeast(basis.c, 0) || !isFiniteAtLeast(basis.f, 0) ||
+      basis.k > 900 || basis.p > 100 || basis.c > 100 || basis.f > 100
+    ) {
       throw new Error(`${row} in this code has an invalid per-100g basis.`);
     }
     ingredient.per100g = { kcal: basis.k, protein_g: basis.p, carbs_g: basis.c, fat_g: basis.f };
@@ -277,6 +296,9 @@ export function decodePotCode(code: string): DecodedPot {
   }
   if (trimmed.length > MAX_CODE_LENGTH) {
     throw new Error("That's far longer than a pot code — check you copied only the code itself.");
+  }
+  if (!trimmed.startsWith(POT_SHARE_PREFIX) && /^JOULE-POT\/\d+\//.test(trimmed)) {
+    throw new Error('That code was made by a newer version of Joule. Update the app, then paste it again.');
   }
   if (!trimmed.startsWith(POT_SHARE_PREFIX)) {
     throw new Error('That does not look like a Joule pot code — it should start with JOULE-POT/1/.');
@@ -316,7 +338,8 @@ export function decodePotCode(code: string): DecodedPot {
   // (see PotRow.total_weight_g). A number must be a real positive weight;
   // zero would divide into an infinite kcal/g downstream in createPot.
   const weightIsValid =
-    totalWeightG === null || (typeof totalWeightG === 'number' && Number.isFinite(totalWeightG) && totalWeightG > 0);
+    totalWeightG === null ||
+    (typeof totalWeightG === 'number' && Number.isFinite(totalWeightG) && totalWeightG > 0 && totalWeightG <= MAX_WEIGHT_G);
   if (!weightIsValid) {
     throw new Error('That pot code has an invalid cooked weight.');
   }
@@ -328,9 +351,18 @@ export function decodePotCode(code: string): DecodedPot {
     throw new Error(`That pot code has more than ${MAX_INGREDIENTS} ingredients — it does not look like a real pot.`);
   }
 
+  const ingredients = payload.i.map((raw, index) => readIngredient(raw, index));
+  const totalKcal = ingredients.reduce((sum, i) => sum + i.kcal, 0);
+  if (totalWeightG !== null && totalKcal / (totalWeightG as number) > 9.05) {
+    throw new Error('That pot code has a cooked weight too small for its ingredients.');
+  }
+
+  const servings = typeof payload.s === 'number' && payload.s > 0 && payload.s <= 100 ? payload.s : undefined;
+
   return {
-    name: payload.n,
+    ...(servings !== undefined ? { servings } : {}),
+    name: payload.n.trim().slice(0, MAX_NAME_CHARS),
     totalWeightG: totalWeightG as number | null,
-    ingredients: payload.i.map((raw, index) => readIngredient(raw, index)),
+    ingredients,
   };
 }

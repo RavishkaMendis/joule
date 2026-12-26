@@ -61,7 +61,7 @@ export type IngredientSearchResult = {
   per100g: Per100g;
 };
 
-type ResultRow = { key: string; name: string; per100g: Per100g; confidence: EntryConfidence; sourceLabel: 'Saved' | 'Database (AFCD)' | 'Open Food Facts' };
+type ResultRow = { key: string; name: string; per100g: Per100g; confidence: EntryConfidence; sourceLabel: 'Saved' | 'Australian food database' | 'Open Food Facts' };
 
 function fromSavedFood(row: SavedFoodRow): ResultRow {
   return {
@@ -92,7 +92,7 @@ function fromAfcd(row: AfcdFoodRow): ResultRow {
       fat_g: row.fat_per_100g,
     },
     confidence: 'exact', // afcdRowToPendingEntry's own convention (src/lib/foodSources/afcd.ts)
-    sourceLabel: 'Database (AFCD)',
+    sourceLabel: 'Australian food database',
   };
 }
 
@@ -109,6 +109,8 @@ function fromOff(entry: PendingEntry): ResultRow {
 
 type Props = {
   visible: boolean;
+  /** Whether this pot's weights are raw ingredients or the cooked dish. */
+  basis: 'raw' | 'cooked';
   onClose: () => void;
   onPick: (result: IngredientSearchResult) => void;
   /**
@@ -125,7 +127,7 @@ type Props = {
   onManualEntry: (name: string) => void;
 };
 
-export function IngredientSearchModal({ visible, onClose, onPick, onManualEntry }: Props) {
+export function IngredientSearchModal({ visible, basis, onClose, onPick, onManualEntry }: Props) {
   const [query, setQuery] = useState('');
   const [savedResults, setSavedResults] = useState<ResultRow[]>([]);
   const [afcdResults, setAfcdResults] = useState<ResultRow[]>([]);
@@ -136,16 +138,24 @@ export function IngredientSearchModal({ visible, onClose, onPick, onManualEntry 
 
   // Tier 1 + 2: saved_food + AFCD, local and effectively instant — run on
   // every keystroke with no debounce, same as FoodEntryScreen.
+  const localRequestId = useRef(0);
   const runLocalSearch = useCallback(async (q: string) => {
+    const requestId = ++localRequestId.current;
     if (q.trim().length === 0) {
       setSavedResults([]);
       setAfcdResults([]);
       return;
     }
-    const db = await getDatabase();
-    const local = await searchLocal(db, q);
-    setSavedResults(local.savedFood.map(fromSavedFood));
-    setAfcdResults(local.afcd.map(fromAfcd));
+    try {
+      const db = await getDatabase();
+      const local = await searchLocal(db, q);
+      // A slow earlier keystroke must not overwrite a newer one.
+      if (localRequestId.current !== requestId) return;
+      setSavedResults(local.savedFood.map(fromSavedFood));
+      setAfcdResults(local.afcd.map(fromAfcd));
+    } catch (e) {
+      console.error('[IngredientSearchModal] local search', e);
+    }
   }, []);
 
   // Tier 3: Open Food Facts, debounced and cancellable — the requestId
@@ -237,7 +247,9 @@ export function IngredientSearchModal({ visible, onClose, onPick, onManualEntry 
           {selected ? (
             <>
               <Text style={styles.title}>{selected.name}</Text>
-              <Text style={styles.hint}>How many grams of this (raw, as used) went into the pot?</Text>
+              <Text style={styles.hint}>
+                {basis === 'cooked' ? 'Grams of this in the pot, cooked' : 'RAW grams that went in, before cooking'}
+              </Text>
               <View style={styles.gramsRow}>
                 <TextInput
                   style={styles.gramsInput}
@@ -247,6 +259,7 @@ export function IngredientSearchModal({ visible, onClose, onPick, onManualEntry 
                   placeholder="0"
                   placeholderTextColor={colors.textTertiary}
                   autoFocus
+                  accessibilityLabel={basis === 'cooked' ? 'Cooked grams' : 'Raw grams'}
                 />
                 <Text style={styles.unit}>g</Text>
               </View>
@@ -262,7 +275,7 @@ export function IngredientSearchModal({ visible, onClose, onPick, onManualEntry 
             </>
           ) : (
             <>
-              <Text style={styles.title}>Search your foods &amp; the database</Text>
+              <Text style={styles.title}>Find an ingredient</Text>
               <TextInput
                 style={styles.searchInput}
                 value={query}
@@ -270,20 +283,21 @@ export function IngredientSearchModal({ visible, onClose, onPick, onManualEntry 
                 placeholder="e.g. rice, lentils, chicken breast…"
                 placeholderTextColor={colors.textTertiary}
                 autoFocus
+                accessibilityLabel="Search foods"
               />
               <ScrollView style={styles.list} keyboardShouldPersistTaps="handled">
                 {savedResults.length > 0 && <ResultGroup label="Saved" rows={savedResults} onPick={setSelected} />}
-                {afcdResults.length > 0 && <ResultGroup label="Database (AFCD)" rows={afcdResults} onPick={setSelected} />}
+                {afcdResults.length > 0 && <ResultGroup label="Australian food database" rows={afcdResults} onPick={setSelected} />}
                 {(offResults.length > 0 || offStatus === 'loading' || offStatus === 'error') && (
                   <ResultGroup
                     label="Open Food Facts"
                     rows={offResults}
                     onPick={setSelected}
                     loading={offStatus === 'loading'}
-                    errorText={offStatus === 'error' ? "Couldn't reach Open Food Facts — try again or search saved/database foods." : undefined}
+                    errorText={offStatus === 'error' ? "Couldn’t reach Open Food Facts. Check your connection." : undefined}
                   />
                 )}
-                {showEmptyState && <Text style={styles.emptyText}>No matches — try a shorter or more generic term.</Text>}
+                {showEmptyState && <Text style={styles.emptyText}>No matches. Try a shorter word.</Text>}
               </ScrollView>
               {/* PRD §7.2 "never dead-end the user" — always available once
                   something's typed, not just on a total miss: the right
@@ -292,7 +306,7 @@ export function IngredientSearchModal({ visible, onClose, onPick, onManualEntry 
                   user shouldn't have to cancel out and retype the name. */}
               {query.trim().length > 0 && (
                 <Button
-                  label={`Can’t find it? Add “${query.trim()}” manually`}
+                  label={`Add “${query.trim()}” by hand`}
                   variant="secondary"
                   size="sm"
                   onPress={handleManualEntry}

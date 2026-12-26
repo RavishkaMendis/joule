@@ -22,10 +22,11 @@
 import type { EntryConfidence, PendingEntry } from '../pendingEntry';
 import { isPlausibleKcalPer100g, kjToKcal } from '../pendingEntry';
 import { checkAtwaterConsistency } from '../atwaterCheck';
+import { fetchWithTimeout, TIMEOUT_MS } from '../fetchWithTimeout';
 import { extractEnergyExtras, extractMicrosPer100g, panelLooksSane } from './offNutrients';
 import { resolveServingBasis, type OffServingNutriments } from './servingSize';
 
-const USER_AGENT = 'Joule/1.0 (github.com/rav/joule)';
+const USER_AGENT = 'Joule/1.2 (nutrition app)';
 const BASE_URL = 'https://world.openfoodfacts.org/api/v2/product';
 const SEARCH_URL = 'https://world.openfoodfacts.org/cgi/search.pl';
 
@@ -425,6 +426,24 @@ export function mapOffResponse(barcode: string, json: OffApiResponse): OffLookup
   return { ok: true, entry };
 }
 
+type OffReply = { status: number; ok: boolean; json?: unknown };
+
+/** One GET with a time limit that also covers the body. Throws on no network or timeout; `json` is absent when unreadable. */
+function getJson(url: string, fetchImpl: typeof fetch): Promise<OffReply> {
+  return fetchWithTimeout<OffReply>(url, { headers: { 'User-Agent': USER_AGENT } }, TIMEOUT_MS.lookup, {
+    fetchImpl,
+    read: async (res) => {
+      if (!res.ok) return { status: res.status, ok: false };
+      try {
+        return { status: res.status, ok: true, json: await res.json() };
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') throw err;
+        return { status: res.status, ok: true };
+      }
+    },
+  });
+}
+
 /**
  * Look up a barcode against Open Food Facts. Never throws — network
  * errors, non-2xx responses, and unparseable JSON all resolve to a typed
@@ -432,30 +451,18 @@ export function mapOffResponse(barcode: string, json: OffApiResponse): OffLookup
  * the same flow rather than dead-ending (PRD §7.2).
  */
 export async function lookupBarcode(barcode: string, fetchImpl: typeof fetch = fetch): Promise<OffLookupResult> {
-  let response: Response;
+  let reply: OffReply;
   try {
-    response = await fetchImpl(`${BASE_URL}/${encodeURIComponent(barcode)}.json`, {
-      headers: { 'User-Agent': USER_AGENT },
-    });
+    reply = await getJson(`${BASE_URL}/${encodeURIComponent(barcode)}.json`, fetchImpl);
   } catch {
     return { ok: false, reason: 'network_error' };
   }
 
-  if (response.status === 404) {
-    return { ok: false, reason: 'not_found' };
-  }
-  if (!response.ok) {
-    return { ok: false, reason: 'network_error' };
-  }
+  if (reply.status === 404) return { ok: false, reason: 'not_found' };
+  if (!reply.ok) return { ok: false, reason: 'network_error' };
+  if (typeof reply.json !== 'object' || reply.json === null) return { ok: false, reason: 'invalid_response' };
 
-  let json: OffApiResponse;
-  try {
-    json = (await response.json()) as OffApiResponse;
-  } catch {
-    return { ok: false, reason: 'invalid_response' };
-  }
-
-  return mapOffResponse(barcode, json);
+  return mapOffResponse(barcode, reply.json as OffApiResponse);
 }
 
 /** Raw shape of the OFF text-search endpoint response this module reads. */
@@ -529,25 +536,15 @@ export async function searchOpenFoodFacts(
     fields: 'code,product_name,generic_name,nutriments',
   });
 
-  let response: Response;
+  let reply: OffReply;
   try {
-    response = await fetchImpl(`${SEARCH_URL}?${params.toString()}`, {
-      headers: { 'User-Agent': USER_AGENT },
-    });
+    reply = await getJson(`${SEARCH_URL}?${params.toString()}`, fetchImpl);
   } catch {
     return { ok: false, reason: 'network_error' };
   }
 
-  if (!response.ok) {
-    return { ok: false, reason: 'network_error' };
-  }
+  if (!reply.ok) return { ok: false, reason: 'network_error' };
+  if (typeof reply.json !== 'object' || reply.json === null) return { ok: false, reason: 'invalid_response' };
 
-  let json: OffSearchApiResponse;
-  try {
-    json = (await response.json()) as OffSearchApiResponse;
-  } catch {
-    return { ok: false, reason: 'invalid_response' };
-  }
-
-  return { ok: true, results: mapOffSearchResponse(json) };
+  return { ok: true, results: mapOffSearchResponse(reply.json as OffSearchApiResponse) };
 }

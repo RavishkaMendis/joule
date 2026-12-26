@@ -103,9 +103,11 @@ export function computeExerciseProgression(sets: TrainingSet[]): ExerciseProgres
   }
 
   const history: BestSetForSession[] = [];
+  const loggedAt = new Map<string, number>();
   for (const [sessionId, sessionSets] of bySession) {
     const best = bestSetInSession(sessionSets);
     if (!best) continue;
+    loggedAt.set(sessionId, best.logged_at);
     history.push({
       sessionId,
       date: best.date,
@@ -116,11 +118,9 @@ export function computeExerciseProgression(sets: TrainingSet[]): ExerciseProgres
     });
   }
 
-  // Chronological order. Same-date sessions (two workouts logged the same
-  // day) fall back to a stable sort by sessionId — there is no
-  // started_at on this minimal input type, and this is a rare enough
-  // edge case that "some stable order" beats pulling in more fields.
-  history.sort((a, b) => (a.date === b.date ? a.sessionId.localeCompare(b.sessionId) : a.date.localeCompare(b.date)));
+  // Chronological. Two workouts on one day are ordered by when they were
+  // logged, so "latest" and "previous" aren't decided by random ids.
+  history.sort((a, b) => a.date.localeCompare(b.date) || (loggedAt.get(a.sessionId) ?? 0) - (loggedAt.get(b.sessionId) ?? 0));
 
   const confidence: ProgressionConfidence =
     history.length < 2 ? 'insufficient' : history.length === 2 ? 'comparison' : 'trend';

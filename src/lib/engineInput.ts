@@ -46,6 +46,8 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import type { DayIntake, UserProfile, WeightLog } from '../engine/types';
+import { signedRateForGoal } from './goalRate';
+import { birthYearProblem, heightProblem, weightProblem } from './profileLimits';
 
 /**
  * ── The row → engine mappers ───────────────────────────────────────────
@@ -116,11 +118,26 @@ export function toUserProfile(row: {
     birth_year: row.birth_year,
     sex: row.sex as UserProfile['sex'],
     goal: row.goal as UserProfile['goal'],
-    rate_kg_per_week: row.rate_kg_per_week,
+    // Signed on READ too, so rows saved by old builds (a gain stored as a
+    // positive number) and restored backups are right with no migration.
+    rate_kg_per_week: signedRateForGoal(row.goal as UserProfile['goal'], row.rate_kg_per_week),
     activity_seed: row.activity_seed as UserProfile['activity_seed'],
     protein_override: row.protein_override,
     units: row.units as UserProfile['units'],
   };
+}
+
+/**
+ * Why a stored profile (or its latest weigh-in) cannot be used, or null when
+ * it can. A height of 5.9 (feet) or a birth year of 96 saved by an old build
+ * produced a burn of −13,615 kcal; screens show this sentence instead.
+ */
+export function storedDetailsProblem(profile: UserProfile, latestWeightKg: number | null = null): string | null {
+  return (
+    heightProblem(String(profile.height_cm)) ??
+    birthYearProblem(String(profile.birth_year)) ??
+    (latestWeightKg === null ? null : weightProblem(String(latestWeightKg)))
+  );
 }
 
 /**

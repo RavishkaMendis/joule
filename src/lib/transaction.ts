@@ -34,28 +34,51 @@
 // exactly why `intakeRepo.recomputeDay` (plain reads and an upsert, no
 // BEGIN) is safe to call from inside one, while `recomputeAllDays` is
 // not. Nothing currently nests; keep it that way, and if that changes
-// this needs savepoints, not a bigger comment.
+// this needs savepoints, not a bigger comment. (A nested call now waits for
+// itself forever rather than throwing, so a test covering it will time out.)
+//
+// ── ONE AT A TIME ──────────────────────────────────────────────────────
+//
+// The app shares a single connection, so two saves that overlap (a photo job
+// finishing while a set is ticked) used to run `BEGIN` inside each other and
+// the second one failed. They now wait their turn. Anything that issues its
+// own BEGIN must go through `exclusive` to join the same queue.
 // ═══════════════════════════════════════════════════════════════════════
 
 import type { Database } from '../db/database';
+
+const queues = new WeakMap<Database, Promise<unknown>>();
+
+/** Runs `work` once every earlier `exclusive`/`inTransaction` call on this database has finished, failed or not. */
+export function exclusive<T>(db: Database, work: () => Promise<T>): Promise<T> {
+  const previous = queues.get(db) ?? Promise.resolve();
+  const run = previous.then(work, work);
+  queues.set(
+    db,
+    run.catch(() => undefined)
+  );
+  return run;
+}
 
 /**
  * Runs `work` inside a single transaction. Commits if it resolves and
  * returns its value; rolls back and rethrows if it rejects. Either every
  * write inside `work` lands, or none does.
  */
-export async function inTransaction<T>(db: Database, work: () => Promise<T>): Promise<T> {
-  await db.execAsync('BEGIN');
-  try {
-    const result = await work();
-    await db.execAsync('COMMIT');
-    return result;
-  } catch (e) {
+export function inTransaction<T>(db: Database, work: () => Promise<T>): Promise<T> {
+  return exclusive(db, async () => {
+    await db.execAsync('BEGIN');
     try {
-      await db.execAsync('ROLLBACK');
-    } catch {
-      // See the module header: the original error is the one that matters.
+      const result = await work();
+      await db.execAsync('COMMIT');
+      return result;
+    } catch (e) {
+      try {
+        await db.execAsync('ROLLBACK');
+      } catch {
+        // See the module header: the original error is the one that matters.
+      }
+      throw e;
     }
-    throw e;
-  }
+  });
 }

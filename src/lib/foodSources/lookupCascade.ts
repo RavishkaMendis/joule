@@ -50,13 +50,13 @@ export type CascadeResult =
 export function describeCascadeMiss(reason: CascadeMissReason): string {
   switch (reason) {
     case 'not_found':
-      return "Couldn't find that barcode in Open Food Facts.";
+      return 'That barcode isn\u2019t in Open Food Facts yet.';
     case 'network_error':
-      return "Couldn't reach Open Food Facts — check your connection.";
+      return 'Couldn\u2019t look it up. You may be offline. Check your connection and try again.';
     case 'energy_unknown':
-      return 'That product is listed, but without an energy figure we can trust — the label has it.';
+      return 'That product is listed without a usable energy figure. Use the figures on the label.';
     case 'invalid_response':
-      return 'Got an unexpected response looking that up.';
+      return 'Open Food Facts sent back something unreadable. Try again.';
   }
 }
 
@@ -76,7 +76,8 @@ function savedFoodToPendingEntry(row: SavedFoodRow): PendingEntry {
     protein_g: per100g.protein_g * scale,
     carbs_g: per100g.carbs_g * scale,
     fat_g: per100g.fat_g * scale,
-    confidence: 'exact',
+    // The saved row's own confidence: a food saved from a photo estimate stays an estimate.
+    confidence: row.confidence ?? 'high',
     source: 'barcode',
     per100g,
     barcode: row.barcode ?? undefined,

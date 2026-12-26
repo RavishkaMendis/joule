@@ -232,3 +232,25 @@ describe('detectStalledLifts', () => {
     expect(detectStalledLifts(bw, TODAY)).toEqual([]);
   });
 });
+
+describe('digest honesty for new and young users', () => {
+  it('flags a possible under-18 from the birth year', () => {
+    const young = { ...realisticInput().profile!, birth_year: Number(TODAY.slice(0, 4)) - 18 };
+    expect(buildCoachDigest(realisticInput({ profile: young }))).toContain('under-18 rule');
+    expect(buildCoachDigest(realisticInput())).not.toContain('under-18 rule');
+  });
+
+  it('does not call a formula guess measured', () => {
+    const d = buildCoachDigest(realisticInput({ tdee: { ...realisticInput().tdee!, loggedDaysInWindow: 0 } }));
+    expect(d).toContain('FIRST ESTIMATE');
+    expect(d).not.toContain('TDEE is MEASURED');
+  });
+});
+
+describe('digest with unusable stored details', () => {
+  it('gives no burn figure and says the details need checking', () => {
+    const d = buildCoachDigest(realisticInput({ tdee: null, detailsProblem: 'Enter your height in cm.' }));
+    expect(section(d, 'ENGINE')).not.toMatch(/kcal/);
+    expect(section(d, 'DATA GAPS')).toContain('details need checking');
+  });
+});

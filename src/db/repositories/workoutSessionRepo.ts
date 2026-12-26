@@ -243,6 +243,29 @@ export async function findUntouchedSession(db: Database, date: string): Promise<
   );
 }
 
+export type UnfinishedSession = WorkoutSessionRow & { set_count: number };
+
+const DAY = 24 * 60 * 60 * 1000;
+
+/**
+ * The workout the owner is in the middle of: not finished (`ended_at` NULL),
+ * has something in it, and was touched in the last day. The age limits keep
+ * old history (which never had `ended_at`) from asking to be resumed, even
+ * after one of its sets is edited.
+ */
+export async function findUnfinishedSession(db: Database, now: number = Date.now()): Promise<UnfinishedSession | null> {
+  return db.getFirstAsync<UnfinishedSession>(
+    `SELECT s.*, (SELECT COUNT(*) FROM workout_set w WHERE w.session_id = s.id) AS set_count
+     FROM workout_session s
+     WHERE s.ended_at IS NULL AND s.started_at > ?
+       AND (EXISTS (SELECT 1 FROM workout_set w WHERE w.session_id = s.id)
+            OR EXISTS (SELECT 1 FROM workout_session_exercise e WHERE e.session_id = s.id))
+       AND MAX(s.started_at, COALESCE((SELECT MAX(w.logged_at) FROM workout_set w WHERE w.session_id = s.id), 0)) > ?
+     ORDER BY s.started_at DESC LIMIT 1`,
+    [now - 1.5 * DAY, now - DAY]
+  );
+}
+
 export async function countSetsInSession(db: Database, sessionId: string): Promise<number> {
   const row = await db.getFirstAsync<{ n: number }>('SELECT COUNT(*) AS n FROM workout_set WHERE session_id = ?', [sessionId]);
   return row?.n ?? 0;

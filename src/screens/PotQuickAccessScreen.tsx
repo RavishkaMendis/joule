@@ -54,19 +54,23 @@ export function PotQuickAccessScreen() {
   const route = useRoute<Route>();
   const insets = useSafeAreaInsets();
   const [pots, setPots] = useState<PotRow[] | null>(null);
+  const [failed, setFailed] = useState(false);
 
-  // Backfill fix, second report ("I cannot still add pots and saved meals
-  // to the day before"): the browsed day from Today, resolved through the
-  // same choke point every capture route uses. Threaded into every
-  // PotLogServing replace below; the PotCreate replaces stay date-free
-  // (creating a pot is not day-scoped, only serving from one is).
-  const date = resolveCaptureDate(route.params?.date);
+  // The browsed day from Today, passed through as it is: an absent day stays
+  // absent, so "today" is decided when the serving is logged, not here.
+  const date = route.params?.date === undefined ? undefined : resolveCaptureDate(route.params.date);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const db = await getDatabase();
-      const active = await potRepo.getActivePots(db);
+      let active: PotRow[];
+      try {
+        active = await potRepo.getActivePots(await getDatabase());
+      } catch (e) {
+        console.error('[PotQuickAccess]', e);
+        if (!cancelled) setFailed(true);
+        return;
+      }
       if (cancelled) return;
 
       // Zero pots is NOT an auto-replace to PotCreate any more: that made
@@ -87,30 +91,33 @@ export function PotQuickAccessScreen() {
   // list at all — it only ever shows for 2+ active pots, while the
   // lookup itself is in flight (`pots === null`) it's a blank screen for
   // an instant rather than a flash of an empty list.
-  if (pots === null) return <View style={styles.screen} />;
+  const close = <Button label="Close" variant="ghost" onPress={() => navigation.goBack()} />;
+
+  // iOS shows this as a sheet with no header, so every state needs its own way out.
+  if (pots === null) {
+    return (
+      <View style={[styles.screen, styles.list, { paddingTop: insets.top + spacing.lg }]}>
+        {failed && <Text style={styles.emptyNote}>Couldn’t load your pots. Please try again.</Text>}
+        {close}
+      </View>
+    );
+  }
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
-      <ScreenHeader
-        title="Meal prep"
-        subtitle={
-          pots.length === 0
-            ? 'No active pots yet — start one the quick way or the detailed way.'
-            : 'Log a serving from an active pot, or start a new one.'
-        }
-      />
+      <ScreenHeader title="Meal prep" right={close} />
       <FlatList
         data={pots}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.list}
-        ListEmptyComponent={<Text style={styles.emptyNote}>Nothing cooked yet. Both doors below start a pot.</Text>}
+        ListEmptyComponent={<Text style={styles.emptyNote}>No pots yet. Start one below.</Text>}
         renderItem={({ item }) => (
           <Card padded={false} style={styles.rowCard}>
-            {/* A pot created from ingredients alone has no kcal_per_g yet — say so, never a fabricated 0.00. */}
+            {/* An unweighed pot has no kcal/g; show nothing rather than a made-up 0.00. */}
             <ListRow
               title={item.name}
-              subtitle={item.kcal_per_g !== null ? `${item.kcal_per_g.toFixed(2)} kcal/g` : 'Not yet weighed'}
-              value={item.remaining_g !== null ? potRemainingStatus(item).label : undefined}
+              subtitle={item.kcal_per_g !== null ? `${item.kcal_per_g.toFixed(2)} kcal/g` : undefined}
+              value={potRemainingStatus(item).label}
               onPress={() => navigation.replace('PotLogServing', { potId: item.id, date })}
             />
           </Card>
@@ -129,15 +136,15 @@ export function PotQuickAccessScreen() {
           label="Quick pot"
           onPress={() => navigation.replace('PotCreate', { quick: true })}
           fullWidth
-          accessibilityHint="Photograph the finished pot and fix what the model got wrong"
+          accessibilityHint="Photograph the finished pot and check the numbers"
         />
-        <Text style={styles.doorHint}>Photograph the finished pot and fix what the model got wrong</Text>
+        <Text style={styles.doorHint}>Photograph the finished pot and check the numbers</Text>
         <Button
-          label="New pot — every ingredient in detail"
+          label="Add every ingredient"
           variant="secondary"
           onPress={() => navigation.replace('PotCreate')}
           fullWidth
-          accessibilityHint="Log every raw ingredient in detail"
+          accessibilityHint="Start a pot from raw ingredients"
         />
       </View>
     </View>

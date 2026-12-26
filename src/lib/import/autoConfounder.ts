@@ -84,7 +84,7 @@ export function suggestConfounders(
     suggestions.push({
       date: estimate.date,
       suggested: 'poor_sleep',
-      reason: `Zepp logged ${hours}h sleep this night, with no confounder flagged on this morning's weight reading.`,
+      reason: `Your watch recorded ${hours} hours of sleep, and that morning’s weigh-in has no tag.`,
     });
   }
 

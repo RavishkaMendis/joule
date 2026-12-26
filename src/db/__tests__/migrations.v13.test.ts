@@ -31,7 +31,7 @@ async function sessionWith(db: Awaited<ReturnType<typeof freshDb>>, id: string, 
 describe('schema v13', () => {
   it('is registered as version 13 and is the latest', () => {
     expect(MIGRATIONS.find((m) => m.version === 13)?.sql).toBe(SCHEMA_V13_SQL);
-    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(13);
+    expect(MIGRATIONS.map((m) => m.version)).toContain(13);
   });
 
   it('upgrades a populated v12 database without losing anything, with safe defaults', async () => {

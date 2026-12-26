@@ -78,23 +78,17 @@
 // top-pinned `scanFrame` + bottom `spacer` split.
 
 //
-// Miss-inside-a-batch handling (task brief: "Decide and state how you
-// handled it" — see also the task's final report): with an EMPTY basket,
-// a miss behaves exactly as before — the full-screen ConfirmSheet opens
-// with `fallbackAction` routing to label OCR, since there is nothing to
-// protect. With a NON-EMPTY basket, a miss must not destroy it, so it is
-// rendered as a small dismissable inline banner over the still-live
-// camera (offering "Scan the label instead" as a link, not a full-screen
-// takeover) while the basket and camera stream are left completely
-// untouched — the user can dismiss it and keep scanning, or follow the
-// label link without losing already-collected items.
+// A miss with an EMPTY basket shows a status screen with the ways forward
+// (scan again, the label, typing it in). With items already collected it is a
+// small banner over the live camera, so the basket is never lost. Leaving the
+// screen with items in the basket asks first.
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, BackHandler, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
 import { Ionicons } from '@expo/vector-icons';
-import { useNavigation, useFocusEffect, useRoute } from '@react-navigation/native';
+import { useNavigation, useFocusEffect, usePreventRemove, useRoute } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
@@ -112,6 +106,10 @@ import { CaptureHint } from '../components/capture/CaptureHint';
 import { CaptureStatusScreen } from '../components/capture/CaptureStatusScreen';
 import { CaptureDateBanner } from '../components/capture/CaptureDateBanner';
 import { Button, Card } from '../components/ui';
+import { CaptureCloseButton } from '../components/capture/CaptureCloseButton';
+import { runAction } from '../lib/runAction';
+import { formatKcal } from '../lib/format';
+import { isAiConfigured } from '../lib/ai/transport';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 type Route = RouteProp<RootStackParamList, 'BarcodeScan'>;
@@ -199,6 +197,19 @@ export function BarcodeScanScreen() {
   // firing before the first lookup resolves) — independent of the
   // debounce predicate, which only decides whether a *read* is accepted.
   const lookupInFlightRef = useRef(false);
+
+  // Scanned but not yet logged items would vanish with the screen: ask first.
+  usePreventRemove(basket.length > 0, ({ data }) => {
+    if (basketRef.current.length === 0) {
+      navigation.dispatch(data.action);
+      return;
+    }
+    const n = basketRef.current.length;
+    Alert.alert('Leave without logging?', `The ${n === 1 ? 'item' : `${n} items`} you scanned will not be saved.`, [
+      { text: 'Stay', style: 'cancel' },
+      { text: 'Leave', onPress: () => navigation.dispatch(data.action) },
+    ]);
+  });
 
   const goToManualEntry = useCallback(() => {
     navigation.navigate('FoodEntry', { date });
@@ -296,7 +307,7 @@ export function BarcodeScanScreen() {
       reportMiss(outcome.reason, describeCascadeMiss(outcome.reason));
     })().catch(() => {
       lookupInFlightRef.current = false;
-      reportMiss('network_error', "Couldn't reach Open Food Facts — check your connection.");
+      reportMiss('network_error', describeCascadeMiss('network_error'));
     });
   }, [appendToBasket, showJustAdded]);
 
@@ -356,18 +367,23 @@ export function BarcodeScanScreen() {
 
   if (!permission.granted) {
     return (
+      <>
       <CaptureStatusScreen
         title="Camera access needed"
         message={
           permission.canAskAgain
             ? 'Joule needs the camera to scan barcodes.'
-            : 'Camera permission was denied. You can still log this food manually.'
+            : 'Camera access is off. Turn it on in settings, or type the food in.'
         }
         actions={[
-          ...(permission.canAskAgain ? [{ label: 'Grant camera access', onPress: () => void requestPermission() }] : []),
-          { label: 'Enter manually instead', onPress: goToManualEntry, variant: 'secondary' as const },
+          permission.canAskAgain
+            ? { label: 'Allow camera access', onPress: () => void requestPermission() }
+            : { label: 'Open settings', onPress: () => void runAction('open settings', () => Linking.openSettings()) },
+          { label: 'Type it in instead', onPress: goToManualEntry, variant: 'secondary' as const },
         ]}
       />
+      <CaptureCloseButton />
+      </>
     );
   }
 
@@ -391,21 +407,24 @@ export function BarcodeScanScreen() {
     );
   }
 
-  // Empty-basket miss only (see header doc) — unchanged from the
-  // pre-existing full-screen behaviour.
+  // Empty-basket miss only (see header doc).
   if (state.phase === 'miss') {
-    const message = describeCascadeMiss(state.reason);
-
     return (
-      <ConfirmSheet
-        entries={[]}
-        date={date}
-        onConfirm={async () => {
-          resumeScanning();
-        }}
-        onCancel={resumeScanning}
-        fallbackAction={{ label: `${message} Scan the label instead →`, onPress: goToLabelOcr }}
-      />
+      <>
+        <CaptureStatusScreen
+          title={state.reason === 'network_error' ? 'No connection' : 'No result for that barcode'}
+          message={describeCascadeMiss(state.reason)}
+          actions={[
+            { label: 'Scan again', onPress: resumeScanning },
+            // Reading a label needs the internet too.
+            ...(state.reason !== 'network_error' && isAiConfigured()
+              ? [{ label: 'Scan the label', onPress: goToLabelOcr, variant: 'secondary' as const }]
+              : []),
+            { label: 'Type it in', onPress: goToManualEntry, variant: 'secondary' as const },
+          ]}
+        />
+        <CaptureCloseButton />
+      </>
     );
   }
 
@@ -448,7 +467,8 @@ export function BarcodeScanScreen() {
               style={({ pressed }) => [styles.missBanner, pressed && styles.missBannerPressed]}
               accessibilityRole="button"
             >
-              <Text style={styles.missBannerText}>{missBanner.message} Scan the label instead →</Text>
+              <Text style={styles.missBannerText}>{missBanner.message} Scan the label instead</Text>
+              <Ionicons name="arrow-forward" size={16} color={colors.accent} />
               <Pressable onPress={() => setMissBanner(null)} hitSlop={12} accessibilityRole="button" accessibilityLabel="Dismiss">
                 <Ionicons name="close" size={18} color={colors.textSecondary} />
               </Pressable>
@@ -485,7 +505,7 @@ export function BarcodeScanScreen() {
               {basket.slice(-3).map((item) => (
                 <View key={item.id} style={styles.basketItemRow}>
                   <Text style={styles.basketItemText} numberOfLines={1}>
-                    {item.entry.name} · {Math.round(item.entry.kcal)} kcal
+                    {item.entry.name} · {formatKcal(item.entry.kcal)}
                   </Text>
                   <Pressable
                     onPress={() => handleRemoveBasketItem(item.id)}
@@ -512,9 +532,10 @@ export function BarcodeScanScreen() {
               manual-entry line (CaptureControlBar's manual link), without
               pulling in the full control bar — shutter/gallery make no
               sense for a passive barcode scan. */}
-          <Button label="Enter manually instead" variant="ghost" size="sm" onPress={goToManualEntry} style={styles.manualEntryButton} />
+          <Button label="Type it in instead" variant="ghost" size="sm" onPress={goToManualEntry} style={styles.manualEntryButton} />
         </View>
       </View>
+      <CaptureCloseButton />
     </View>
   );
 }

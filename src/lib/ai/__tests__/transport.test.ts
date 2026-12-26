@@ -90,20 +90,8 @@ describe('isAiConfigured', () => {
 });
 
 describe('AI_UNAVAILABLE_MESSAGE', () => {
-  it('names both env vars the user has to set, so the message is actionable', () => {
-    expect(AI_UNAVAILABLE_MESSAGE).toContain('EXPO_PUBLIC_JOULE_PROXY_URL');
-    expect(AI_UNAVAILABLE_MESSAGE).toContain('EXPO_PUBLIC_JOULE_PROXY_TOKEN');
-  });
-
-  it('names the upstream provider only where it is the thing to go set', () => {
-    // Matching jobReducer.ts's describeAiFailure copy: the vendor name
-    // must not appear as *the explanation* ("Gemini isn't working"), since
-    // that would need rewriting every user-facing string the next time the
-    // provider changes. `OPENROUTER_API_KEY` is different in kind: it is a
-    // concrete env var name on the proxy the owner has to set, and
-    // printing it is the whole point of the message. Google's name has no
-    // such role any more.
-    expect(AI_UNAVAILABLE_MESSAGE.toLowerCase()).not.toContain('gemini');
-    expect(AI_UNAVAILABLE_MESSAGE.toLowerCase()).not.toContain('google');
+  it('is plain words a friend understands, with no file, variable or vendor names', () => {
+    expect(AI_UNAVAILABLE_MESSAGE).not.toMatch(/EXPO|\.env|proxy|OpenRouter|gemini|google/i);
+    expect(AI_UNAVAILABLE_MESSAGE).toMatch(/yourself/);
   });
 });

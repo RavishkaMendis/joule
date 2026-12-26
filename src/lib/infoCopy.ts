@@ -93,7 +93,7 @@ export const INFO = {
     title: 'Estimated one-rep max',
     body: [
       'The most you could probably lift once, worked out from the weight and reps you did.',
-      'It’s most reliable for sets of 5 or fewer. Dimmer dots come from higher-rep sets.',
+      'It’s most reliable for sets of 5 or fewer. Hollow dots come from higher-rep sets.',
     ],
   },
   repRecords: { title: 'Records by reps', body: ['The heaviest weight you’ve lifted for at least that many reps. Tap one to open that workout.'] },
@@ -125,7 +125,7 @@ export const INFO = {
       'If you set your own numbers in Daily targets, those stay in use until you switch back.',
     ],
   },
-  keepProtein: { title: 'Keep this protein', body: ['On: each weekly check-in works the rest of your target around this protein. Off: it only applies until your next check-in.'] },
+  keepProtein: { title: 'Keep this protein', body: ['On: each weekly check-in works the rest of your target around this protein. Off: the check-in works out protein from your weight and goal.'] },
   dataHealth: {
     title: 'Check my entries',
     body: ['Looks for entries where the calories, protein, carbs and fat can’t all be right. You see each fix before anything changes.'],

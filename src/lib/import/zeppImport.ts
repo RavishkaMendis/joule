@@ -23,6 +23,10 @@ import * as externalEstimateRepo from '../../db/repositories/externalEstimateRep
 
 export type ZeppFileFormat = 'csv' | 'json';
 
+/** Years of daily rows. Past this the file is not a daily export. */
+export const MAX_ZEPP_ROWS = 5000;
+export const MAX_ZEPP_FILE_BYTES = 5 * 1024 * 1024;
+
 export type ZeppFileParseResult = {
   format: ZeppFileFormat;
   headers: string[];
@@ -40,6 +44,16 @@ export type ZeppFileParseResult = {
  * any DB write.
  */
 export function parseZeppFile(text: string): ZeppFileParseResult {
+  const parsed = readZeppText(text);
+  if (parsed.rawRows.length <= MAX_ZEPP_ROWS) return parsed;
+  return {
+    ...parsed,
+    rawRows: [],
+    unsupportedFormatError: `This file has too many rows (the limit is ${MAX_ZEPP_ROWS.toLocaleString('en-AU')}). Export a shorter date range.`,
+  };
+}
+
+function readZeppText(text: string): ZeppFileParseResult {
   const trimmed = text.trimStart();
   const looksLikeJson = trimmed.startsWith('[') || trimmed.startsWith('{');
 

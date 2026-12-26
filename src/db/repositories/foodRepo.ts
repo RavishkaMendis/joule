@@ -5,12 +5,19 @@
 // intakeRepo.recomputeDay for the affected date so day_intake never
 // drifts from its source rows. On update, if `date` itself changes, both
 // the old and new dates are recomputed.
+//
+// Pot servings (`pot_id` set) take a share of the pot when logged (potRepo),
+// so deleting one, or changing its amount, gives that share back in the same
+// transaction. A deleted pot is left alone.
 // ═══════════════════════════════════════════════════════════════════════
 
 import type { Database } from '../database';
 import type { FoodEntryRow, SavedFoodRow } from '../types';
+import type { FoodNutrientRow } from './nutrientRepo';
 import { isPlausibleKcalPer100g } from '../../lib/pendingEntry';
+import { inTransaction } from '../../lib/transaction';
 import * as intakeRepo from './intakeRepo';
+import { entryPotShare, getPot, movePotFraction } from './potRepo';
 
 export type NewFoodEntry = {
   id: string;
@@ -30,6 +37,8 @@ export type NewFoodEntry = {
   meal_type?: FoodEntryRow['meal_type'];
   meal_group_id?: string | null;
   meal_name?: string | null;
+  /** Schema v14, portion servings only. Written by potRepo.logPortion; here so an edit can change it. */
+  pot_fraction?: number | null;
 };
 
 export async function addEntry(db: Database, entry: NewFoodEntry): Promise<FoodEntryRow> {
@@ -79,35 +88,41 @@ export async function getEntriesInRange(db: Database, startDate: string, endDate
   );
 }
 
+/** The share of its pot `row` stands for, at the pot's current cooked weight. */
+async function potShare(db: Database, row: FoodEntryRow): Promise<number> {
+  const pot = row.pot_id ? await getPot(db, row.pot_id) : null;
+  return pot ? entryPotShare(row, pot.total_weight_g) : 0;
+}
+
+export type EntryPatch = Partial<Omit<NewFoodEntry, 'id'>>;
+
 /**
- * Partial update. If `date` is included in `patch` and differs from the
- * entry's current date, both the old and new day's rollups are
- * recomputed — this is the "editing a 3-week-old entry" case from PRD
- * §10 in its most awkward form (moving an entry between two different
- * past days).
+ * `updateEntry` without its own transaction, for callers that change several
+ * rows as one save (renaming or moving a whole meal). Call it inside
+ * `inTransaction` only.
+ *
+ * If `date` is included in `patch` and differs from the entry's current date,
+ * both days' rollups are recomputed (PRD §10, editing a 3-week-old entry).
  */
-export async function updateEntry(
-  db: Database,
-  id: string,
-  patch: Partial<Omit<NewFoodEntry, 'id'>>
-): Promise<FoodEntryRow> {
+export async function applyEntryPatch(db: Database, id: string, patch: EntryPatch): Promise<void> {
   const existing = await getEntry(db, id);
   if (!existing) throw new Error(`updateEntry: no food_entry with id ${id}`);
 
-  const merged: FoodEntryRow = {
-    ...existing,
-    ...patch,
-    pot_id: patch.pot_id !== undefined ? patch.pot_id : existing.pot_id,
-    raw_input: patch.raw_input !== undefined ? patch.raw_input : existing.raw_input,
-    meal_type: patch.meal_type !== undefined ? patch.meal_type : existing.meal_type,
-    meal_group_id: patch.meal_group_id !== undefined ? patch.meal_group_id : existing.meal_group_id,
-    meal_name: patch.meal_name !== undefined ? patch.meal_name : existing.meal_name,
-  };
+  const merged: FoodEntryRow = { ...existing };
+  // An `undefined` in the patch means "leave it", never "write NULL".
+  for (const [key, value] of Object.entries(patch)) {
+    if (value !== undefined) (merged as Record<string, unknown>)[key] = value;
+  }
+
+  // A portion whose grams change (and nothing said about its share) scales with them.
+  if (existing.pot_fraction && patch.pot_fraction === undefined && existing.grams > 0 && merged.grams !== existing.grams) {
+    merged.pot_fraction = (existing.pot_fraction * merged.grams) / existing.grams;
+  }
 
   await db.runAsync(
     `UPDATE food_entry SET
        date = ?, logged_at = ?, name = ?, grams = ?, kcal = ?, protein_g = ?, carbs_g = ?, fat_g = ?,
-       source = ?, confidence = ?, pot_id = ?, raw_input = ?, meal_type = ?, meal_group_id = ?, meal_name = ?
+       source = ?, confidence = ?, pot_id = ?, raw_input = ?, meal_type = ?, meal_group_id = ?, meal_name = ?, pot_fraction = ?
      WHERE id = ?`,
     [
       merged.date,
@@ -125,26 +140,61 @@ export async function updateEntry(
       merged.meal_type,
       merged.meal_group_id,
       merged.meal_name,
+      merged.pot_fraction ?? null,
       id,
     ]
   );
+
+  if (existing.pot_id && merged.pot_id === existing.pot_id) {
+    const delta = (await potShare(db, existing)) - (await potShare(db, merged));
+    await movePotFraction(db, existing.pot_id, delta);
+  }
 
   await intakeRepo.recomputeDay(db, merged.date);
   if (merged.date !== existing.date) {
     await intakeRepo.recomputeDay(db, existing.date);
   }
+}
 
+/** Partial update of one entry. See `applyEntryPatch`. */
+export async function updateEntry(db: Database, id: string, patch: EntryPatch): Promise<FoodEntryRow> {
+  await inTransaction(db, () => applyEntryPatch(db, id, patch));
   const row = await getEntry(db, id);
   if (!row) throw new Error(`updateEntry: failed to read back food_entry ${id}`);
   return row;
 }
 
-export async function deleteEntry(db: Database, id: string): Promise<void> {
-  const existing = await getEntry(db, id);
-  if (!existing) return;
+/** Everything a delete removed or moved — enough for `restoreDeleted` to put it back exactly. */
+export type DeletedEntries = {
+  entries: FoodEntryRow[];
+  nutrients: FoodNutrientRow[];
+  potCredits: { potId: string; fraction: number }[];
+};
 
-  await db.runAsync('DELETE FROM food_entry WHERE id = ?', [id]);
-  await intakeRepo.recomputeDay(db, existing.date);
+async function deleteRows(db: Database, rows: FoodEntryRow[]): Promise<DeletedEntries> {
+  const deleted: DeletedEntries = { entries: rows, nutrients: [], potCredits: [] };
+  for (const row of rows) {
+    // Read before the delete: ON DELETE CASCADE takes these with the entry.
+    deleted.nutrients.push(
+      ...(await db.getAllAsync<FoodNutrientRow>('SELECT * FROM food_nutrient WHERE food_entry_id = ?', [row.id]))
+    );
+    await db.runAsync('DELETE FROM food_entry WHERE id = ?', [row.id]);
+    if (row.pot_id) {
+      const fraction = await movePotFraction(db, row.pot_id, await potShare(db, row));
+      if (fraction !== 0) deleted.potCredits.push({ potId: row.pot_id, fraction });
+    }
+  }
+  for (const date of new Set(rows.map((r) => r.date))) {
+    await intakeRepo.recomputeDay(db, date);
+  }
+  return deleted;
+}
+
+/** `undefined` (and no write) when there is no such entry. */
+export async function deleteEntry(db: Database, id: string): Promise<DeletedEntries | undefined> {
+  const existing = await getEntry(db, id);
+  if (!existing) return undefined;
+  return inTransaction(db, () => deleteRows(db, [existing]));
 }
 
 // ─── meal grouping (schema v2) ──────────────────────────────────────────
@@ -159,21 +209,34 @@ export async function getEntriesByGroup(db: Database, mealGroupId: string): Prom
 
 /**
  * Deletes every entry in a meal group, recomputing the rollup for every
- * distinct date touched (almost always one date, since a group is one
- * capture, but this stays correct even if entries were individually
- * moved to different days afterwards). Mirrors deleteEntry's contract:
- * safe to call for a group with zero remaining rows (no-op).
+ * distinct date touched. Safe to call for a group with no rows (no-op).
  */
-export async function deleteGroup(db: Database, mealGroupId: string): Promise<void> {
+export async function deleteGroup(db: Database, mealGroupId: string): Promise<DeletedEntries | undefined> {
   const members = await getEntriesByGroup(db, mealGroupId);
-  if (members.length === 0) return;
+  if (members.length === 0) return undefined;
+  return inTransaction(db, () => deleteRows(db, members));
+}
 
-  await db.runAsync('DELETE FROM food_entry WHERE meal_group_id = ?', [mealGroupId]);
+async function insertRow(db: Database, table: 'food_entry' | 'food_nutrient', row: object): Promise<void> {
+  // Built from the row's own keys so every column comes back, including ones
+  // added by later schema versions.
+  const columns = Object.keys(row);
+  await db.runAsync(
+    `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`,
+    Object.values(row)
+  );
+}
 
-  const affectedDates = new Set(members.map((m) => m.date));
-  for (const date of affectedDates) {
-    await intakeRepo.recomputeDay(db, date);
-  }
+/** Undo for `deleteEntry` / `deleteGroup`: same rows, same ids, and the pot gives the grams up again. */
+export async function restoreDeleted(db: Database, deleted: DeletedEntries): Promise<void> {
+  await inTransaction(db, async () => {
+    for (const row of deleted.entries) await insertRow(db, 'food_entry', row);
+    for (const row of deleted.nutrients) await insertRow(db, 'food_nutrient', row);
+    for (const credit of deleted.potCredits) await movePotFraction(db, credit.potId, -credit.fraction);
+    for (const date of new Set(deleted.entries.map((r) => r.date))) {
+      await intakeRepo.recomputeDay(db, date);
+    }
+  });
 }
 
 // ─── saved_food ──────────────────────────────────────────────────────────

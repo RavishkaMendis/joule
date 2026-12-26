@@ -18,8 +18,17 @@
 
 import { Directory, File } from 'expo-file-system';
 import type { Database } from '../../db/database';
-import { buildBackupSnapshot, serializeSnapshot } from './snapshot';
-import { getBackupDirectory, getBackupPrefs, recordBackupSuccess, recordBackupFailure } from './backupLocation';
+import { recordError } from '../errorLog';
+import { buildBackupSnapshot, serializeSnapshot, snapshotHasUserData } from './snapshot';
+import {
+  getBackupDirectory,
+  getBackupPrefs,
+  recordBackupSuccess,
+  recordBackupFailure,
+  listWrittenBackups,
+  rememberWrittenBackup,
+  forgetWrittenBackup,
+} from './backupLocation';
 
 /** Once per day, not once per launch — repeated foregrounds within the same day are no-ops. */
 export const BACKUP_THROTTLE_MS = 24 * 60 * 60 * 1000;
@@ -29,8 +38,9 @@ export const MAX_SNAPSHOTS_TO_KEEP = 7;
 
 const FILENAME_PREFIX = 'joule-backup-';
 const FILENAME_SUFFIX = '.json';
-// Matches joule-backup-YYYY-MM-DD.json, capturing the date for sorting.
-const FILENAME_PATTERN = /^joule-backup-(\d{4}-\d{2}-\d{2})\.json$/;
+// Matches joule-backup-YYYY-MM-DD.json, capturing the date for sorting. Android
+// adds " (1)" when a second file of the same name is created in a folder.
+const FILENAME_PATTERN = /^joule-backup-(\d{4}-\d{2}-\d{2})(?: \(\d+\))?\.json$/;
 
 /** Pure: should a backup run right now, given when the last one happened? `lastRunAtMs` null means "never". */
 export function shouldRunBackup(lastRunAtMs: number | null, nowMs: number, throttleMs: number = BACKUP_THROTTLE_MS): boolean {
@@ -93,9 +103,9 @@ export async function runAutoBackupIfDue(db: Database, nowMs: number = Date.now(
     await writeSnapshotAndPrune(db, dir, nowMs);
     await recordBackupSuccess(db, nowMs);
   } catch (e) {
+    recordError('backup', e);
     // Silent-but-recorded: never throw out of here. The failure is
-    // visible in Settings (last-backup timestamp stops advancing, and/or
-    // an error string is shown) but never a modal or a crash.
+    // visible on the Backup row in Settings, never a modal or a crash.
     try {
       await recordBackupFailure(db, e instanceof Error ? e.message : String(e));
     } catch {
@@ -106,26 +116,127 @@ export async function runAutoBackupIfDue(db: Database, nowMs: number = Date.now(
   }
 }
 
-/** Writes one snapshot file into `dir` and prunes older ones beyond MAX_SNAPSHOTS_TO_KEEP. Exported for direct testing/reuse by "Back up now". */
+export const WRITE_FAILED_MESSAGE = 'Joule couldn’t write to the backup folder. Choose the folder again in Backup.';
+
+/** Throws unless the file reads back exactly as written. */
+async function writeAndVerify(file: File, contents: string): Promise<void> {
+  file.write(contents);
+  if ((await file.text()) !== contents) throw new Error(WRITE_FAILED_MESSAGE);
+}
+
+function deleteQuietly(file: File): boolean {
+  try {
+    file.delete();
+    return true;
+  } catch {
+    // Best-effort: a file that can't be deleted now is tried again next time.
+    return false;
+  }
+}
+
+/** A SAF listing's name can be "primary:joule-…" at the top of a volume. */
+const plainName = (name: string): string => name.slice(name.lastIndexOf(':') + 1);
+
+/**
+ * Android folders (content://). `new File(dir, name).create()` always throws
+ * there; files come from `dir.createFile`, which never overwrites (a repeat name
+ * gets " (1)"). So the new copy is written and read back FIRST, and only then
+ * are older ones removed: a failed write never costs the last good backup.
+ */
+async function writeToSafFolder(
+  db: Database,
+  dir: Directory,
+  date: string,
+  contents: string,
+  atMs: number,
+  replaceOlder: boolean
+): Promise<void> {
+  const created = dir.createFile(filenameForDate(date), 'application/json');
+  try {
+    await writeAndVerify(created, contents);
+  } catch (e) {
+    deleteQuietly(created);
+    throw e;
+  }
+  await rememberWrittenBackup(db, { uri: created.uri, date, written_at: atMs });
+  if (!replaceOlder) return;
+
+  // Ours = what we remember writing into this folder, plus anything there with
+  // our name (after a reinstall the memory is empty).
+  const root = `${dir.uri.replace(/\/+$/, '')}/`;
+  const ours = new Map<string, { date: string; at: number }>();
+  try {
+    for (const entry of dir.list()) {
+      const match = entry instanceof File ? FILENAME_PATTERN.exec(plainName(entry.name)) : null;
+      if (match) ours.set(entry.uri, { date: match[1], at: 0 });
+    }
+  } catch {
+    // A folder that can't be listed still has the new backup in it.
+  }
+  for (const file of await listWrittenBackups(db)) {
+    if (file.uri.startsWith(root)) ours.set(file.uri, { date: file.date, at: file.written_at });
+  }
+  ours.delete(created.uri);
+
+  // Newest first; keep one per date, MAX_SNAPSHOTS_TO_KEEP dates including this one.
+  const older = [...ours].sort(([, a], [, b]) => b.date.localeCompare(a.date) || b.at - a.at);
+  const keptDates = new Set([date]);
+  for (const [uri, info] of older) {
+    if (!keptDates.has(info.date) && keptDates.size < MAX_SNAPSHOTS_TO_KEEP) {
+      keptDates.add(info.date);
+      continue;
+    }
+    const file = new File(uri);
+    if (!file.exists || deleteQuietly(file)) await forgetWrittenBackup(db, uri);
+  }
+}
+
+/** The app's own folder (file://, iOS): write beside the target, check, then swap in. */
+async function writeToAppFolder(dir: Directory, date: string, contents: string, replaceOlder: boolean): Promise<void> {
+  const filename = filenameForDate(date);
+  if (!replaceOlder && new File(dir, filename).exists) return;
+
+  const temp = new File(dir, `${filename}.tmp`);
+  if (temp.exists) temp.delete();
+  temp.create();
+  try {
+    await writeAndVerify(temp, contents);
+    await temp.move(new File(dir, filename), { overwrite: true });
+  } catch (e) {
+    deleteQuietly(new File(dir, `${filename}.tmp`));
+    throw e;
+  }
+  if (!replaceOlder) return;
+
+  const names = dir.list().flatMap((entry) => ('name' in entry ? [entry.name] : []));
+  for (const name of selectFilesToPrune(names)) deleteQuietly(new File(dir, name));
+}
+
+/**
+ * Writes one snapshot file into `dir` and prunes older ones beyond
+ * MAX_SNAPSHOTS_TO_KEEP. A snapshot of an empty app (a fresh reinstall pointed
+ * at the old folder) never replaces or prunes anything.
+ */
 export async function writeSnapshotAndPrune(db: Database, dir: Directory, atMs: number = Date.now()): Promise<void> {
   const snapshot = await buildBackupSnapshot(db);
-  const filename = filenameForDate(toLocalDateIso(new Date(atMs)));
-  const json = serializeSnapshot(snapshot);
+  const date = toLocalDateIso(new Date(atMs));
+  const contents = serializeSnapshot(snapshot);
+  const replaceOlder = snapshotHasUserData(snapshot);
 
-  const file = new File(dir, filename);
-  if (file.exists) file.delete();
-  file.create();
-  file.write(json);
+  if (dir.uri.startsWith('content:')) await writeToSafFolder(db, dir, date, contents, atMs, replaceOlder);
+  else await writeToAppFolder(dir, date, contents, replaceOlder);
+}
 
-  const existingNames = dir.list().flatMap((entry) => ('name' in entry ? [entry.name] : []));
-  const toDelete = selectFilesToPrune(existingNames);
-  for (const name of toDelete) {
-    try {
-      new File(dir, name).delete();
-    } catch {
-      // Best-effort pruning — a file that can't be deleted this run just
-      // gets picked up again next run; it must not fail the backup that
-      // just succeeded.
-    }
+/** "Back up now": writes and records either way. Returns false when no folder is chosen. */
+export async function backUpNow(db: Database, nowMs: number = Date.now()): Promise<boolean> {
+  const dir = await getBackupDirectory(db);
+  if (!dir) return false;
+  try {
+    await writeSnapshotAndPrune(db, dir, nowMs);
+    await recordBackupSuccess(db, nowMs);
+  } catch (e) {
+    await recordBackupFailure(db, e instanceof Error ? e.message : String(e));
+    throw e;
   }
+  return true;
 }

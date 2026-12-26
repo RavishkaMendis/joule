@@ -7,7 +7,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { StyleSheet, Text, View } from 'react-native';
-import { Card } from '../ui';
+import { Card, InfoButton } from '../ui';
 import { colors, fonts, radii, spacing, type } from '../../lib/theme';
 import { MUSCLE_ORDER, type WeeklyMuscleGrid } from '../../lib/training/weeklyMuscleSets';
 
@@ -27,9 +27,12 @@ export function WeeklyMuscleSetsGrid({ grid }: { grid: WeeklyMuscleGrid }) {
   const anything = grid.weeks.some((w) => w.total > 0);
   return (
     <Card style={styles.card}>
-      <Text style={styles.title}>Sets per muscle, by week</Text>
+      <View style={styles.titleRow}>
+        <Text style={styles.title}>Sets per muscle</Text>
+        <InfoButton id="weeklySets" />
+      </View>
       {!anything ? (
-        <Text style={styles.empty}>Once you log a few workouts, working sets per muscle group for each of the last 8 weeks show up here.</Text>
+        <Text style={styles.empty}>No working sets in the last 8 weeks.</Text>
       ) : (
         <>
           <View style={styles.row}>
@@ -74,7 +77,6 @@ export function WeeklyMuscleSetsGrid({ grid }: { grid: WeeklyMuscleGrid }) {
               </View>
             ))}
           </View>
-          <Text style={styles.footnote}>Weeks start Monday; the right-hand column is this week so far. Warm-ups are not counted.</Text>
         </>
       )}
     </Card>
@@ -85,7 +87,8 @@ const LABEL_W = 70;
 
 const styles = StyleSheet.create({
   card: { gap: spacing.xs },
-  title: { ...type.h3, color: colors.text, marginBottom: spacing.xs },
+  titleRow: { flexDirection: 'row', alignItems: 'center', marginBottom: spacing.xs },
+  title: { ...type.h3, color: colors.text },
   empty: { ...type.bodySm, color: colors.textSecondary },
   row: { flexDirection: 'row', alignItems: 'center' },
   totalRow: { marginTop: spacing.xs },
@@ -94,9 +97,8 @@ const styles = StyleSheet.create({
   cell: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 2 },
   weekDay: { ...type.caption, fontFamily: fonts.medium, color: colors.text },
   weekMonth: { ...type.small, color: colors.textSecondary },
-  box: { width: '92%', height: 32, borderRadius: radii.sm, alignItems: 'center', justifyContent: 'center' },
+  box: { width: '92%', minHeight: 32, borderRadius: radii.sm, alignItems: 'center', justifyContent: 'center' },
   boxText: { ...type.label, fontFamily: fonts.semibold, color: colors.text, fontVariant: ['tabular-nums'] },
   boxZero: { color: colors.textTertiary, fontFamily: fonts.regular },
   totalText: { ...type.caption, fontFamily: fonts.medium, color: colors.textSecondary, fontVariant: ['tabular-nums'] },
-  footnote: { ...type.small, color: colors.textSecondary, marginTop: spacing.xs },
 });

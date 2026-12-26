@@ -11,11 +11,6 @@
 // and the value it would describe wrongly is the one the user is
 // comparing against their own memory of what they tapped.
 //
-// The `shortLabel` on activity is not decoration: the full label carries
-// its own explanation ("Moderately active (3-5 days/wk)"), which reads
-// well in a chooser and terribly inside a sentence. Both forms are
-// declared together so they cannot drift apart.
-//
 // `labelFor` never returns `undefined` for an unrecognised value. These
 // read from a TEXT column that a restored backup or a hand-edited export
 // could in principle carry anything in; a row that says `undefined` on
@@ -38,12 +33,13 @@ export const GOAL_OPTIONS: { value: UserProfile['goal']; label: string }[] = [
 export const ACTIVITY_OPTIONS: {
   value: UserProfile['activity_seed'];
   label: string;
-  shortLabel: string;
+  /** The line under the label in a chooser. */
+  detail: string;
 }[] = [
-  { value: 'sedentary', label: 'Sedentary (desk job, little exercise)', shortLabel: 'Sedentary' },
-  { value: 'lightly_active', label: 'Lightly active (1-3 days/wk)', shortLabel: 'Lightly active' },
-  { value: 'moderately_active', label: 'Moderately active (3-5 days/wk)', shortLabel: 'Moderately active' },
-  { value: 'very_active', label: 'Very active (6-7 days/wk, physical job)', shortLabel: 'Very active' },
+  { value: 'sedentary', label: 'Sedentary', detail: 'Desk job, little exercise' },
+  { value: 'lightly_active', label: 'Lightly active', detail: 'Exercise 1 to 3 days a week' },
+  { value: 'moderately_active', label: 'Moderately active', detail: 'Exercise 3 to 5 days a week' },
+  { value: 'very_active', label: 'Very active', detail: 'Exercise 6 or 7 days a week, or a physical job' },
 ];
 
 function labelFor<T extends string>(options: { value: T; label: string }[], value: T): string {
@@ -55,10 +51,9 @@ export function goalLabel(goal: UserProfile['goal']): string {
   return labelFor(GOAL_OPTIONS, goal);
 }
 
-/** "moderately_active" → "Moderately active" — the short form, for use inside a sentence. */
+/** "moderately_active" → "Moderately active". */
 export function activityLabel(activity: UserProfile['activity_seed']): string {
-  const found = ACTIVITY_OPTIONS.find((o) => o.value === activity);
-  return found ? found.shortLabel : String(activity);
+  return labelFor(ACTIVITY_OPTIONS, activity);
 }
 
 /** "male" → "Male". */

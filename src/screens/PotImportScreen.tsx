@@ -46,6 +46,8 @@ import {
 import { decodePotCode, type DecodedPot } from '../lib/potShare';
 import type { PotRow } from '../db/types';
 import { Button, Card } from '../components/ui';
+import { useSingleFlight } from '../lib/useSingleFlight';
+import { formatGrams, formatKcal } from '../lib/format';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'PotImport'>;
 type Route = RouteProp<RootStackParamList, 'PotImport'>;
@@ -66,6 +68,7 @@ export function PotImportScreen() {
   const [existing, setExisting] = useState<PotRow | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const once = useSingleFlight();
 
   // Editing the pasted text invalidates any preview on screen — otherwise
   // the user could edit the code after reading it and then import the
@@ -100,42 +103,46 @@ export function PotImportScreen() {
       setExisting(all.find((p) => p.name.trim().toLowerCase() === wanted) ?? null);
       setDecoded(pot);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      console.error('[PotImport] read', e);
+      setError('Couldn’t check your pots. Please try again.');
     }
   }, [codeText]);
 
   const handleImport = useCallback(
-    async (mode: 'new' | 'update') => {
-      if (!decoded) return;
-      setBusy(true);
-      setError(null);
-      try {
-        const db = await getDatabase();
-        const pot =
-          mode === 'update' && existing
-            ? await updatePot(db, {
-                id: existing.id,
-                name: decoded.name,
-                ingredients: decoded.ingredients,
-                totalWeightG: decoded.totalWeightG,
-              })
-            : await createPot(db, {
-                name: decoded.name,
-                totalWeightG: decoded.totalWeightG,
-                ingredients: decoded.ingredients,
-              });
-        // Straight to the pot itself, so the next thing the user can do is
-        // the thing they actually wanted: weigh a serving out of it. The
-        // handoff carries the browsed day — a serving is day-scoped even
-        // though the import itself is not.
-        navigation.replace('PotLogServing', { potId: pot.id, date });
-      } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
-      } finally {
-        setBusy(false);
-      }
-    },
-    [decoded, existing, navigation, date]
+    (mode: 'new' | 'update') =>
+      // One tap, one pot: a double tap used to add it twice.
+      once('import', async () => {
+        if (!decoded) return;
+        setBusy(true);
+        setError(null);
+        try {
+          const db = await getDatabase();
+          const pot =
+            mode === 'update' && existing
+              ? await updatePot(db, {
+                  id: existing.id,
+                  name: decoded.name,
+                  ingredients: decoded.ingredients,
+                  // A code with no cooked weight must not wipe yours.
+                  totalWeightG: decoded.totalWeightG ?? existing.total_weight_g,
+                  servings: decoded.servings,
+                })
+              : await createPot(db, {
+                  name: decoded.name,
+                  totalWeightG: decoded.totalWeightG,
+                  ingredients: decoded.ingredients,
+                  servings: decoded.servings,
+                });
+          // Straight to the pot, on the day that was being browsed.
+          navigation.replace('PotLogServing', { potId: pot.id, date });
+        } catch (e) {
+          console.error('[PotImport] import', e);
+          setError('Couldn’t add this pot. Please try again.');
+        } finally {
+          setBusy(false);
+        }
+      }),
+    [decoded, existing, navigation, date, once]
   );
 
   const totals = decoded ? sumPotIngredientTotals(decoded.ingredients) : null;
@@ -144,10 +151,7 @@ export function PotImportScreen() {
   return (
     <KeyboardAvoidingView style={styles.screen} behavior={MODAL_KEYBOARD_BEHAVIOR}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
-        <Text style={styles.intro}>
-          Paste a pot code someone sent you. Nothing is added to your pots until you&apos;ve seen what it contains and
-          chosen to import it.
-        </Text>
+        <Text style={styles.intro}>Paste the pot code you were sent. Nothing is saved until you choose.</Text>
 
         <TextInput
           style={styles.codeInput}
@@ -179,18 +183,20 @@ export function PotImportScreen() {
 
             <Text style={styles.previewLine}>
               {decoded.ingredients.length} {decoded.ingredients.length === 1 ? 'ingredient' : 'ingredients'} ·{' '}
-              {round(totals.kcal).toLocaleString()} kcal · {round(totals.protein_g)}P / {round(totals.carbs_g)}C /{' '}
-              {round(totals.fat_g)}F
+              {formatKcal(totals.kcal)} · protein {round(totals.protein_g)} g · carbs {round(totals.carbs_g)} g · fat{' '}
+              {round(totals.fat_g)} g
             </Text>
 
             {decoded.totalWeightG !== null ? (
               <Text style={styles.previewLine}>
-                {round(decoded.totalWeightG).toLocaleString()} g cooked —{' '}
-                {Math.round((totals.kcal / decoded.totalWeightG) * 100) / 100} kcal/g
+                {formatGrams(decoded.totalWeightG)} cooked · {(totals.kcal / decoded.totalWeightG).toFixed(2)} kcal/g
               </Text>
             ) : (
               <Text style={styles.previewLine}>
-                No cooked weight yet — you&apos;ll add it when you first serve a portion.
+                No cooked weight. You can still log it by portion.
+                {existing && existing.total_weight_g !== null
+                  ? ` Updating keeps yours (${formatGrams(existing.total_weight_g)}).`
+                  : ''}
               </Text>
             )}
 
@@ -232,8 +238,7 @@ export function PotImportScreen() {
 
             {existing && (
               <Text style={styles.footnote}>
-                Updating keeps how much of your pot has already been served, and never changes a serving you&apos;ve
-                already logged — only servings from here on use the new numbers.
+                Updating keeps what you’ve already served. Past servings won’t change.
               </Text>
             )}
           </Card>

@@ -16,8 +16,8 @@ import { formatKg } from './finishSummary';
 
 export const EXERCISE_TYPES: { value: ExerciseType; label: string; hint: string }[] = [
   { value: 'weight_reps', label: 'Weight & reps', hint: 'Barbell, dumbbell, machine, cable' },
-  { value: 'bodyweight_reps', label: 'Bodyweight reps', hint: 'Reps only, no added load' },
-  { value: 'weighted_bodyweight', label: 'Bodyweight + weight', hint: 'Reps with optional added load, e.g. weighted dips' },
+  { value: 'bodyweight_reps', label: 'Bodyweight reps', hint: 'Reps only' },
+  { value: 'weighted_bodyweight', label: 'Bodyweight + weight', hint: 'Reps plus any weight you add, e.g. weighted dips. Don’t enter machine assistance here.' },
   { value: 'duration', label: 'Duration', hint: 'Time held, in seconds' },
 ];
 

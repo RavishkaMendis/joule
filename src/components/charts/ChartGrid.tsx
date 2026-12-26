@@ -5,6 +5,7 @@
 
 import { G, Line, Text as SvgText } from 'react-native-svg';
 import { colors, fonts } from '../../lib/theme';
+import { formatNumber } from '../../lib/format';
 
 /** Left padding a chart needs to leave for the y-axis labels. */
 export const CHART_GRID_LEFT = 40;
@@ -21,7 +22,7 @@ type Props = {
   format?: (v: number) => string;
 };
 
-const defaultFormat = (v: number) => Math.round(v).toLocaleString();
+const defaultFormat = (v: number) => formatNumber(v);
 
 export function ChartGrid({ domain, yScale, width, right, lines = 3, format = defaultFormat }: Props) {
   const [lo, hi] = domain;

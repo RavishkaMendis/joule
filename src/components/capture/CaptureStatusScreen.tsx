@@ -17,6 +17,7 @@ import type { ReactNode } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { colors, spacing, type } from '../../lib/theme';
 import { Button } from '../ui';
+import { CaptureCloseButton } from './CaptureCloseButton';
 
 type Action = { label: string; onPress: () => void; variant?: 'primary' | 'secondary' };
 
@@ -31,6 +32,7 @@ type Props = {
 export function CaptureStatusScreen({ title, message, actions, children }: Props) {
   return (
     <View style={styles.screen}>
+      <CaptureCloseButton />
       <View style={styles.card}>
         <Text style={styles.title} accessibilityRole="header">
           {title}

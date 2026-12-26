@@ -8,50 +8,14 @@
 // screen. A "Progress" button on WorkoutHomeScreen (kept there, in the
 // file this task owns) is the one extra tap to get here.
 //
-// Data-fetch note — the session list's known N+1 (one getSetsForSession
-// call per session, task brief) is NOT reproduced here. Instead this
-// fetches every exercise actually used (workoutRepo.getRecentlyUsedExerciseIds,
-// bounded by the exercise LIBRARY size — currently 22 seeded + however
-// many custom, which grows far slower than session count) and pulls each
-// exercise's full cross-session history in one call
-// (workoutRepo.getSetsForExercise already joins in session.date). Every
-// workout_set row in the app is reachable this way, since every set
-// belongs to exactly one exercise. That converts the query cost from
-// O(sessions logged so far) — unbounded, growing every single workout —
-// to O(distinct exercises ever used) — small and slow-growing. It is
-// still technically N queries, not 1, because no repo function currently
-// returns "every set, joined to its session" in a single call; adding one
-// would mean editing src/db/repositories, which is out of this task's
-// scope (constraints: "repos have what you need — report if genuinely
-// not"). Reported: a single `getAllSetsWithSessionDate` repo function
-// would let this (and WorkoutHomeScreen's existing N+1) collapse to one
-// query; worth adding next time src/db/ is in scope.
+// Reads are a handful of whole-table queries (sessions, exercises, sets,
+// segments, recent weeks) so the cost doesn't grow with a query per workout.
 //
-// Drop-set segments (schema v7): a parallel `workoutRepo.getSegmentsForExercise`
-// call is batched in alongside `getSetsForExercise`, one per used exercise
-// — same O(distinct exercises) bound, not O(sessions). Every stat below
-// that derives volume or set counts (`computeHeadlineStats`,
-// `buildSessionVolumeSeries`, `computeMuscleGroupBalance`) is fed the
-// attached `segments` array so `computeVolume` (./lib/training/volume)
-// sums every drop/myo-rep/partials segment, not just the parent set's top
-// weight — see workoutActions.ts / volume.ts for why counting only the
-// parent silently halves a drop set's true volume.
-//
-// The window selector (4wk/12wk/all) scopes ONLY the headline stats and
-// the volume-over-time chart — both are explicitly "over a selectable
-// window" per the task brief. Exercise progression and muscle-group
-// balance intentionally ignore it and always reflect full history: a
-// "first vs latest" comparison or a "which regions are neglected" read is
-// naturally a whole-history question, and windowing them would make
-// exercise cards inconsistently appear/disappear as the user flips the
-// selector. A closing footnote states this split explicitly.
-//
-// Overall stats (added with the logger overhaul): working sets per muscle
-// group for each of the last 8 weeks, and a month calendar of the days
-// trained. They live HERE rather than on a new screen so there is exactly one
-// place for "how is my training going", reached from the Train tab's
-// Progress button and its "This week" card. Neither is windowed: the grid is
-// always the last 8 weeks and the calendar pages month by month.
+// The 4 weeks / 12 weeks / all time choice applies ONLY to the two cards
+// directly under it (totals and volume over time). The weekly grid is always
+// the last 8 weeks, the calendar pages by month, and exercise progress and
+// muscle balance are always all time: "first vs latest" and "what's been
+// neglected" are whole-history questions.
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useMemo, useState } from 'react';
@@ -60,7 +24,9 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, spacing, type } from '../lib/theme';
-import { ScreenHeader } from '../components/ui';
+import { ScreenHeader, SectionHeader } from '../components/ui';
+import { runAction } from '../lib/runAction';
+import { useToday } from '../lib/useToday';
 import * as workoutSessionRepo from '../db/repositories/workoutSessionRepo';
 import { computeWeeklyMuscleSets, weeklyWindowStart } from '../lib/training/weeklyMuscleSets';
 import type { WeekSet } from '../lib/training/weekSummary';
@@ -72,7 +38,6 @@ import * as workoutExerciseRepo from '../db/repositories/workoutExerciseRepo';
 import type { ExerciseRow, WorkoutSessionRow } from '../db/types';
 import type { WorkoutSetWithDate } from '../db/repositories/workoutRepo';
 import type { SetSegmentForVolume } from '../lib/training/volume';
-import { todayLocalISO } from '../lib/localDate';
 import { DASHBOARD_WINDOW_OPTIONS, windowStartDate, isWithinWindow, type DashboardWindow } from '../lib/training/dashboardWindow';
 import { computeHeadlineStats } from '../lib/training/dashboardStats';
 import { buildSessionVolumeSeries } from '../lib/training/sessionVolumeSeries';
@@ -104,33 +69,31 @@ export function WorkoutDashboardScreen() {
   const [selectedWindow, setSelectedWindow] = useState<DashboardWindow>('12w');
   const [data, setData] = useState<DashboardData>(EMPTY_DATA);
   const [loaded, setLoaded] = useState(false);
+  const today = useToday();
 
-  const load = useCallback(async () => {
+  const read = useCallback(async () => {
     const db = await getDatabase();
-
-    // Batched: bounded by exercise-library size, not by session count — see file header.
-    const [sessions, exercises, usedExerciseIds] = await Promise.all([
+    const [sessions, exercises, sets, segments, weekSets] = await Promise.all([
       workoutRepo.listSessions(db),
       workoutExerciseRepo.listExercises(db),
-      workoutRepo.getRecentlyUsedExerciseIds(db, 500),
+      workoutRepo.getAllSetsWithDate(db),
+      workoutRepo.getAllSegments(db),
+      workoutSessionRepo.getWeekSets(db, weeklyWindowStart(today)),
     ]);
-    const [setsByExercise, segmentsByExercise] = await Promise.all([
-      Promise.all(usedExerciseIds.map((id) => workoutRepo.getSetsForExercise(db, id))),
-      Promise.all(usedExerciseIds.map((id) => workoutRepo.getSegmentsForExercise(db, id))),
-    ]);
-    const sets = setsByExercise.flat();
     const exercisesById = new Map(exercises.map((e) => [e.id, e]));
 
     const segmentsBySetId: Record<string, SetSegmentForVolume[]> = {};
-    for (const segment of segmentsByExercise.flat()) {
+    for (const segment of segments) {
       (segmentsBySetId[segment.workout_set_id] ??= []).push({ weight_kg: segment.weight_kg, reps: segment.reps });
     }
 
-    const weekSets = await workoutSessionRepo.getWeekSets(db, weeklyWindowStart(todayLocalISO()));
-
     setData({ sessions, sets, exercisesById, segmentsBySetId, weekSets });
     setLoaded(true);
-  }, []);
+  }, [today]);
+
+  const load = useCallback(async () => {
+    await runAction('load your training stats', read);
+  }, [read]);
 
   useFocusEffect(
     useCallback(() => {
@@ -139,10 +102,13 @@ export function WorkoutDashboardScreen() {
   );
 
   const derived = useMemo(() => {
-    const todayISO = todayLocalISO();
+    const todayISO = today;
     const windowStart = windowStartDate(selectedWindow, todayISO);
 
-    const sessionsInWindow = data.sessions.filter((s) => isWithinWindow(s.date, windowStart, todayISO));
+    // A workout with nothing in it (started and abandoned) isn't a workout to average over.
+    const setSessionIds = new Set(data.sets.map((x) => x.session_id));
+    const logged = data.sessions.filter((s) => setSessionIds.has(s.id));
+    const sessionsInWindow = logged.filter((s) => isWithinWindow(s.date, windowStart, todayISO));
     const sessionIdsInWindow = new Set(sessionsInWindow.map((s) => s.id));
     const setsInWindow = data.sets.filter((s) => sessionIdsInWindow.has(s.session_id));
 
@@ -154,7 +120,7 @@ export function WorkoutDashboardScreen() {
         is_warmup: s.is_warmup,
         segments: data.segmentsBySetId[s.id] ?? [],
       })),
-      data.sessions,
+      logged,
       windowStart,
       todayISO
     );
@@ -196,36 +162,36 @@ export function WorkoutDashboardScreen() {
     const progressionItems: ExerciseProgressionItem[] = topExerciseIds.map((exerciseId) => ({
       exerciseId,
       exerciseName: data.exercisesById.get(exerciseId)?.name ?? 'Unknown exercise',
+      exerciseType: data.exercisesById.get(exerciseId)?.exercise_type ?? 'weight_reps',
       progression: computeExerciseProgression(setsByExerciseId.get(exerciseId) ?? []),
     }));
 
     const weeklyGrid = computeWeeklyMuscleSets(data.weekSets, todayISO);
 
     // Days with at least one logged set, and the latest workout on each (a calendar tap opens it).
-    const setSessionIds = new Set(data.sets.map((x) => x.session_id));
     const trainedDays = new Set<string>();
     const latestOnDay = new Map<string, WorkoutSessionRow>();
-    for (const sess of data.sessions) {
-      if (!setSessionIds.has(sess.id)) continue;
+    for (const sess of logged) {
       trainedDays.add(sess.date);
       const cur = latestOnDay.get(sess.date);
       if (!cur || sess.started_at > cur.started_at) latestOnDay.set(sess.date, sess);
     }
 
     return { headlineStats, volumeSeries, muscleBalance, progressionItems, weeklyGrid, trainedDays, latestOnDay };
-  }, [data, selectedWindow]);
+  }, [data, selectedWindow, today]);
 
   const windowLabel = DASHBOARD_WINDOW_OPTIONS.find((o) => o.value === selectedWindow)?.label ?? '';
 
   return (
     <View style={styles.screen}>
       <ScrollView contentContainerStyle={styles.scrollContent}>
-        <ScreenHeader title="Training stats" subtitle="Volume, sets per muscle and the days you trained" />
+        <ScreenHeader title="Training stats" />
 
         {!loaded ? (
           <Text style={styles.loading}>Loading…</Text>
         ) : (
           <>
+            {/* The range applies to these two cards, and only these. */}
             <SegmentedControl
               options={DASHBOARD_WINDOW_OPTIONS}
               value={selectedWindow}
@@ -233,30 +199,26 @@ export function WorkoutDashboardScreen() {
               style={styles.windowSelector}
             />
             <DashboardHeadlineStats stats={derived.headlineStats} windowLabel={windowLabel} />
+            <SessionVolumeChart series={derived.volumeSeries} />
+
+            <SectionHeader title="Recent weeks" style={styles.sectionHeading} />
             <View style={styles.block}>
               <WeeklyMuscleSetsGrid grid={derived.weeklyGrid} />
             </View>
             <View style={styles.block}>
               <TrainingCalendar
                 trained={derived.trainedDays}
-                todayISO={todayLocalISO()}
+                todayISO={today}
                 onDayPress={(date) => {
                   const sess = derived.latestOnDay.get(date);
                   if (sess) navigation.navigate('WorkoutSession', { sessionId: sess.id });
                 }}
               />
             </View>
-            <SessionVolumeChart series={derived.volumeSeries} />
+
+            <SectionHeader title="All time" style={styles.sectionHeading} />
             <ExerciseProgressionPanel items={derived.progressionItems} />
             <MuscleGroupBalanceChart balance={derived.muscleBalance} />
-
-            <Text style={styles.footnote}>
-              The window above (4 wks / 12 wks / all time) scopes headline stats and volume-over-time only. The weekly
-              grid is always the last 8 weeks and the calendar pages month by month. Exercise
-              progression and muscle-group balance always reflect your full training history — a "first vs latest"
-              comparison and "what's neglected" read are whole-history questions, not windowed ones. A missed week
-              is neutral here, same as everywhere else in this app — nothing on this screen tracks a streak.
-            </Text>
           </>
         )}
 
@@ -292,13 +254,7 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     paddingHorizontal: spacing.gutter,
   },
-  footnote: {
-    ...type.caption,
-    color: colors.textSecondary,
-    paddingHorizontal: spacing.gutter,
-    marginTop: spacing.sm,
-    lineHeight: 18,
-  },
+  sectionHeading: { paddingHorizontal: spacing.gutter + spacing.xs },
   bottomPadding: {
     height: 48,
   },

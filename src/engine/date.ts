@@ -12,23 +12,43 @@
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
+/**
+ * Parsed and formatted dates are remembered: the confidence band re-runs the
+ * filter once per reading, so one estimate touches the same few hundred dates
+ * tens of thousands of times. Pure functions of their input, so a cache cannot
+ * change a result; it is dropped when full rather than growing without limit.
+ */
+const CACHE_LIMIT = 4096;
+const parsed = new Map<string, number>();
+const formatted = new Map<number, string>();
+
+function remember<K, V>(cache: Map<K, V>, key: K, value: V): V {
+  if (cache.size >= CACHE_LIMIT) cache.clear();
+  cache.set(key, value);
+  return value;
+}
+
 /** Parse an ISO `yyyy-mm-dd` string into a UTC-midnight epoch-ms timestamp. */
 export function parseISODateUTC(date: string): number {
+  const cached = parsed.get(date);
+  if (cached !== undefined) return cached;
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
   if (!match) {
     throw new Error(`Invalid ISO date: ${date}`);
   }
   const [, y, m, d] = match;
-  return Date.UTC(Number(y), Number(m) - 1, Number(d));
+  return remember(parsed, date, Date.UTC(Number(y), Number(m) - 1, Number(d)));
 }
 
 /** Format a UTC-midnight epoch-ms timestamp back into ISO `yyyy-mm-dd`. */
 export function formatISODateUTC(epochMs: number): string {
+  const cached = formatted.get(epochMs);
+  if (cached !== undefined) return cached;
   const d = new Date(epochMs);
   const y = d.getUTCFullYear();
   const m = String(d.getUTCMonth() + 1).padStart(2, '0');
   const day = String(d.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+  return remember(formatted, epochMs, `${y}-${m}-${day}`);
 }
 
 /**

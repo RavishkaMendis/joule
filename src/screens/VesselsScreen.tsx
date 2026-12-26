@@ -17,32 +17,41 @@
 // the two can never disagree about what a saved vessel is. No new
 // repository code, no new table, no `kind` column.
 //
-// PRD §10 / CLAUDE.md ("no guilt, no red"): deleting a vessel is a plain
-// confirmation, not a warning; nothing here is scored, ranked or counted.
+// PRD §10 / CLAUDE.md ("no guilt, no red"): removing a container just happens,
+// with Undo; nothing here is scored, ranked or counted.
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useState } from 'react';
-import { Alert, FlatList, KeyboardAvoidingView, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { FlatList, KeyboardAvoidingView, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
+import { colors, minTouchTarget, radii, spacing, type } from '../lib/theme';
 import { SCREEN_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
 import { getDatabase } from '../lib/db';
 import type { PotContainerRow } from '../db/types';
-import { deleteContainer, getContainers, renameContainer, saveContainer } from '../lib/potActions';
+import {
+  containerTareProblem,
+  deleteContainer,
+  getContainers,
+  renameContainer,
+  restoreContainer,
+  saveContainer,
+} from '../lib/potActions';
+import { runAction } from '../lib/runAction';
+import { showToast } from '../lib/toast';
+import { useSingleFlight } from '../lib/useSingleFlight';
+import { formatGrams } from '../lib/format';
 import { parseRequiredNumber } from '../lib/numericInput';
-import { Button, Card } from '../components/ui';
-
-/** A tare weight outside this range is a typo, not a vessel (see `handleSave`). */
-const MIN_TARE_G = 5;
-const MAX_TARE_G = 10_000;
+import { Button, Card, SectionHeader } from '../components/ui';
 
 export function VesselsScreen() {
   const insets = useSafeAreaInsets();
 
   const [vessels, setVessels] = useState<PotContainerRow[]>([]);
   const [loaded, setLoaded] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const once = useSingleFlight();
+  const [problem, setProblem] = useState<string | null>(null);
 
   const [newName, setNewName] = useState('');
   const [newTare, setNewTare] = useState('');
@@ -52,9 +61,11 @@ export function VesselsScreen() {
   const [renameDraft, setRenameDraft] = useState('');
 
   const reload = useCallback(async () => {
-    const db = await getDatabase();
-    setVessels(await getContainers(db));
-    setLoaded(true);
+    await runAction('load your containers', async () => {
+      const db = await getDatabase();
+      setVessels(await getContainers(db));
+      setLoaded(true);
+    });
   }, []);
 
   // useFocusEffect rather than useEffect: this screen is pushed from
@@ -65,81 +76,66 @@ export function VesselsScreen() {
     }, [reload])
   );
 
-  const handleSave = useCallback(async () => {
-    const name = newName.trim();
-    const parsed = parseRequiredNumber(newTare);
-    if (name.length === 0 || !parsed.valid || parsed.value === null) return;
-    // A vessel heavier than 10 kg or lighter than 5 g is a mis-typed digit —
-    // refuse it here rather than letting it silently subtract a nonsense tare
-    // from every future weighing. Range chosen to cover a ramekin through a
-    // large stock pot; both ends are far outside any real dish.
-    if (parsed.value < MIN_TARE_G || parsed.value > MAX_TARE_G) {
-      Alert.alert(
-        'That weight looks wrong',
-        `A dish or vessel is usually between ${MIN_TARE_G} g and ${MAX_TARE_G} g. Check the number and try again.`
-      );
-      return;
-    }
+  const handleSave = useCallback(
+    () =>
+      once('save', async () => {
+        const name = newName.trim();
+        const parsed = parseRequiredNumber(newTare);
+        // Say what's missing rather than sit disabled.
+        const why =
+          name.length === 0
+            ? 'Give the container a name.'
+            : !parsed.valid
+              ? 'Enter what it weighs empty, in grams.'
+              : containerTareProblem(parsed.value);
+        setProblem(why);
+        if (why !== null || !parsed.valid) return;
 
-    setBusy(true);
-    try {
-      const db = await getDatabase();
-      await saveContainer(db, name, parsed.value);
-      setNewName('');
-      setNewTare('');
-      await reload();
-    } finally {
-      setBusy(false);
-    }
-  }, [newName, newTare, reload]);
+        await runAction('save this container', async () => {
+          await saveContainer(await getDatabase(), name, parsed.value);
+          setNewName('');
+          setNewTare('');
+          await reload();
+          showToast('Container saved');
+        });
+      }),
+    [newName, newTare, reload, once]
+  );
 
   const handleRenameCommit = useCallback(
-    async (id: string) => {
-      const name = renameDraft.trim();
-      setRenamingId(null);
-      if (name.length === 0) return;
-      setBusy(true);
-      try {
-        const db = await getDatabase();
-        await renameContainer(db, id, name);
-        await reload();
-      } finally {
-        setBusy(false);
-      }
-    },
-    [renameDraft, reload]
+    // Submit and blur both fire; only one of them should write.
+    (id: string) =>
+      once(`rename:${id}`, async () => {
+        const name = renameDraft.trim();
+        setRenamingId(null);
+        if (name.length === 0) return;
+        await runAction('rename that container', async () => {
+          await renameContainer(await getDatabase(), id, name);
+          await reload();
+        });
+      }),
+    [renameDraft, reload, once]
   );
 
-  const handleDelete = useCallback(
-    (vessel: PotContainerRow) => {
-      Alert.alert(
-        `Remove “${vessel.name}”?`,
-        'Pot servings you already logged keep their weights — only the saved shortcut goes away.',
-        [
-          { text: 'Cancel', style: 'cancel' },
-          {
-            text: 'Remove',
-            onPress: () => {
-              void (async () => {
-                setBusy(true);
-                try {
-                  const db = await getDatabase();
-                  await deleteContainer(db, vessel.id);
-                  await reload();
-                } finally {
-                  setBusy(false);
-                }
-              })();
+  const handleRemove = useCallback(
+    (vessel: PotContainerRow) =>
+      once(`remove:${vessel.id}`, async () => {
+        await runAction('remove that container', async () => {
+          await deleteContainer(await getDatabase(), vessel.id);
+          await reload();
+          showToast(`Removed ${vessel.name}`, {
+            actionLabel: 'Undo',
+            onAction: async () => {
+              await runAction('bring that container back', async () => {
+                await restoreContainer(await getDatabase(), vessel);
+                await reload();
+              });
             },
-          },
-        ]
-      );
-    },
-    [reload]
+          });
+        });
+      }),
+    [reload, once]
   );
-
-  const canSave =
-    !busy && newName.trim().length > 0 && parseRequiredNumber(newTare).valid;
 
   return (
     // Non-modal screen -> SCREEN_KEYBOARD_BEHAVIOR (see src/lib/keyboardBehavior.ts).
@@ -150,18 +146,7 @@ export function VesselsScreen() {
         contentContainerStyle={[styles.list, { paddingBottom: spacing.xl }]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
-        ListHeaderComponent={
-          <View>
-            <Text style={styles.subtitle}>
-              Weigh a dish or bowl empty, once. When you weigh a finished pot in it, Joule subtracts this number for
-              you — so the scale reading does not have to be a sum you do in your head at the counter.
-            </Text>
-            {/* The pot's own cooked weight is the NET food weight; stating the subtraction is the whole feature. */}
-            <Card raised style={styles.exampleCard}>
-              <Text style={styles.exampleText}>Scale reads 2,530 g − Vessel 680 g = Cooked food 1,850 g</Text>
-            </Card>
-          </View>
-        }
+        ListHeaderComponent={<SectionHeader title="Saved containers" info="containers" />}
         renderItem={({ item }) => {
           const renaming = renamingId === item.id;
           return (
@@ -174,6 +159,7 @@ export function VesselsScreen() {
                     onChangeText={setRenameDraft}
                     autoFocus
                     returnKeyType="done"
+                    maxLength={60}
                     onSubmitEditing={() => void handleRenameCommit(item.id)}
                     onBlur={() => void handleRenameCommit(item.id)}
                     accessibilityLabel={`Rename ${item.name}`}
@@ -189,10 +175,11 @@ export function VesselsScreen() {
                     accessibilityLabel={`Rename ${item.name}`}
                   >
                     <Text style={styles.rowName}>{item.name}</Text>
+                    <Ionicons name="pencil" size={14} color={colors.textSecondary} />
                   </Pressable>
                 )}
-                <Text style={styles.rowTare}>{item.tare_g.toFixed(0)} g</Text>
-                <Button label="Remove" variant="ghost" size="sm" disabled={busy} onPress={() => handleDelete(item)} accessibilityHint={`Remove ${item.name}`} />
+                <Text style={styles.rowTare}>{formatGrams(item.tare_g)}</Text>
+                <Button label="Remove" variant="ghost" size="sm" onPress={() => void handleRemove(item)} accessibilityHint={`Remove ${item.name}`} />
               </View>
             </Card>
           );
@@ -201,14 +188,14 @@ export function VesselsScreen() {
           // Only after the first load, so "you have none" never flashes before the answer is in.
           loaded ? (
             <Text style={styles.emptyText}>
-              No saved vessels yet. Add the bowl or tub you usually weigh a finished pot in.
+              No containers yet. Add the bowl or pot you usually weigh food in.
             </Text>
           ) : null
         }
       />
 
       <View style={[styles.addCard, { paddingBottom: insets.bottom + spacing.md }]}>
-        <Text style={styles.addTitle}>Add a vessel</Text>
+        <Text style={styles.addTitle}>Add a container</Text>
         <TextInput
           style={styles.input}
           value={newName}
@@ -216,7 +203,7 @@ export function VesselsScreen() {
           placeholder="e.g. Large glass bowl"
           placeholderTextColor={colors.textTertiary}
           maxLength={60}
-          accessibilityLabel="Vessel name"
+          accessibilityLabel="Container name"
         />
         <View style={styles.addRow}>
           <TextInput
@@ -226,11 +213,16 @@ export function VesselsScreen() {
             keyboardType="decimal-pad"
             placeholder="empty weight"
             placeholderTextColor={colors.textTertiary}
-            accessibilityLabel="Empty vessel weight in grams"
+            accessibilityLabel="Empty container weight in grams"
           />
           <Text style={styles.unit}>g</Text>
-          <Button label="Save vessel" onPress={() => void handleSave()} disabled={!canSave} />
+          <Button label="Save" onPress={() => void handleSave()} />
         </View>
+        {problem && (
+          <Text style={styles.emptyText} accessibilityLiveRegion="polite">
+            {problem}
+          </Text>
+        )}
       </View>
     </KeyboardAvoidingView>
   );
@@ -239,9 +231,6 @@ export function VesselsScreen() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
   list: { paddingHorizontal: spacing.gutter },
-  subtitle: { ...type.body, color: colors.textSecondary, marginTop: spacing.md, marginBottom: spacing.md },
-  exampleCard: { marginBottom: spacing.md },
-  exampleText: { ...type.body, ...numeric, color: colors.text, textAlign: 'center' },
   rowCard: { marginBottom: spacing.sm },
   row: {
     flexDirection: 'row',
@@ -251,7 +240,7 @@ const styles = StyleSheet.create({
     paddingRight: spacing.xs,
     gap: spacing.sm,
   },
-  rowNamePress: { flex: 1, minHeight: minTouchTarget, justifyContent: 'center' },
+  rowNamePress: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: spacing.xs, minHeight: minTouchTarget },
   rowName: { ...type.label, color: colors.text },
   rowNameInput: { flex: 1, marginBottom: 0 },
   rowTare: { ...type.figureSm, color: colors.textSecondary },

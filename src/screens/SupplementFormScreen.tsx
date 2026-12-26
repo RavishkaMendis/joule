@@ -17,13 +17,22 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, numeric, radii, spacing, type } from '../lib/theme';
-import { Button } from '../components/ui';
+import { Button, InfoButton } from '../components/ui';
 import { getDatabase } from '../lib/db';
 import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
 import * as supplementRepo from '../db/repositories/supplementRepo';
-import { createSupplement, updateSupplement, deleteSupplement } from '../lib/supplements/supplementActions';
+import {
+  archiveSupplement,
+  createSupplement,
+  deleteSupplement,
+  reactivateSupplement,
+  updateSupplement,
+} from '../lib/supplements/supplementActions';
+import { checkSupplementForm } from '../lib/supplements/form';
+import { runAction } from '../lib/runAction';
+import { showToast } from '../lib/toast';
+import { useSingleFlight } from '../lib/useSingleFlight';
 import { parseSchedule, type ScheduleSpec } from '../lib/supplements/schedule';
-import { parseRequiredNumber } from '../lib/numericInput';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'SupplementForm'>;
 type Route = RouteProp<RootStackParamList, 'SupplementForm'>;
@@ -48,13 +57,21 @@ export function SupplementFormScreen() {
   const [kcal, setKcal] = useState('');
   const [proteinG, setProteinG] = useState('');
   const [notes, setNotes] = useState('');
+  const once = useSingleFlight();
+  const [problem, setProblem] = useState<string | null>(null);
+  const [archived, setArchived] = useState(false);
+  const [notFound, setNotFound] = useState(false);
 
   useEffect(() => {
     if (!id) return;
     void (async () => {
-      const db = await getDatabase();
-      const row = await supplementRepo.getSupplement(db, id);
-      if (row) {
+      const ok = await runAction('open this supplement', async () => {
+        const db = await getDatabase();
+        const row = await supplementRepo.getSupplement(db, id);
+        if (!row) {
+          setNotFound(true);
+          return;
+        }
         setName(row.name);
         setDose(row.dose);
         setUnit(row.unit ?? '');
@@ -64,7 +81,10 @@ export function SupplementFormScreen() {
         setKcal(row.kcal ? String(row.kcal) : '');
         setProteinG(row.protein_g ? String(row.protein_g) : '');
         setNotes(row.notes ?? '');
-      }
+        setArchived(row.is_active !== 1);
+      });
+      // Never show an empty form that would overwrite what's stored.
+      if (!ok) setNotFound(true);
       setLoading(false);
     })();
   }, [id]);
@@ -73,66 +93,88 @@ export function SupplementFormScreen() {
     setDays((prev) => (prev.includes(d) ? prev.filter((x) => x !== d) : [...prev, d].sort()));
   };
 
-  const canSave = name.trim().length > 0 && dose.trim().length > 0;
-
   const buildSchedule = (): ScheduleSpec => {
     if (scheduleType === 'daily') return { type: 'daily' };
     if (scheduleType === 'as_needed') return { type: 'as_needed' };
     return { type: 'days_of_week', days };
   };
 
-  const handleSave = async () => {
-    if (!canSave) return;
-    setSaving(true);
-    try {
-      const db = await getDatabase();
-      const kcalValue = parseRequiredNumber(kcal);
-      const proteinValue = parseRequiredNumber(proteinG);
-      const input = {
-        name: name.trim(),
-        dose: dose.trim(),
-        unit: unit.trim().length > 0 ? unit.trim() : null,
-        schedule: buildSchedule(),
-        kcal: kcalValue.valid ? kcalValue.value : 0,
-        protein_g: proteinValue.valid ? proteinValue.value : 0,
-        notes: notes.trim().length > 0 ? notes.trim() : null,
-      };
-
-      if (isEditing && id) {
-        await updateSupplement(db, id, input);
-      } else {
-        await createSupplement(db, input);
+  // This screen is a sheet, so failures are shown on it: a toast would sit behind.
+  const write = (what: string, action: () => Promise<void>, done: string) =>
+    once('write', async () => {
+      setSaving(true);
+      setProblem(null);
+      const ok = await runAction(what, action);
+      setSaving(false);
+      if (!ok) {
+        setProblem(`Couldn’t ${what}. Please try again.`);
+        return;
       }
       navigation.goBack();
-    } finally {
-      setSaving(false);
+      showToast(done);
+    });
+
+  const handleSave = () => {
+    const checked = checkSupplementForm({ name, dose, scheduleType, days, kcal, proteinG });
+    if (!checked.ok) {
+      setProblem(checked.problem);
+      return;
     }
+    void write(
+      'save this supplement',
+      async () => {
+        const db = await getDatabase();
+        const input = {
+          name: name.trim(),
+          dose: dose.trim(),
+          unit: unit.trim().length > 0 ? unit.trim() : null,
+          schedule: buildSchedule(),
+          kcal: checked.kcal,
+          protein_g: checked.protein_g,
+          notes: notes.trim().length > 0 ? notes.trim() : null,
+        };
+        if (isEditing && id) await updateSupplement(db, id, input);
+        else await createSupplement(db, input);
+      },
+      'Supplement saved'
+    );
+  };
+
+  const handleToggleArchive = () => {
+    if (!id) return;
+    void write(
+      archived ? 'reactivate this supplement' : 'archive this supplement',
+      async () => {
+        const db = await getDatabase();
+        await (archived ? reactivateSupplement(db, id) : archiveSupplement(db, id));
+      },
+      archived ? 'Supplement reactivated' : 'Supplement archived'
+    );
   };
 
   const handleDelete = () => {
     if (!id) return;
     Alert.alert(
       'Delete this supplement?',
-      'This also removes its logged history. This cannot be undone. If you just stopped taking it, consider archiving instead (edit screen still shows an Archive option after cancelling here).',
+      'Its history goes too, for good. Food you already added stays. If you’ve just stopped taking it, archive it instead.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Delete',
-          onPress: () =>
-            void (async () => {
-              setSaving(true);
-              try {
-                const db = await getDatabase();
-                await deleteSupplement(db, id);
-                navigation.goBack();
-              } finally {
-                setSaving(false);
-              }
-            })(),
+          onPress: () => void write('delete this supplement', async () => deleteSupplement(await getDatabase(), id), 'Supplement deleted'),
         },
       ]
     );
   };
+
+  if (notFound) {
+    return (
+      <View style={[styles.screen, styles.content]}>
+        <Text style={styles.loadingText}>Couldn’t open this supplement.</Text>
+        <Button label="Close" variant="secondary" onPress={() => navigation.goBack()} />
+      </View>
+    );
+  }
 
   if (loading) {
     return (
@@ -152,8 +194,9 @@ export function SupplementFormScreen() {
           style={styles.textInput}
           value={name}
           onChangeText={setName}
-          placeholder="e.g. Vitamin D3, BPC-157"
+          placeholder="e.g. Vitamin D"
           placeholderTextColor={colors.textTertiary}
+          accessibilityLabel="Name"
         />
 
         <View style={styles.row}>
@@ -163,8 +206,9 @@ export function SupplementFormScreen() {
               style={styles.textInput}
               value={dose}
               onChangeText={setDose}
-              placeholder="e.g. 2000, 1, 250"
+              placeholder="e.g. 1 or 5"
               placeholderTextColor={colors.textTertiary}
+              accessibilityLabel="Dose"
             />
           </View>
           <View style={styles.doseField}>
@@ -173,8 +217,9 @@ export function SupplementFormScreen() {
               style={styles.textInput}
               value={unit}
               onChangeText={setUnit}
-              placeholder="mg, IU, capsule, mcg…"
+              placeholder="g, mg, capsule"
               placeholderTextColor={colors.textTertiary}
+              accessibilityLabel="Unit"
             />
           </View>
         </View>
@@ -197,11 +242,10 @@ export function SupplementFormScreen() {
           </View>
         )}
 
-        <Text style={styles.label}>Calories (optional)</Text>
-        <Text style={styles.hint}>
-          Only if this supplement has real macros (a protein/creatine scoop, for example). Marking a dose taken never
-          adds these to today&apos;s food log by itself — that&apos;s always a separate, explicit step.
-        </Text>
+        <View style={styles.infoRow}>
+          <Text style={styles.label}>Calories and protein per dose (optional)</Text>
+          <InfoButton id="supplements" />
+        </View>
         <View style={styles.row}>
           <View style={styles.doseField}>
             <Text style={styles.label}>kcal</Text>
@@ -209,6 +253,7 @@ export function SupplementFormScreen() {
               style={[styles.textInput, styles.numericTextInput]}
               value={kcal}
               onChangeText={setKcal}
+              accessibilityLabel="Calories per dose"
               keyboardType="decimal-pad"
               placeholder="0"
               placeholderTextColor={colors.textTertiary}
@@ -220,6 +265,7 @@ export function SupplementFormScreen() {
               style={[styles.textInput, styles.numericTextInput]}
               value={proteinG}
               onChangeText={setProteinG}
+              accessibilityLabel="Protein per dose in grams"
               keyboardType="decimal-pad"
               placeholder="0"
               placeholderTextColor={colors.textTertiary}
@@ -232,21 +278,26 @@ export function SupplementFormScreen() {
           style={[styles.textInput, styles.notesInput]}
           value={notes}
           onChangeText={setNotes}
-          placeholder="Whatever you want to remember about this"
+          placeholder="Anything you want to remember"
           placeholderTextColor={colors.textTertiary}
+          accessibilityLabel="Notes"
           multiline
         />
 
         <View style={styles.actions}>
-          <Button
-            label="Save"
-            onPress={() => void handleSave()}
-            loading={saving}
-            disabled={!canSave}
-            fullWidth
-          />
+          {problem && (
+            <Text style={styles.hint} accessibilityLiveRegion="assertive">
+              {problem}
+            </Text>
+          )}
+          <Button label="Save" onPress={handleSave} loading={saving} fullWidth />
           <Button label="Cancel" variant="secondary" onPress={() => navigation.goBack()} disabled={saving} fullWidth />
-          {isEditing ? <Button label="Delete supplement" variant="ghost" onPress={handleDelete} disabled={saving} fullWidth /> : null}
+          {isEditing ? (
+            <>
+              <Button label={archived ? 'Reactivate' : 'Archive'} variant="ghost" onPress={handleToggleArchive} disabled={saving} fullWidth />
+              <Button label="Delete supplement" variant="ghost" onPress={handleDelete} disabled={saving} fullWidth />
+            </>
+          ) : null}
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -259,6 +310,7 @@ function ScheduleChip({ label, active, onPress }: { label: string; active: boole
       onPress={onPress}
       style={[styles.chip, active && styles.chipActive]}
       accessibilityRole="button"
+      accessibilityLabel={label}
       accessibilityState={{ selected: active }}
     >
       <Text style={[styles.chipText, active && styles.chipTextActive]}>{label}</Text>
@@ -312,6 +364,7 @@ const styles = StyleSheet.create({
     minHeight: 80,
     textAlignVertical: 'top',
   },
+  infoRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   row: {
     flexDirection: 'row',
     gap: spacing.sm,

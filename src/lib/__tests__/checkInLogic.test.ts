@@ -4,6 +4,8 @@ import {
   weekLabelFromDaysOfData,
   daysUntilCheckIn,
   checkInCountdownLabel,
+  checkInTargets,
+  checkInDataNote,
   CHECK_IN_DUE_MS,
 } from '../checkInLogic';
 import { computeTargets } from '../../engine/targets';
@@ -39,7 +41,7 @@ describe('explainTargetChange', () => {
     });
 
     expect(sentence).toMatch(/first measured target/i);
-    expect(sentence).toContain('2510');
+    expect(sentence).toContain('2,510');
   });
 
   test('seeding data quality explains the estimate is not yet measured', () => {
@@ -55,7 +57,7 @@ describe('explainTargetChange', () => {
       goalRateKgPerWeek: 0.5,
     });
 
-    expect(sentence).toMatch(/estimating/i);
+    expect(sentence).toMatch(/still learning/i);
   });
 
   test('rail reason (deficit cap) is surfaced plainly, not hidden behind a generic sentence', () => {
@@ -72,7 +74,7 @@ describe('explainTargetChange', () => {
       goalRateKgPerWeek: 1.5,
     });
 
-    expect(sentence).toMatch(/cap/i);
+    expect(sentence).toMatch(/limited to/i);
   });
 
   test('TDEE moved meaningfully: explanation cites the TDEE change, not a generic string', () => {
@@ -90,7 +92,7 @@ describe('explainTargetChange', () => {
       goalRateKgPerWeek: 0.5,
     });
 
-    expect(sentence).toMatch(/TDEE/);
+    expect(sentence).toMatch(/daily burn/i);
     expect(sentence).toMatch(/rose/i);
     expect(sentence).not.toMatch(/target has been updated/i);
   });
@@ -214,5 +216,56 @@ describe('checkInCountdownLabel', () => {
       expect(label).toMatch(/updates/i);
       expect(label).not.toMatch(/left|remaining|due in|hurry|don't miss|last chance/i);
     }
+  });
+});
+
+describe('a changed goal or weekly rate is named as the reason', () => {
+  test('a gain target accepted as a cut by an old build is corrected, and the sentence says why', () => {
+    const tdee = makeTDEEResult({ tdee: 2769 });
+    const profile = makeProfile({ goal: 'gain', rate_kg_per_week: -0.4 });
+    const newTargets = computeTargets(tdee, profile);
+    expect(newTargets.targetKcal).toBeGreaterThan(2769);
+
+    const sentence = explainTargetChange({
+      previousTdee: tdee,
+      newTdee: tdee,
+      previousTargetKcal: 2329,
+      newTargets,
+      goalRateKgPerWeek: -0.4,
+      previousGoalRateKgPerWeek: 0.4,
+    });
+
+    expect(sentence).toContain('rose 880 kcal');
+    expect(sentence).toContain('gaining 0.40 kg a week');
+  });
+});
+
+describe('checkInTargets', () => {
+  const thin = makeTDEEResult({ tdee: 2200, smoothedWeightKg: 52 });
+
+  test('underweight with a lose-weight goal is offered maintenance, not a cut', () => {
+    const plan = checkInTargets(thin, makeProfile({ height_cm: 178, goal: 'cut', rate_kg_per_week: 0.5 }));
+    expect(plan.underweightHold).toBe(true);
+    expect(plan.targets.targetKcal).toBeCloseTo(2200, 5);
+  });
+
+  test('otherwise it is the ordinary computation', () => {
+    const profile = makeProfile({ height_cm: 178, goal: 'cut', rate_kg_per_week: 0.5 });
+    const plan = checkInTargets(makeTDEEResult({ smoothedWeightKg: 80 }), profile);
+    expect(plan.underweightHold).toBe(false);
+    expect(plan.targets).toEqual(computeTargets(makeTDEEResult({ smoothedWeightKg: 80 }), profile));
+  });
+});
+
+describe('checkInDataNote', () => {
+  test('says nothing for an ordinary week', () => {
+    expect(checkInDataNote({ loggedDaysInLast7: 5, lastWeighInISO: '2026-03-10', todayISO: '2026-03-12' })).toBeNull();
+  });
+
+  test('flags a skipped week and an old weigh-in, without an ISO date', () => {
+    const note = checkInDataNote({ loggedDaysInLast7: 0, lastWeighInISO: '2026-02-01', todayISO: '2026-03-12' });
+    expect(note).toMatch(/no food was logged/i);
+    expect(note).toMatch(/last weigh-in was .*1 Feb/);
+    expect(note).not.toContain('2026-02-01');
   });
 });

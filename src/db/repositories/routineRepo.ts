@@ -15,6 +15,7 @@ import type { Database } from '../database';
 import type { RoutineExerciseRow, RoutineRow, WorkoutSessionRow } from '../types';
 import { generateId } from '../../lib/ids';
 import { ensureSlots } from './workoutSessionRepo';
+import { normalizeSupersetGroups } from '../../lib/training/supersets';
 
 export type RoutineSummary = RoutineRow & {
   exercises: { exercise_id: string; name: string; position: number; superset_group: number | null }[];
@@ -109,4 +110,45 @@ export async function startSessionFromRoutine(
   const row = await db.getFirstAsync<WorkoutSessionRow>('SELECT * FROM workout_session WHERE id = ?', [id]);
   if (!row) throw new Error('startSessionFromRoutine: failed to read back the new session');
   return row;
+}
+
+export type RoutineExerciseInput = { exercise_id: string; superset_group: number | null };
+
+/** Rewrite a routine's name and exercise list (order = array order). */
+export async function updateRoutine(db: Database, id: string, name: string, exercises: RoutineExerciseInput[]): Promise<void> {
+  if (exercises.length === 0) throw new Error('updateRoutine: a routine needs an exercise');
+  await renameRoutine(db, id, name);
+  const groups = normalizeSupersetGroups(exercises.map((e) => e.superset_group));
+  await db.runAsync('DELETE FROM routine_exercise WHERE routine_id = ?', [id]);
+  for (let i = 0; i < exercises.length; i++) {
+    await db.runAsync(
+      'INSERT INTO routine_exercise (id, routine_id, exercise_id, position, superset_group) VALUES (?, ?, ?, ?, ?)',
+      [generateId('rex'), id, exercises[i].exercise_id, i, groups[i]]
+    );
+  }
+}
+
+/** Delete a routine, returning a function that puts it back exactly. */
+export async function deleteRoutineWithUndo(db: Database, id: string): Promise<() => Promise<void>> {
+  const routine = await getRoutine(db, id);
+  if (!routine) return async () => {};
+  const exercises = await listRoutineExercises(db, id);
+  await deleteRoutine(db, id);
+  let restored = false;
+  return async () => {
+    if (restored) return;
+    restored = true;
+    await db.runAsync('INSERT INTO routine (id, name, created_at, last_used_at) VALUES (?, ?, ?, ?)', [
+      routine.id,
+      routine.name,
+      routine.created_at,
+      routine.last_used_at,
+    ]);
+    for (const e of exercises) {
+      await db.runAsync(
+        'INSERT INTO routine_exercise (id, routine_id, exercise_id, position, superset_group) VALUES (?, ?, ?, ?, ?)',
+        [e.id, e.routine_id, e.exercise_id, e.position, e.superset_group]
+      );
+    }
+  };
 }

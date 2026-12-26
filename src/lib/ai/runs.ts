@@ -17,6 +17,7 @@ import {
   callOpenRouterStructured,
   callOpenRouterStructuredTyped,
   OPENROUTER_MODELS,
+  TIMEOUT_MESSAGE,
   type CallError,
   type InlineMediaPart,
   type StructuredContract,
@@ -47,9 +48,20 @@ import {
  */
 export type AiRunFailureReason =
   | 'missing_key'
+  /** AI not allowed yet (or withdrawn). Nothing was sent. */
+  | 'consent_required'
   | 'network'
+  | 'timeout'
+  /** 429 from our proxy or the provider. */
+  | 'rate_limited'
+  /** Any other HTTP error from the service. */
+  | 'service'
   | 'parse_failed'
   | 'no_items'
+  /** A source photo could not be read on this phone; nothing was sent. */
+  | 'photo_unreadable'
+  /** The photos are too big to send even after shrinking. */
+  | 'photo_too_large'
   /** Proxy rejected the request's `x-joule-token` (bad/missing) — a config problem on this device's proxy setup, distinct from "no proxy configured" or "can't reach the network". See transport.ts. */
   | 'proxy_unauthorized'
   /** Proxy's model allowlist doesn't include the model this client tried to use — the drift hazard documented in openRouterClient.ts, surfaced honestly instead of collapsing into a generic network failure. */
@@ -247,19 +259,27 @@ export async function runServingPhotoAdjust(
  * two different ways.
  */
 function describeCallError(error: CallError): AiRunFailure {
+  // The technical detail stays in the log; screens show plain words for `reason`.
+  if (error.kind !== 'missing_key' && error.kind !== 'consent_required') {
+    console.error('[ai]', error.kind, 'status' in error ? error.status : '', 'message' in error ? error.message : '');
+  }
   switch (error.kind) {
     case 'missing_key':
       return { ok: false, reason: 'missing_key' };
+    case 'consent_required':
+      return { ok: false, reason: 'consent_required' };
     case 'parse_failed_twice':
       return { ok: false, reason: 'parse_failed', detail: error.lastRawText };
-    case 'http_error':
-      return { ok: false, reason: 'network', detail: `HTTP ${error.status}: ${error.message}` };
+    case 'http_error': {
+      const reason = error.status === 429 ? 'rate_limited' : error.status === 413 ? 'photo_too_large' : error.status === 504 ? 'timeout' : 'service';
+      return { ok: false, reason, detail: `HTTP ${error.status}: ${error.message}` };
+    }
     case 'unauthorized':
       return { ok: false, reason: 'proxy_unauthorized', detail: error.message };
     case 'model_not_permitted':
       return { ok: false, reason: 'proxy_model_not_permitted', detail: error.message };
     case 'network_error':
-      return { ok: false, reason: 'network', detail: error.message };
+      return { ok: false, reason: error.message === TIMEOUT_MESSAGE ? 'timeout' : 'network', detail: error.message };
   }
 }
 
@@ -283,6 +303,13 @@ function finishRun(
 
   if (finalEntries.length === 0) {
     return { ok: false, reason: 'no_items', detail: rejected.map((r) => r.reason).join('; ') || undefined };
+  }
+
+  // A dropped item must not vanish silently: the confirm sheet shows
+  // `assumptions` verbatim, so say it there.
+  if (rejected.length > 0) {
+    const note = `${rejected.length === 1 ? '1 item' : `${rejected.length} items`} left out because the numbers made no sense. Add anything missing.`;
+    finalEntries[0] = { ...finalEntries[0], assumptions: [note, finalEntries[0].assumptions].filter(Boolean).join(' ') };
   }
 
   return { ok: true, entries: finalEntries, rejectedCount: rejected.length };

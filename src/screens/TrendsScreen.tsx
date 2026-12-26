@@ -1,50 +1,22 @@
 // ═══════════════════════════════════════════════════════════════════════
-// TrendsScreen — an analytics dashboard built on PRD §9.2's three
-// required charts, extended toward MacroFactor-style depth per the
-// dashboard rebuild brief. Every panel below is picked for
-// insight-per-pixel, not chart variety, and every one degrades honestly
-// with almost no data rather than showing a wall of zeros — see each
-// component's own empty-state copy.
-//
-// Panels, in the order they answer questions a curious user actually
-// asks (most foundational first):
-//   1. TDEE trend — the band narrowing over time IS the story (PRD §4.5).
-//      This one is the HERO (TDEEChart renders it as a `StatCard` at
-//      `display` scale with the band chart directly beneath the figure),
-//      not a peer: the other seven support it rather than compete with it.
-//   2. Weight: raw vs trend — faint dots + solid Kalman line (PRD §9.2).
-//   3. Energy balance — intake vs expenditure, gap-shaded. The single
-//      most explanatory view: shows WHY weight moved, not just that it did.
-//   4. Weekly summary table — avg intake/expenditure, weight change, days
-//      logged, per week. A table beats a chart here.
-//   5. Protein consistency — hit-rate + distribution, not just an average
-//      (PRD §9.1: protein is "the macro that matters and the one most
-//      often missed").
-//   6. By day of week — avg intake per weekday, actionable from very
-//      little data (weekends usually differ).
-//   7. Intake adherence — bars vs target; unlogged days render as gaps,
-//      never zeros (src/lib/adherenceSeries.ts owns that decision).
-//   8. Data quality — kcal-weighted confidence/source mix, so the user
-//      knows how much to trust the numbers above (PRD §10).
-//
-// Rejected: a dedicated "rate vs goal" chart. The weight chart's trend
-// line plus the weekly table's Δ-weight column already carry that signal
-// without a third weight-based visualisation competing for attention.
-//
-// Read-only, like Today: useTrendsData never calls computeTargets or
-// writes anything. Charts use react-native-svg directly, no charting
-// library (PRD §10 / task brief).
+// TrendsScreen — the charts. Read-only: useTrendsData never computes targets
+// or writes anything. Panels, most foundational first: daily burn (the hero),
+// weight trend, energy balance, weekly summary, protein, day of week, days
+// logged, how food was logged. Each panel owns its own "not enough yet" state.
+// Charts use react-native-svg directly.
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useState } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../lib/navigation';
 import { colors, spacing, type } from '../lib/theme';
-import { Card, ScreenHeader } from '../components/ui';
+import { Button, Card, ScreenHeader } from '../components/ui';
+import { SegmentedControl } from '../components/SegmentedControl';
 import { useTrendsData } from '../lib/useTrendsData';
+import { TRENDS_RANGE_OPTIONS, type TrendsRange } from '../lib/analytics/trendsData';
 import { TDEEChart } from '../components/charts/TDEEChart';
 import { WeightChart } from '../components/charts/WeightChart';
 import { AdherenceChart } from '../components/charts/AdherenceChart';
@@ -57,19 +29,13 @@ import { DataQualityChart } from '../components/charts/DataQualityChart';
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 
 export function TrendsScreen() {
-  const trends = useTrendsData();
+  const [range, setRange] = useState<TrendsRange>('12w');
+  const { loading, error, data, refresh } = useTrendsData(range);
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<Nav>();
   const [refreshing, setRefreshing] = useState(false);
 
-  // adherenceSeries always spans the full trends window with gap entries
-  // (buildAdherenceSeries fills every day, logged or not — see
-  // src/lib/adherenceSeries.ts), so its length is never 0. The real "is
-  // there anything to chart" signal is whether any day in that window has
-  // an actual logged reading.
-  const hasAnyData = trends.adherenceSeries.some((d) => d.loggedKcal !== null) || trends.weightSeries.length > 0;
-
-  const { refresh } = trends;
+  // Runs on focus, and again when the range or the calendar day changes.
   useFocusEffect(
     useCallback(() => {
       void refresh();
@@ -82,6 +48,9 @@ export function TrendsScreen() {
     setRefreshing(false);
   }, [refresh]);
 
+  const openHistory = () => navigation.navigate('WeightHistory');
+  const logWeight = () => navigation.navigate('WeightEntry');
+
   return (
     <View style={styles.screen}>
       <ScrollView
@@ -90,46 +59,58 @@ export function TrendsScreen() {
       >
         <ScreenHeader title="Trends" subtitle="What your logging says about you" style={styles.header} />
 
-        {trends.error && <Text style={styles.errorText}>{trends.error}</Text>}
+        {error && <Text style={styles.errorText}>{error}</Text>}
 
-        {!hasAnyData ? (
+        {loading && !data ? (
+          <ActivityIndicator color={colors.textSecondary} accessibilityLabel="Loading trends" />
+        ) : !data ? null : !data.hasAnyData ? (
           <Card style={styles.emptyState}>
             <Text style={styles.emptyTitle}>Nothing to chart yet</Text>
-            <Text style={styles.emptyBody}>
-              This fills in as you log. Your TDEE needs a couple of weeks of weigh-ins to narrow; the rest needs a few
-              days of food and morning weights. Nothing here is broken, there just isn&apos;t data yet.
-            </Text>
+            <Text style={styles.emptyBody}>Log some food and a morning weigh-in, and your charts appear here.</Text>
+            <Button label="Log weight" variant="secondary" onPress={logWeight} style={styles.emptyButton} />
           </Card>
         ) : (
           <>
-            {/* The explainer link now lives INSIDE this card, under the
-                figure it explains — it used to sit below the whole card,
-                explaining a number the user had already scrolled past. */}
-            <TDEEChart
-              series={trends.tdeeSeries}
-              latest={trends.latestTdee}
-              zeppSeries={trends.zeppSeries}
-              strapBias={trends.strapBias}
-              onExplain={() => navigation.navigate('TdeeExplainer')}
-            />
-            {/* The weight figure in this panel's header is the app's door to
-                weight logging — weight moved off Today (task: "Weight is
-                also not required here because we have our Trends dashboard"),
-                and both of Today's old entry points went with it. */}
+            <SegmentedControl options={TRENDS_RANGE_OPTIONS} value={range} onChange={setRange} style={styles.range} />
+            {data.detailsProblem ? (
+              // Same rule as Today: impossible stored details give no burn at all.
+              <Card style={styles.detailsCard}>
+                <Text style={styles.emptyTitle}>Check your details</Text>
+                <Text style={styles.emptyBody}>{data.detailsProblem}</Text>
+                <Button
+                  label="Open Your details"
+                  variant="secondary"
+                  onPress={() => navigation.navigate('Profile')}
+                  style={styles.emptyButton}
+                />
+              </Card>
+            ) : (
+              <TDEEChart
+                series={data.tdeeSeries}
+                latest={data.latestTdee}
+                zeppSeries={data.zeppSeries}
+                strapBias={data.strapBias}
+                onExplain={() => navigation.navigate('TdeeExplainer')}
+              />
+            )}
+            {/* This panel is the app's door to weight logging. */}
             <WeightChart
-              series={trends.weightSeries}
-              onPressWeight={() => navigation.navigate('WeightHistory')}
+              series={data.weightSeries}
+              latestKg={data.latestTrendKg}
+              latestWeighIn={data.latestWeighIn}
+              onPressWeight={openHistory}
+              onLogWeight={logWeight}
             />
-            <EnergyBalanceChart series={trends.energyBalanceSeries} />
-            <WeeklyRollupTable rows={trends.weeklyRollup} />
-            <ProteinConsistencyChart summary={trends.proteinConsistency} />
-            <DayOfWeekChart pattern={trends.dayOfWeekPattern} />
-            <AdherenceChart series={trends.adherenceSeries} />
-            <DataQualityChart summary={trends.sourceBreakdown} />
+            {!data.detailsProblem && <EnergyBalanceChart series={data.energyBalanceSeries} />}
+            <WeeklyRollupTable rows={data.weeklyRollup} />
+            <ProteinConsistencyChart summary={data.proteinConsistency} />
+            <DayOfWeekChart pattern={data.dayOfWeekPattern} />
+            <AdherenceChart series={data.adherenceSeries} />
+            <DataQualityChart summary={data.sourceBreakdown} />
 
             <Text style={styles.footnote}>
-              Last {trends.adherenceSeries.length} days. A missed day is just missing data — it doesn&apos;t count
-              against you here or anywhere else in the app.
+              {data.windowDays === 1 ? 'Your first day.' : `Last ${data.windowDays} days.`} Averages use fully logged
+              days only, so today joins them tomorrow.
             </Text>
           </>
         )}
@@ -166,6 +147,19 @@ const styles = StyleSheet.create({
     marginHorizontal: spacing.gutter,
     marginTop: spacing.md,
     padding: spacing.lg,
+  },
+  emptyButton: {
+    marginTop: spacing.md,
+    alignSelf: 'flex-start',
+  },
+  detailsCard: {
+    marginHorizontal: spacing.gutter,
+    marginBottom: spacing.md,
+    padding: spacing.lg,
+  },
+  range: {
+    paddingHorizontal: spacing.gutter,
+    marginBottom: spacing.md,
   },
   emptyTitle: {
     ...type.h2,

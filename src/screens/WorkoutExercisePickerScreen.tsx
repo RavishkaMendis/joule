@@ -24,6 +24,8 @@ import { MODAL_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
 import { colors, fonts, minTouchTarget, radii, spacing, type } from '../lib/theme';
 import { Button, Pill, SectionHeader } from '../components/ui';
 import * as haptics from '../lib/haptics';
+import { runAction } from '../lib/runAction';
+import { useSingleFlight } from '../lib/useSingleFlight';
 import { getDatabase } from '../lib/db';
 import { generateId } from '../lib/ids';
 import * as exerciseRepo from '../db/repositories/workoutExerciseRepo';
@@ -46,13 +48,18 @@ export function WorkoutExercisePickerScreen() {
   const [hidden, setHidden] = useState<ExerciseRow[]>([]);
   const [recentIds, setRecentIds] = useState<string[]>([]);
   const [showHidden, setShowHidden] = useState(false);
+  const single = useSingleFlight();
 
-  const load = useCallback(async () => {
+  const read = useCallback(async () => {
     const db = await getDatabase();
     setAll(await exerciseRepo.searchExercises(db, ''));
     setHidden(await exerciseRepo.listArchivedExercises(db));
     setRecentIds(await workoutRepo.getRecentlyUsedExerciseIds(db, 6));
   }, []);
+
+  const load = useCallback(async () => {
+    await runAction('load the exercises', read);
+  }, [read]);
 
   useFocusEffect(
     useCallback(() => {
@@ -60,19 +67,23 @@ export function WorkoutExercisePickerScreen() {
     }, [load])
   );
 
-  const pick = async (exerciseId: string) => {
-    const db = await getDatabase();
-    await workoutSessionRepo.addSlot(db, sessionId, exerciseId);
-    haptics.tap();
-    navigation.goBack();
-  };
+  const pick = (exerciseId: string) =>
+    void single('pick', () =>
+      runAction('add that exercise', async () => {
+        await workoutSessionRepo.addSlot(await getDatabase(), sessionId, exerciseId);
+        haptics.tap();
+        navigation.goBack();
+      })
+    );
 
-  const duplicate = async (exerciseId: string) => {
-    const db = await getDatabase();
-    const copy = await exerciseRepo.duplicateExercise(db, exerciseId, generateId('exercise'));
-    haptics.success();
-    navigation.navigate('WorkoutExerciseForm', { exerciseId: copy.id, sessionId });
-  };
+  const duplicate = (exerciseId: string) =>
+    void single('duplicate', () =>
+      runAction('duplicate that exercise', async () => {
+        const copy = await exerciseRepo.duplicateExercise(await getDatabase(), exerciseId, generateId('exercise'));
+        haptics.success();
+        navigation.navigate('WorkoutExerciseForm', { exerciseId: copy.id, sessionId });
+      })
+    );
 
   const q = query.trim().toLowerCase();
   const filtered = all.filter((e) => (!q || e.name.toLowerCase().includes(q)) && (!muscle || e.category === muscle));
@@ -82,9 +93,9 @@ export function WorkoutExercisePickerScreen() {
     <Row
       key={key}
       exercise={e}
-      onPick={() => void pick(e.id)}
+      onPick={() => pick(e.id)}
       onEdit={() => navigation.navigate('WorkoutExerciseForm', { exerciseId: e.id, sessionId })}
-      onDuplicate={() => void duplicate(e.id)}
+      onDuplicate={() => duplicate(e.id)}
     />
   );
 
@@ -125,7 +136,7 @@ export function WorkoutExercisePickerScreen() {
           ) : null
         }
         renderItem={({ item }) => rowFor(item, item.id)}
-        ListEmptyComponent={<Text style={styles.empty}>No matches. Use "Create exercise" above to add it.</Text>}
+        ListEmptyComponent={<Text style={styles.empty}>No matches. Use “Create exercise” above to add it.</Text>}
         ListFooterComponent={
           hidden.length > 0 ? (
             <View>
@@ -142,11 +153,12 @@ export function WorkoutExercisePickerScreen() {
                     <Text style={[styles.rowName, styles.rowHiddenName]}>{e.name}</Text>
                     <Pressable
                       onPress={() => {
-                        void (async () => {
-                          const db = await getDatabase();
-                          await exerciseRepo.setExerciseArchived(db, e.id, false);
-                          await load();
-                        })();
+                        void single(`show:${e.id}`, () =>
+                          runAction('show that exercise', async () => {
+                            await exerciseRepo.setExerciseArchived(await getDatabase(), e.id, false);
+                            await load();
+                          })
+                        );
                       }}
                       style={styles.edit}
                       accessibilityRole="button"

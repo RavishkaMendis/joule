@@ -62,4 +62,4 @@ export function isAiConfigured(): boolean {
 
 /** Shared copy for the "no proxy configured" state across all AI screens. */
 export const AI_UNAVAILABLE_MESSAGE =
-  'AI logging needs the Joule proxy: set EXPO_PUBLIC_JOULE_PROXY_URL and EXPO_PUBLIC_JOULE_PROXY_TOKEN in .env, and OPENROUTER_API_KEY on the proxy itself.';
+  'Photo estimates aren’t available in this version of the app. You can still enter your food yourself.';

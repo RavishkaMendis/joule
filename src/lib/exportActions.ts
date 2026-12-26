@@ -1,59 +1,78 @@
 // ═══════════════════════════════════════════════════════════════════════
-// EXPORT/IMPORT UI ACTIONS — PRD §12: "full JSON dump + per-table CSV, via
-// share sheet. Available from day one... The point of this app is
-// escaping a subscription. Don't build a new prison."
-//
-// src/db/export.ts already builds the strings/objects (deliberately, per
-// its own header comment, without touching expo-sharing/expo-file-system
-// — that wiring is explicitly left to "a screens/App concern"). This
-// module is that concern: writes the built JSON/CSV to a cache file, then
-// hands it to the OS share sheet via expo-sharing.
+// EXPORT/IMPORT UI ACTIONS — PRD §12: a full backup file, and every table as
+// CSV, via the share sheet. src/db/export.ts builds the strings; this writes
+// them to the cache folder and hands them to the OS.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { File, Paths } from 'expo-file-system';
+import { Directory, File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
+import { Platform } from 'react-native';
 import type { Database } from '../db/database';
-import { exportFullJson, exportAllCsv, importWeightLogCsv, importDayIntakeCsv, type ImportResult } from '../db/export';
-import { LATEST_SCHEMA_VERSION } from '../db/migrations';
+import { exportAllCsv } from '../db/export';
+import { buildBackupSnapshot, serializeSnapshot, assertFileSize } from './backup/snapshot';
+import { createZip } from './backup/zip';
+import { todayLocalISO } from './localDate';
+import { UserError } from './userError';
 
-async function writeAndShare(filename: string, contents: string, mimeType: string): Promise<void> {
-  const file = new File(Paths.cache, filename);
-  if (file.exists) file.delete();
+/** Shared files live here until they are certainly no longer being read. */
+const EXPORT_DIR_NAME = 'joule-exports';
+
+const exportDir = () => new Directory(Paths.cache, EXPORT_DIR_NAME);
+
+/** Removes anything left from an earlier share. Call on app start. */
+export function clearSharedFiles(): void {
+  try {
+    const dir = exportDir();
+    if (dir.exists) dir.delete();
+  } catch {
+    // The cache folder is the system's to clean up in the end.
+  }
+}
+
+async function writeAndShare(filename: string, contents: string | Uint8Array, mimeType: string): Promise<void> {
+  if (!(await Sharing.isAvailableAsync())) throw new UserError('Sharing isn’t available on this phone.');
+  clearSharedFiles();
+  const dir = exportDir();
+  dir.create({ intermediates: true, idempotent: true });
+  const file = new File(dir, filename);
   file.create();
   file.write(contents);
-
-  const canShare = await Sharing.isAvailableAsync();
-  if (canShare) {
+  try {
     await Sharing.shareAsync(file.uri, { mimeType, dialogTitle: filename });
+  } finally {
+    // On iOS the sheet resolves once the other app has its copy. Android can
+    // resolve while the receiving app is still reading, so there the file is
+    // removed at the next share or app start instead.
+    if (Platform.OS === 'ios') clearSharedFiles();
   }
-  // If sharing isn't available (e.g. some Android emulators), the file
-  // still exists in the cache dir — better than silently failing, though
-  // the user has no direct way to retrieve it without a share sheet.
 }
 
-/** Export everything as a single JSON file, offered via the OS share sheet. */
-export async function exportJsonAndShare(db: Database, timestamp: number = Date.now()): Promise<void> {
-  const data = await exportFullJson(db, LATEST_SCHEMA_VERSION);
-  const filename = `joule-export-${timestamp}.json`;
-  await writeAndShare(filename, JSON.stringify(data, null, 2), 'application/json');
+/** One file that "Restore from a backup file" accepts. */
+export async function exportJsonAndShare(db: Database): Promise<void> {
+  const contents = serializeSnapshot(await buildBackupSnapshot(db));
+  await writeAndShare(`joule-backup-${todayLocalISO()}.json`, contents, 'application/json');
 }
 
-/** Export every table as its own CSV file, sharing them one at a time (the share sheet only takes one URI at a time via shareAsync). */
-export async function exportAllCsvAndShare(db: Database, timestamp: number = Date.now()): Promise<string[]> {
-  const csvByTable = await exportAllCsv(db);
-  const filenames: string[] = [];
-  for (const [table, csv] of Object.entries(csvByTable)) {
-    const filename = `joule-${table}-${timestamp}.csv`;
-    await writeAndShare(filename, csv, 'text/csv');
-    filenames.push(filename);
-  }
-  return filenames;
+/** A zip with one CSV per table. */
+export async function buildCsvZip(db: Database): Promise<Uint8Array> {
+  const encoder = new TextEncoder();
+  // The byte-order mark makes Excel read accented food names properly.
+  return createZip(
+    Object.entries(await exportAllCsv(db)).map(([table, csv]) => ({
+      name: `${table}.csv`,
+      data: encoder.encode(`\uFEFF${csv}`),
+    }))
+  );
 }
 
-export type ImportTarget = 'weight_log' | 'day_intake';
+export async function exportCsvZipAndShare(db: Database): Promise<void> {
+  await writeAndShare(`joule-spreadsheets-${todayLocalISO()}.zip`, await buildCsvZip(db), 'application/zip');
+}
 
-/** Import a CSV file's text content into weight_log or day_intake (PRD §12). */
-export async function importCsvText(db: Database, target: ImportTarget, csvText: string): Promise<ImportResult> {
-  if (target === 'weight_log') return importWeightLogCsv(db, csvText);
-  return importDayIntakeCsv(db, csvText);
+/** The text of a CSV the person picked, or null if they backed out. */
+export async function pickCsvText(): Promise<string | null> {
+  const picked = await File.pickFileAsync({ mimeTypes: ['text/csv', 'text/comma-separated-values', 'text/plain'] });
+  if (picked.canceled) return null;
+  assertFileSize(picked.result.size);
+  return picked.result.text();
 }

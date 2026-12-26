@@ -9,6 +9,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import type { AiRunResult } from '../ai/runs';
+import { isToday, relativeDayLabel } from '../localDate';
 import type { PendingEntry } from '../pendingEntry';
 import type { CaptureJob, CaptureJobInput, CaptureJobKind } from './types';
 
@@ -38,7 +39,7 @@ export function markError(job: CaptureJob, message: string, now: number): Captur
  */
 export function markInterrupted(job: CaptureJob, now: number): CaptureJob {
   if (job.status !== 'processing') return job;
-  return markError(job, "Interrupted — the app closed before this finished analysing. Tap to retry.", now);
+  return markError(job, 'Joule closed before this finished. Try again.', now);
 }
 
 /** error -> processing, for an explicit retry. Bumps `attempts` — this is the one place a retry actually happens. No-op from any other status. */
@@ -75,53 +76,56 @@ export function captureJobKindLabel(kind: CaptureJobKind): string {
  * too, so a job that keeps failing visibly says so.
  */
 export function describeJob(job: CaptureJob): string {
+  // A scan started for another day says so: it will be logged there, not today.
+  const day = isToday(job.date) ? '' : ` \u00b7 ${relativeDayLabel(job.date)}`;
+  return describeStatus(job) + day;
+}
+
+function describeStatus(job: CaptureJob): string {
   switch (job.status) {
     case 'processing':
       return `Reading your ${KIND_LABEL_LOWER[job.input.kind]}…`;
     case 'done':
-      return `${KIND_LABEL[job.input.kind]} ready to confirm`;
+      return `${KIND_LABEL[job.input.kind]} ready to review`;
     case 'error': {
       const attemptNote = job.attempts > 1 ? ` (attempt ${job.attempts})` : '';
-      return `${KIND_LABEL[job.input.kind]} failed${attemptNote} — tap for options`;
+      return `${KIND_LABEL[job.input.kind]} failed${attemptNote}. Tap for options`;
     }
   }
 }
 
 /**
- * Maps a failed `AiRunResult` to the exact user-facing copy each capture
- * screen already showed inline before this queue existed (MealPhotoScreen/
- * LabelScanScreen's own `switch (result.reason)` blocks) — centralised
- * here so a background job surfaces the identical honest message a
- * synchronous failure always has, whichever path the result takes to
- * reach the user (task brief: "the real error, never silently vanishing").
- *
- * ⚠️ 2026-09-29: every string here that named Gemini was rewritten when
- * Google was removed and OpenRouter became the only provider. The copy
- * deliberately does not name the vendor — the owner's mental model is
- * "Joule's AI", not "which company's model answered", and naming one
- * would mean rewriting all of these again the next time the provider
- * changes. The two proxy-specific cases still name the proxy, because
- * that IS the thing the user has to go fix.
+ * The words for a failed `AiRunResult`, used by every capture path. Plain
+ * language only: the technical detail is logged where the error happens
+ * (ai/runs.ts) and never shown.
  */
 export function describeAiFailure(kind: CaptureJobKind, result: Extract<AiRunResult, { ok: false }>): string {
   switch (result.reason) {
     case 'missing_key':
-      return 'AI logging needs the Joule proxy configured. Set EXPO_PUBLIC_JOULE_PROXY_URL and EXPO_PUBLIC_JOULE_PROXY_TOKEN in .env, or enter this manually.';
+      return 'Photo estimates aren\u2019t available in this version of the app. Enter this yourself.';
+    case 'consent_required':
+      return 'Nothing was sent. Allow AI features, then try again.';
     case 'no_items':
       if (kind === 'label_ocr') {
-        return "Couldn't read a plausible nutrition panel from that photo. Try a clearer, well-lit shot of the per-100g column, or enter it manually.";
+        return 'Couldn\u2019t read the nutrition panel. Retake it in good light with the per 100 g column sharp, or enter it yourself.';
       }
-      return "Couldn't identify any food in that photo. Try a clearer shot, add a note describing it, or enter manually.";
+      return 'Couldn\u2019t identify any food in that photo. Try a closer, brighter shot, add a note saying what it is, or enter it yourself.';
     case 'parse_failed':
-      return "The AI response couldn't be understood after a retry. Enter this one manually.";
+      return 'The answer came back garbled twice. Try again, or enter it yourself.';
     case 'network':
-      return `Couldn't reach the AI (${result.detail ?? 'network error'}). Check your connection or enter manually.`;
-    // The two proxy-specific failures below are deliberately NOT folded
-    // into the 'network' copy above (task brief: "don't let it collapse
-    // into a generic network error") — each names a different fix.
+      return 'Couldn\u2019t reach the AI service. Check your connection and try again.';
+    case 'timeout':
+      return 'This is taking too long. Check your connection and try again.';
+    case 'rate_limited':
+      return 'Too many requests right now. Try again in a few minutes.';
+    case 'service':
+      return 'The AI service had a problem. Try again in a few minutes, or enter it yourself.';
+    case 'photo_unreadable':
+      return 'A photo couldn\u2019t be read on this phone. Take it again.';
+    case 'photo_too_large':
+      return 'These photos are too big to send. Try fewer photos.';
     case 'proxy_unauthorized':
-      return "The Joule proxy rejected this device's token. Check EXPO_PUBLIC_JOULE_PROXY_TOKEN, or enter manually.";
     case 'proxy_model_not_permitted':
-      return `The Joule proxy doesn't allow this model yet (${result.detail ?? 'model not permitted'}). Enter manually for now — the proxy's allowlist needs updating.`;
+      return 'Photo estimates aren\u2019t working in this version of the app. Update Joule, or enter it yourself.';
   }
 }

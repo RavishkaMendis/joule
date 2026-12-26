@@ -160,7 +160,7 @@ export function templateTotals(items: Pick<TemplateItemDraft, 'grams' | 'kcal_pe
 /** First problem with a template edit as a plain sentence, or null. A saved meal with no items is not a meal — delete it instead. */
 export function validateTemplateDraft(name: string, items: TemplateItemDraft[]): string | null {
   if (name.trim().length === 0) return 'Give the meal a name.';
-  if (items.length === 0) return 'A meal needs at least one item — delete the meal instead.';
+  if (items.length === 0) return 'A meal needs at least one item. To remove it, delete the meal.';
   for (const item of items) {
     const problem = validateFoodBasis({ ...item });
     if (problem) return `${item.name.trim() || 'An item'}: ${problem}`;

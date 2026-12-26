@@ -111,12 +111,53 @@ describe('meal_photo', () => {
     expect(mockRunMealPhoto).toHaveBeenCalledWith('PREPARED(file:///old.jpg)', { photoMimeType: undefined, textNote: 'toast' });
   });
 
-  it('propagates a failure to read the PHOTO itself', async () => {
+  it('reports an unreadable PHOTO as such, and sends nothing', async () => {
     mockPrepareImageForAi.mockRejectedValue(new Error('decode failed'));
     mockReadFileAsBase64.mockRejectedValue(new Error('photo file gone'));
 
-    await expect(executeCaptureJob({ kind: 'meal_photo', photoUri: 'file:///photo.jpg' })).rejects.toThrow('photo file gone');
+    await expect(executeCaptureJob({ kind: 'meal_photo', photoUri: 'file:///photo.jpg' })).resolves.toEqual({
+      ok: false,
+      reason: 'photo_unreadable',
+    });
     expect(mockRunMealPhoto).not.toHaveBeenCalled();
+  });
+});
+
+describe('what is safe to send', () => {
+  it('shrinks harder when four photos would not fit the request', async () => {
+    mockPrepareImageForAi.mockImplementation(async (_uri: string, opts?: { maxEdge?: number }) => ({
+      base64: 'A'.repeat(opts?.maxEdge ? 500_000 : 1_200_000),
+    }));
+    mockRunMealPhoto.mockResolvedValue(OK_RESULT);
+
+    await executeCaptureJob({ kind: 'meal_photo', photoUri: 'a', photoUris: ['a', 'b', 'c', 'd'] });
+
+    const sent = mockRunMealPhoto.mock.calls[0][0] as string[];
+    expect(sent).toHaveLength(4);
+    expect(sent.join('').length).toBeLessThanOrEqual(3_600_000);
+  });
+
+  it('sends nothing when one of four photos cannot be read', async () => {
+    mockPrepareImageForAi.mockImplementation(async (uri: string) => {
+      if (uri === 'c') throw new Error('gone');
+      return { base64: uri };
+    });
+    mockReadFileAsBase64.mockRejectedValue(new Error('gone'));
+
+    const result = await executeCaptureJob({ kind: 'meal_photo', photoUri: 'a', photoUris: ['a', 'b', 'c', 'd'] });
+
+    expect(result).toEqual({ ok: false, reason: 'photo_unreadable' });
+    expect(mockRunMealPhoto).not.toHaveBeenCalled();
+  });
+
+  it('does not send a HEIC file as a fallback', async () => {
+    mockPrepareImageForAi.mockRejectedValue(new Error('unsupported'));
+    mockReadFileAsBase64.mockResolvedValue('AAAAGGZ0eXBoZWljAAAAAA');
+
+    const result = await executeCaptureJob({ kind: 'label_ocr', photoUri: 'a.heic' });
+
+    expect(result).toEqual({ ok: false, reason: 'photo_unreadable' });
+    expect(mockRunLabelOcr).not.toHaveBeenCalled();
   });
 });
 

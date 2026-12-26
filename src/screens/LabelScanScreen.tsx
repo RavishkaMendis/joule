@@ -45,7 +45,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useEffect, useState } from 'react';
-import { BackHandler, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { BackHandler, Linking, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { CameraView, useCameraPermissions, type CameraCapturedPicture } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
 import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
@@ -58,11 +58,15 @@ import { resolveCaptureDate } from '../lib/dateNav';
 import { computeScanGuideRect, placeGuideInPreview, type GuidePlacement } from '../lib/scanGuide';
 import { getDatabase } from '../lib/db';
 import { ConfirmSheet } from '../components/ConfirmSheet';
+import { useAiConsent } from '../components/AiConsent';
+import { showToast } from '../lib/toast';
+import { useSingleFlight } from '../lib/useSingleFlight';
+import { CaptureCloseButton } from '../components/capture/CaptureCloseButton';
+import { TorchButton } from '../components/capture/TorchButton';
 import type { PendingEntry } from '../lib/pendingEntry';
 import { AI_UNAVAILABLE_MESSAGE, isAiConfigured } from '../lib/ai/transport';
 import { dismissJob, submitJob, useCaptureJob, useWatchCaptureJob, type CaptureJobInput } from '../lib/captureJobs';
 import {
-  resetAfterConfirm,
   toCamera,
   toConfirming,
   toError,
@@ -114,6 +118,10 @@ export function LabelScanScreen() {
   const [confirmEntries, setConfirmEntries] = useState<PendingEntry[]>([]);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const activeJob = useCaptureJob(activeJobId);
+  const { ensureConsent, consentSheet } = useAiConsent();
+  const singleFlight = useSingleFlight();
+  const [notice, setNotice] = useState<string>();
+  const [torch, setTorch] = useState(false);
   useWatchCaptureJob(activeJobId);
 
   const finishActiveJob = useCallback(async () => {
@@ -158,10 +166,11 @@ export function LabelScanScreen() {
     navigation.navigate('FoodEntry', { date });
   }, [navigation, date]);
 
-  const resetToCamera = useCallback(() => {
-    void finishActiveJob();
-    setPhase(resetAfterConfirm());
-  }, [finishActiveJob]);
+  // Closing the confirm sheet keeps the finished scan on Today.
+  const keepForLater = useCallback(() => {
+    navigation.goBack();
+    showToast('Kept on Today, ready to review');
+  }, [navigation]);
   const cancelScan = useCallback(() => {
     void finishActiveJob();
     setPhase(toCamera());
@@ -177,16 +186,20 @@ export function LabelScanScreen() {
 
   const processPhoto = useCallback(
     async (photo: CapturedPhoto, guide?: GuidePlacement) => {
-      setPhase(toProcessingDraft(photo));
+      if (!(await ensureConsent())) {
+        setNotice('Nothing was sent. Allow AI features to read labels.');
+        return;
+      }
       const db = await getDatabase();
+      setNotice(undefined);
+      setPhase(toProcessingDraft(photo));
       const input: CaptureJobInput = { kind: 'label_ocr', photoUri: photo.uri, ...(guide ? { guide } : {}) };
-      const job = submitJob(db, date, input);
-      setActiveJobId(job.id);
+      setActiveJobId(submitJob(db, date, input).id);
     },
-    [date]
+    [date, ensureConsent]
   );
 
-  const handleCapture = useCallback(async () => {
+  const handleCapture = useCallback(() => singleFlight('photo', async () => {
     if (!cameraRef) return;
     try {
       // No base64 — the job runner crops and downsizes from the file.
@@ -197,22 +210,27 @@ export function LabelScanScreen() {
       // full frame if it cannot be done reliably.
       const guide = previewSize ? placeGuideInPreview(previewSize.width, previewSize.height, scanGuide) : undefined;
       await processPhoto({ uri: photo.uri }, guide);
-    } catch {
-      // Capture failed transiently — stay put so the user can just try
-      // the shutter again rather than bouncing to an error screen.
+    } catch (err) {
+      console.error('[LabelScan] capture failed', err);
+      showToast('Couldn\u2019t take the photo. Try again.');
     }
-  }, [cameraRef, processPhoto, previewSize, scanGuide]);
+  }), [cameraRef, processPhoto, previewSize, scanGuide, singleFlight]);
 
-  const handlePickFromGallery = useCallback(async () => {
-    // A gallery pick was not framed against the guide, so it is never cropped
-    // — only downsized by the runner.
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      quality: 0.7,
-    });
-    if (result.canceled || result.assets.length === 0) return;
-    await processPhoto({ uri: result.assets[0].uri });
-  }, [processPhoto]);
+  const handlePickFromGallery = useCallback(() => singleFlight('photo', async () => {
+    // A gallery pick was not framed against the guide, so it is never cropped,
+    // only downsized by the runner.
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        quality: 0.7,
+      });
+      if (result.canceled || result.assets.length === 0) return;
+      await processPhoto({ uri: result.assets[0].uri });
+    } catch (err) {
+      console.error('[LabelScan] gallery failed', err);
+      showToast('Couldn\u2019t open your photos. Try again.');
+    }
+  }), [processPhoto, singleFlight]);
 
   if (!isAiConfigured()) {
     return (
@@ -233,7 +251,7 @@ export function LabelScanScreen() {
           await finishActiveJob();
           navigation.goBack();
         }}
-        onCancel={resetToCamera}
+        onCancel={keepForLater}
         fallbackAction={undefined}
       />
     );
@@ -242,7 +260,7 @@ export function LabelScanScreen() {
   if (phase.phase === 'error') {
     return (
       <CaptureStatusScreen
-        title="Couldn't read that label"
+        title="Couldn't get the figures"
         message={phase.message}
         actions={[
           { label: 'Try again', onPress: retryAfterError },
@@ -263,7 +281,7 @@ export function LabelScanScreen() {
     return (
       <ProcessingOverlay
         photo={phase.draft.photo}
-        stages={['Reading the panel…', 'Checking kcal vs kJ…']}
+        stages={['Reading the label…', 'Checking the numbers…']}
         onCancel={cancelScan}
         onLeaveInBackground={leaveScanInBackground}
       />
@@ -276,19 +294,25 @@ export function LabelScanScreen() {
 
   if (!permission.granted) {
     return (
-      <CaptureStatusScreen
-        title="Camera access needed"
-        message={
-          permission.canAskAgain
-            ? 'Joule needs the camera to photograph nutrition labels.'
-            : 'Camera permission was denied. You can still log this food manually, or pick a photo from your gallery.'
-        }
-        actions={[
-          ...(permission.canAskAgain ? [{ label: 'Grant camera access', onPress: () => void requestPermission() }] : []),
-          { label: 'Pick from gallery instead', onPress: () => void handlePickFromGallery(), variant: 'secondary' as const },
-          { label: 'Enter manually instead', onPress: goToManualEntry, variant: 'secondary' as const },
-        ]}
-      />
+      <>
+        <CaptureStatusScreen
+          title="Camera access needed"
+          message={
+            notice ??
+            (permission.canAskAgain
+              ? 'Joule needs the camera to photograph nutrition labels.'
+              : 'Camera access is off for Joule. Turn it on in your phone settings, pick a photo from your gallery, or enter the food yourself.')
+          }
+          actions={[
+            permission.canAskAgain
+              ? { label: 'Allow camera access', onPress: () => void requestPermission() }
+              : { label: 'Open settings', onPress: () => void Linking.openSettings() },
+            { label: 'Pick from gallery instead', onPress: () => void handlePickFromGallery(), variant: 'secondary' as const },
+            { label: 'Enter manually instead', onPress: goToManualEntry, variant: 'secondary' as const },
+          ]}
+        />
+        {consentSheet}
+      </>
     );
   }
 
@@ -306,7 +330,8 @@ export function LabelScanScreen() {
         setPreviewSize((prev) => (prev && prev.width === width && prev.height === height ? prev : { width, height }));
       }}
     >
-      <CameraView style={StyleSheet.absoluteFill} facing="back" ref={setCameraRef} />
+      <CameraView style={StyleSheet.absoluteFill} facing="back" ref={setCameraRef} enableTorch={torch} />
+      <CaptureCloseButton />
       <View style={styles.overlay}>
         <View style={[styles.scrimBand, { paddingTop: insets.top + spacing.lg }]}>
           <CaptureDateBanner date={date} />
@@ -319,7 +344,7 @@ export function LabelScanScreen() {
         </View>
 
         <View style={[styles.scrimBand, { paddingBottom: insets.bottom + spacing.lg }]}>
-          <CaptureHint>Fit the panel inside the box — we crop to it</CaptureHint>
+          <CaptureHint>{notice ?? 'Fit the panel inside the box. Only the box is sent.'}</CaptureHint>
 
           <View style={styles.spacer} />
 
@@ -327,9 +352,11 @@ export function LabelScanScreen() {
             onShutterPress={() => void handleCapture()}
             onGalleryPress={() => void handlePickFromGallery()}
             onManualEntryPress={goToManualEntry}
+            leadingAccessory={<TorchButton on={torch} onToggle={() => setTorch((v) => !v)} />}
           />
         </View>
       </View>
+      {consentSheet}
     </View>
   );
 }

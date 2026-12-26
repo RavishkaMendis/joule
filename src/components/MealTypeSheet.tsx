@@ -32,9 +32,14 @@ type Props = {
 export function MealTypeSheet({ visible, subjectLabel, currentMealType, onSelect, onClose }: Props) {
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Close">
-        {/* Inner press swallows taps so they don't dismiss the sheet. */}
-        <Pressable style={styles.sheet} onPress={() => {}}>
+      <View style={styles.backdrop}>
+        <Pressable
+          style={StyleSheet.absoluteFill}
+          onPress={onClose}
+          accessibilityRole="button"
+          accessibilityLabel="Close"
+        />
+        <View style={styles.sheet} accessibilityViewIsModal>
           <View style={styles.grabber} />
           <Text style={styles.title} numberOfLines={1}>
             {subjectLabel}
@@ -61,8 +66,8 @@ export function MealTypeSheet({ visible, subjectLabel, currentMealType, onSelect
               </Pressable>
             );
           })}
-        </Pressable>
-      </Pressable>
+        </View>
+      </View>
     </Modal>
   );
 }

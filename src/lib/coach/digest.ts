@@ -32,6 +32,7 @@ import type { DayIntake, TDEEResult, UserProfile, WeightLog } from '../../engine
 import type { ExerciseCategory } from '../../db/types';
 import { NUTRIENTS, type NutrientId } from '../nutrients';
 import { filterIntakeForEngine } from '../engineInput';
+import { expectedWeeklyChangeKg } from '../goalRate';
 import { estimateOneRepMax } from '../training/oneRepMax';
 import { detectSessionPRs, type Performance } from '../training/records';
 
@@ -84,6 +85,8 @@ export type CoachDigestInput = {
   profile: UserProfile | null;
   /** Result of `computeTDEE(filterIntakeForEngine(...), weights, profile)`; null when it could not be run. */
   tdee: TDEEResult | null;
+  /** Set when the stored height, birth year or weight can't be right; no burn figure is computed then. */
+  detailsProblem?: string | null;
   /** The targets actually in effect (the manual override when one is live). */
   effectiveTargets: DigestTargets | null;
   targetsAreManual: boolean;
@@ -123,18 +126,27 @@ function profileSection(input: CoachDigestInput): string[] {
   const p = input.profile;
   if (!p) return ['PROFILE', '- No profile on file yet.'];
   const age = Number(input.todayISO.slice(0, 4)) - p.birth_year;
+  const change = expectedWeeklyChangeKg(p.goal, p.rate_kg_per_week);
   const goal =
-    p.goal === 'maintain'
-      ? 'maintain weight'
-      : `${p.goal === 'cut' ? 'lose' : 'gain'} about ${r1(Math.abs(p.rate_kg_per_week))} kg/week`;
+    p.goal === 'maintain' ? 'maintain weight' : `${p.goal === 'cut' ? 'lose' : 'gain'} about ${r1(Math.abs(change))} kg/week`;
   const lines = ['PROFILE', `- ${age} y, ${p.sex}, ${r0(p.height_cm)} cm. Goal: ${goal}. Starting activity level: ${p.activity_seed.replace('_', ' ')}.`];
+  // Only the birth year is known, so the real age may be one less.
+  if (age <= 18) lines.push('- May be under 18 (age is from birth year only): apply the under-18 rule.');
   if (p.protein_override !== null) lines.push(`- Protein target was set by the user: ${r0(p.protein_override)} g/day.`);
   return lines;
 }
 
 function engineSection(input: CoachDigestInput): string[] {
   const t = input.tdee;
+  if (input.detailsProblem) return ['ENGINE', '- No TDEE figure: see DATA GAPS.'];
   if (!t) return ['ENGINE', '- No TDEE estimate yet (needs logged intake and weigh-ins).'];
+  // With nothing logged the number is a formula guess; never call it measured.
+  if (t.loggedDaysInWindow === 0) {
+    return [
+      'ENGINE (FIRST ESTIMATE only, from height, weight, age and activity: nothing has been measured from their data yet)',
+      `- TDEE about ${r0(t.tdee)} kcal/day, range ${r0(t.confidenceLow)}–${r0(t.confidenceHigh)}.`,
+    ];
+  }
   return [
     'ENGINE (TDEE is MEASURED from logged intake vs the smoothed weight trend; exercise is already inside it)',
     `- TDEE ${r0(t.tdee)} kcal/day, range ${r0(t.confidenceLow)}–${r0(t.confidenceHigh)}. Data quality: ${t.dataQuality}.`,
@@ -548,7 +560,11 @@ function dataGapsSection(input: CoachDigestInput, intake: IntakeSummary, hasMicr
   else if (!hasMicrosSection) gaps.push('No micronutrient data in the last 7 days (nothing logged with micronutrients).');
   else gaps.push('Micronutrient figures only cover entries that had data; foods without it are unknown, not zero.');
 
-  if (!input.tdee) gaps.push('TDEE cannot be estimated yet.');
+  if (input.detailsProblem) {
+    gaps.push(
+      `The user's details need checking in Settings → Your details (${input.detailsProblem}) Do not state a daily burn or calorie advice until they are fixed.`
+    );
+  } else if (!input.tdee) gaps.push('TDEE cannot be estimated yet.');
   else if (input.tdee.dataQuality !== 'stable') gaps.push(`TDEE estimate is still ${input.tdee.dataQuality}; the range is wide.`);
 
   if (input.photos && input.photos.count > 0) {

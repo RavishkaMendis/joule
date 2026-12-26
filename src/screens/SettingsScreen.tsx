@@ -4,9 +4,10 @@
 // that used to sit under each heading live on the destination screens now.
 //
 //   You       Your details · Daily targets
-//   Logging   Saved foods & meals · Supplements · Dish & vessel weights
-//   Data      Backup & export · Data health · Wearable data (Zepp)
-//   App       Weigh-in reminder (inline switch) · How TDEE works
+//   Logging   Saved foods & meals · Supplements · Containers
+//   Data      Backup & export · Check my entries · Watch data (Zepp)
+//   App       Weigh-in reminder (inline switch) · How daily burn works ·
+//             Privacy & safety · About
 //
 // The weigh-in reminder is the only row that is not a navigation row: a
 // switch (plus a time stepper row when it is on) reads better inline than
@@ -37,6 +38,10 @@ import {
   type ReminderState,
 } from '../lib/notifications/reminderActions';
 import { shiftTime, formatTime12h } from '../lib/notifications/weighInReminder';
+import { describeBackupHealth, getBackupHealth } from '../lib/backup/backupLocation';
+import { recordError } from '../lib/errorLog';
+import { runAction } from '../lib/runAction';
+import { useSingleFlight } from '../lib/useSingleFlight';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'Settings'>;
 type IconName = keyof typeof Ionicons.glyphMap;
@@ -64,51 +69,55 @@ export function SettingsScreen() {
   const [busy, setBusy] = useState(false);
   const [reminderState, setReminderState] = useState<ReminderState | null>(null);
 
-  const refreshReminderState = useCallback(() => {
+  const [backupLine, setBackupLine] = useState<string | undefined>(undefined);
+  const singleFlight = useSingleFlight();
+
+  const refresh = useCallback(() => {
     void (async () => {
-      const db = await getDatabase();
-      setReminderState(await getReminderState(db));
+      try {
+        const db = await getDatabase();
+        setReminderState(await getReminderState(db));
+        setBackupLine(describeBackupHealth(await getBackupHealth(db)));
+      } catch (e) {
+        recordError('settings', e);
+      }
     })();
   }, []);
-  useFocusEffect(refreshReminderState);
+  useFocusEffect(refresh);
 
-  const handleToggleReminder = async (next: boolean) => {
-    if (!reminderState) return;
-    setBusy(true);
-    try {
-      const db = await getDatabase();
-      if (next) {
-        const result = await enableReminder(db, reminderState.hour, reminderState.minute);
-        if (result.permission !== 'granted') {
-          Alert.alert(
-            'Notifications are off',
-            'Joule needs notification permission to send the morning reminder. You can turn it on in system settings.',
-            [
-              { text: 'Not now', style: 'cancel' },
-              { text: 'Open settings', onPress: () => void Linking.openSettings() },
-            ]
-          );
-        }
-      } else {
-        await disableReminder(db);
-      }
-      setReminderState(await getReminderState(db));
-    } finally {
+  const changeReminder = (work: () => Promise<void>) =>
+    void singleFlight('reminder', async () => {
+      setBusy(true);
+      await runAction('change the reminder', work);
+      refresh();
       setBusy(false);
-    }
+    });
+
+  const handleToggleReminder = (next: boolean) => {
+    if (!reminderState) return;
+    changeReminder(async () => {
+      const db = await getDatabase();
+      if (!next) return disableReminder(db);
+      const result = await enableReminder(db, reminderState.hour, reminderState.minute);
+      if (result.permission !== 'granted') {
+        Alert.alert(
+          'Notifications are off',
+          'To get the morning reminder, turn on notifications for Joule in your phone’s settings.',
+          [
+            { text: 'Not now', style: 'cancel' },
+            { text: 'Open settings', onPress: () => void Linking.openSettings() },
+          ]
+        );
+      }
+    });
   };
 
-  const handleShiftReminderTime = async (deltaMinutes: number) => {
+  const handleShiftReminderTime = (deltaMinutes: number) => {
     if (!reminderState) return;
-    setBusy(true);
-    try {
-      const db = await getDatabase();
+    changeReminder(async () => {
       const { hour, minute } = shiftTime(reminderState.hour, reminderState.minute, deltaMinutes);
-      await updateReminderTime(db, hour, minute);
-      setReminderState(await getReminderState(db));
-    } finally {
-      setBusy(false);
-    }
+      await updateReminderTime(await getDatabase(), hour, minute);
+    });
   };
 
   const reminderEffectivelyOn = reminderState?.enabled === true && reminderState.permission === 'granted';
@@ -151,7 +160,7 @@ export function SettingsScreen() {
           />
           <ListRow
             left={<RowIcon name="restaurant-outline" />}
-            title="Dish & vessel weights"
+            title="Containers"
             subtitle="Empty weights, subtracted for you"
             onPress={() => navigation.navigate('Vessels')}
           />
@@ -161,21 +170,21 @@ export function SettingsScreen() {
           <ListRow
             left={<RowIcon name="cloud-upload-outline" />}
             title="Backup & export"
-            subtitle="Back up, restore, export, import"
+            subtitle={backupLine}
             onPress={() => navigation.navigate('Backup')}
             divider
           />
           <ListRow
             left={<RowIcon name="pulse-outline" />}
-            title="Data health"
-            subtitle="Check entries that don't add up"
+            title="Check my entries"
+            subtitle="Find numbers that don’t add up"
             onPress={() => navigation.navigate('DataHealth')}
             divider
           />
           <ListRow
             left={<RowIcon name="watch-outline" />}
-            title="Wearable data (Zepp)"
-            subtitle="Reference only, never used for targets"
+            title="Watch data (Zepp)"
+            subtitle="For comparison only"
             onPress={() => navigation.navigate('ZeppImport')}
           />
         </Group>
@@ -186,15 +195,15 @@ export function SettingsScreen() {
             title="Weigh-in reminder"
             subtitle={
               reminderNeedsPermission
-                ? 'Notifications are off for Joule in system settings'
+                ? 'Notifications are off for Joule in your phone’s settings'
                 : reminderEffectivelyOn && reminderState
                   ? `Every morning at ${formatTime12h(reminderState.hour, reminderState.minute)}`
-                  : 'A morning nudge, skipped once today is logged'
+                  : 'A morning reminder, unless you’ve already weighed in'
             }
             right={
               <Switch
                 value={reminderEffectivelyOn}
-                onValueChange={(next) => void handleToggleReminder(next)}
+                onValueChange={handleToggleReminder}
                 disabled={busy || !reminderState}
                 trackColor={{ false: colors.borderStrong, true: colors.accent }}
                 thumbColor={colors.text}
@@ -206,19 +215,19 @@ export function SettingsScreen() {
           {reminderState?.enabled ? (
             <View style={styles.timeRow}>
               <Button
-                label="−15m"
+                label="−15 min"
                 variant="secondary"
                 size="sm"
-                onPress={() => void handleShiftReminderTime(-15)}
+                onPress={() => handleShiftReminderTime(-15)}
                 disabled={busy}
                 accessibilityHint="Makes the reminder 15 minutes earlier"
               />
               <Text style={[type.figureSm, styles.timeValue]}>{formatTime12h(reminderState.hour, reminderState.minute)}</Text>
               <Button
-                label="+15m"
+                label="+15 min"
                 variant="secondary"
                 size="sm"
-                onPress={() => void handleShiftReminderTime(15)}
+                onPress={() => handleShiftReminderTime(15)}
                 disabled={busy}
                 accessibilityHint="Makes the reminder 15 minutes later"
               />
@@ -231,9 +240,23 @@ export function SettingsScreen() {
           ) : null}
           <ListRow
             left={<RowIcon name="help-circle-outline" />}
-            title="How TDEE works"
+            title="How daily burn works"
             subtitle="Why the number is a range"
             onPress={() => navigation.navigate('TdeeExplainer')}
+            divider
+          />
+          <ListRow
+            left={<RowIcon name="lock-closed-outline" />}
+            title="Privacy & safety"
+            subtitle="Your data, AI, delete everything"
+            onPress={() => navigation.navigate('Privacy')}
+            divider
+          />
+          <ListRow
+            left={<RowIcon name="information-circle-outline" />}
+            title="About"
+            subtitle="Version, report a problem, credits"
+            onPress={() => navigation.navigate('About')}
           />
         </Group>
       </ScrollView>

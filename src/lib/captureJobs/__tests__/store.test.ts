@@ -26,7 +26,7 @@ jest.mock('../notify', () => ({
   getColdStartCaptureJobId: (...args: unknown[]) => mockGetColdStartCaptureJobId(...args),
 }));
 
-import { dismissJob, getJob, getSnapshot, initCaptureJobsRuntime, resetCaptureJobsStoreForTesting, retryJob, submitJob, subscribe, watchJob } from '../store';
+import { JOB_KEEP_MS, dismissJob, getJob, getSnapshot, initCaptureJobsRuntime, resetCaptureJobsStoreForTesting, restoreJob, retryJob, submitJob, subscribe, watchJob } from '../store';
 import { listJobs, resetCaptureJobsPersistenceForTesting } from '../persistence';
 import type { CaptureJobInput } from '../types';
 
@@ -79,13 +79,13 @@ describe('submitJob', () => {
     expect(row.status).toBe('done');
   });
 
-  it('transitions to error with the real failure reason, never a generic message', async () => {
+  it('transitions to error with a plain-words reason, not the raw detail', async () => {
     mockExecuteCaptureJob.mockResolvedValue({ ok: false, reason: 'network', detail: 'HTTP 500' });
     const job = submitJob(db, '2026-09-05', MEAL_PHOTO_INPUT);
     await flush();
 
     expect(getJob(job.id)?.status).toBe('error');
-    expect(getJob(job.id)?.errorMessage).toContain('HTTP 500');
+    expect(getJob(job.id)?.errorMessage).toBe('Couldn\u2019t reach the AI service. Check your connection and try again.');
   });
 
   it('never writes food_entry-shaped state itself — settling only ever produces PendingEntry[] on the job, nothing is auto-saved', async () => {
@@ -252,8 +252,8 @@ describe('initCaptureJobsRuntime — surviving an app kill mid-flight', () => {
       date: '2026-09-04',
       input: MEAL_PHOTO_INPUT,
       status: 'processing',
-      createdAt: 1,
-      updatedAt: 1,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
       attempts: 1,
     });
 
@@ -261,7 +261,7 @@ describe('initCaptureJobsRuntime — surviving an app kill mid-flight', () => {
     await flush();
 
     expect(getJob('stale_job')?.status).toBe('error');
-    expect(getJob('stale_job')?.errorMessage).toMatch(/retry/i);
+    expect(getJob('stale_job')?.errorMessage).toMatch(/try again/i);
     const [row] = await listJobs(db);
     expect(row.status).toBe('error');
     unsubscribe();
@@ -275,8 +275,8 @@ describe('initCaptureJobsRuntime — surviving an app kill mid-flight', () => {
       input: MEAL_PHOTO_INPUT,
       status: 'done',
       entries: [],
-      createdAt: 1,
-      updatedAt: 1,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
       attempts: 1,
     });
 
@@ -295,8 +295,8 @@ describe('initCaptureJobsRuntime — surviving an app kill mid-flight', () => {
       input: MEAL_PHOTO_INPUT,
       status: 'done',
       entries: [],
-      createdAt: 1,
-      updatedAt: 1,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
       attempts: 1,
     });
     mockGetColdStartCaptureJobId.mockReturnValue('tapped_job');
@@ -320,5 +320,56 @@ describe('initCaptureJobsRuntime — surviving an app kill mid-flight', () => {
     initCaptureJobsRuntime(db, onOpenJob);
     capturedHandler('some_job');
     expect(onOpenJob).toHaveBeenCalledWith('some_job');
+  });
+});
+
+describe('tidying up and undo', () => {
+  it('drops a finished scan nobody came back to after a week', async () => {
+    const { upsertJob } = jest.requireActual('../persistence');
+    const old = Date.now() - JOB_KEEP_MS - 1000;
+    await upsertJob(db, {
+      id: 'forgotten',
+      date: '2026-09-04',
+      input: MEAL_PHOTO_INPUT,
+      status: 'done',
+      entries: [],
+      createdAt: old,
+      updatedAt: old,
+      attempts: 1,
+    });
+
+    const unsubscribe = initCaptureJobsRuntime(db, jest.fn());
+    await flush();
+
+    expect(getSnapshot()).toHaveLength(0);
+    expect(await listJobs(db)).toHaveLength(0);
+    unsubscribe();
+  });
+
+  it('puts a discarded scan back, result and all', async () => {
+    mockExecuteCaptureJob.mockResolvedValue({ ok: true, entries: [], rejectedCount: 0 });
+    const { id } = submitJob(db, '2026-09-05', MEAL_PHOTO_INPUT);
+    await flush();
+    const done = getJob(id)!;
+
+    dismissJob(db, id);
+    restoreJob(db, done);
+    await flush();
+
+    expect(getJob(id)).toEqual(done);
+    expect((await listJobs(db)).map((j) => j.id)).toEqual([id]);
+  });
+
+  it('brings back a discarded scan that finished while discarded as retryable, not stuck', async () => {
+    let finish: (v: unknown) => void = () => {};
+    mockExecuteCaptureJob.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    const job = submitJob(db, '2026-09-05', MEAL_PHOTO_INPUT);
+    dismissJob(db, job.id);
+    finish({ ok: true, entries: [], rejectedCount: 0 });
+    await flush();
+
+    restoreJob(db, job);
+
+    expect(getJob(job.id)?.status).toBe('error');
   });
 });

@@ -35,32 +35,35 @@ export async function createTemplate(
   args: { id: string; name: string; items: NewTemplateItem[] },
   createdAt: number = Date.now()
 ): Promise<MealTemplateRow> {
-  await db.runAsync(
-    'INSERT INTO meal_template (id, name, created_at, use_count, last_used) VALUES (?, ?, ?, 0, NULL)',
-    [args.id, args.name, createdAt]
-  );
-
-  for (let i = 0; i < args.items.length; i++) {
-    const item = args.items[i];
+  // One transaction: a failure part-way must not leave a meal with half its items.
+  await inTransaction(db, async () => {
     await db.runAsync(
-      `INSERT INTO template_item
-         (id, meal_template_id, order_index, name, grams, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g, confidence, source)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        item.id,
-        args.id,
-        i,
-        item.name,
-        item.grams,
-        item.kcal_per_100g,
-        item.protein_per_100g,
-        item.carbs_per_100g,
-        item.fat_per_100g,
-        item.confidence ?? null,
-        item.source ?? null,
-      ]
+      'INSERT INTO meal_template (id, name, created_at, use_count, last_used) VALUES (?, ?, ?, 0, NULL)',
+      [args.id, args.name, createdAt]
     );
-  }
+
+    for (let i = 0; i < args.items.length; i++) {
+      const item = args.items[i];
+      await db.runAsync(
+        `INSERT INTO template_item
+           (id, meal_template_id, order_index, name, grams, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g, confidence, source)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          item.id,
+          args.id,
+          i,
+          item.name,
+          item.grams,
+          item.kcal_per_100g,
+          item.protein_per_100g,
+          item.carbs_per_100g,
+          item.fat_per_100g,
+          item.confidence ?? null,
+          item.source ?? null,
+        ]
+      );
+    }
+  });
 
   const row = await getTemplate(db, args.id);
   if (!row) throw new Error(`createTemplate: failed to read back meal_template ${args.id}`);

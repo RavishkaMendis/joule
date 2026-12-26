@@ -8,13 +8,15 @@
 // with no completed sets never gets here (the session screen offers
 // "Discard workout" instead).
 //
+// Every edit here is saved as it's made (and on leaving), not only by Done.
+//
 // Start time and duration are editable here (a workout logged late, a phone
 // left running). The duration is stored as `ended_at`; one that was never
 // known reads "Not set" instead of a guess. "Save as routine" turns what was
 // just done into a reusable list of exercises (supersets included).
 // ═══════════════════════════════════════════════════════════════════════
 
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { KeyboardAvoidingView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -26,7 +28,10 @@ import * as haptics from '../lib/haptics';
 import { Button, Card, SectionHeader, StatNumber } from '../components/ui';
 import { WhenEditor } from '../components/workout/WhenEditor';
 import { getDatabase } from '../lib/db';
-import { todayLocalISO } from '../lib/localDate';
+import { useToday } from '../lib/useToday';
+import { runAction } from '../lib/runAction';
+import { useSingleFlight } from '../lib/useSingleFlight';
+import { formatNumber } from '../lib/format';
 import * as workoutRepo from '../db/repositories/workoutRepo';
 import * as workoutSessionRepo from '../db/repositories/workoutSessionRepo';
 import * as routineRepo from '../db/repositories/routineRepo';
@@ -36,16 +41,20 @@ import { detectSessionPRs, type SessionPR } from '../lib/training/records';
 import { formatDuration, prLabel } from '../lib/training/finishSummary';
 import { defaultSessionTitle, formatSessionDate } from '../lib/training/sessionTitle';
 import { combineDateAndTime, initialDuration, minutesOfDay, shiftClock, shiftDuration } from '../lib/training/sessionTime';
-import type { ExerciseCategory } from '../db/types';
+import type { ExerciseCategory, ExerciseType } from '../db/types';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'WorkoutSummary'>;
 type Route = RouteProp<RootStackParamList, 'WorkoutSummary'>;
 
-type ExercisePRs = { exerciseId: string; name: string; prs: SessionPR[] };
+type ExercisePRs = { exerciseId: string; name: string; type: ExerciseType; prs: SessionPR[] };
+type Fields = { name: string; note: string; startMinutes: number; duration: number | null };
 
 export function WorkoutSummaryScreen() {
   const navigation = useNavigation<Nav>();
   const { sessionId, endedAt } = useRoute<Route>().params;
+  const single = useSingleFlight();
+  const today = useToday();
+  const [missing, setMissing] = useState(false);
   const [view, setView] = useState<SessionView | null>(null);
   const [prs, setPrs] = useState<ExercisePRs[]>([]);
   const [name, setName] = useState('');
@@ -59,10 +68,48 @@ export function WorkoutSummaryScreen() {
   /** The editable fields are initialised once; later focus reloads must not overwrite edits. */
   const initialised = useRef(false);
 
-  const load = useCallback(async () => {
+  /** What's typed and not yet written, and the day it belongs to. */
+  const unsaved = useRef(false);
+  const fields = useRef<Fields>({ name: '', note: '', startMinutes: 0, duration: null });
+  fields.current = { name, note, startMinutes, duration };
+  const date = useRef<string | null>(null);
+
+  const persist = useCallback(async () => {
+    if (!unsaved.current || date.current === null) return true;
+    unsaved.current = false;
+    const f = fields.current;
+    const day = date.current;
+    const ok = await runAction('save this workout', async () => {
+      const db = await getDatabase();
+      if (!(await workoutRepo.getSession(db, sessionId))) return;
+      const startedAt = combineDateAndTime(day, f.startMinutes);
+      await workoutRepo.updateSession(db, sessionId, {
+        name: f.name.trim().length > 0 ? f.name.trim() : null,
+        notes: f.note.trim().length > 0 ? f.note.trim() : null,
+        started_at: startedAt,
+        // End equal to start = finished, duration unknown.
+        ended_at: startedAt + (f.duration ?? 0) * 60000,
+      });
+    });
+    if (!ok) unsaved.current = true;
+    return ok;
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (!unsaved.current) return;
+    const t = setTimeout(() => void persist(), 400);
+    return () => clearTimeout(t);
+  }, [name, note, startMinutes, duration, persist]);
+  useEffect(() => () => void persist(), [persist]);
+
+  const read = useCallback(async () => {
     const db = await getDatabase();
     const v = await loadSessionView(db, sessionId);
-    if (!v) return;
+    if (!v) {
+      setMissing(true);
+      return;
+    }
+    date.current = v.session.date;
     setView(v);
     if (!initialised.current) {
       initialised.current = true;
@@ -84,10 +131,14 @@ export function WorkoutSummaryScreen() {
       if (slot.sets.length === 0) continue;
       const perfs = await workoutSessionRepo.getExercisePerformances(db, slot.exercise.id);
       const list = detectSessionPRs(perfs, sessionId);
-      if (list.length > 0) found.push({ exerciseId: slot.exercise.id, name: slot.exercise.name, prs: list });
+      if (list.length > 0) found.push({ exerciseId: slot.exercise.id, name: slot.exercise.name, type: slot.exercise.exercise_type, prs: list });
     }
     setPrs(found);
   }, [sessionId, endedAt]);
+
+  const load = useCallback(async () => {
+    await runAction('open this workout', read);
+  }, [read]);
 
   useFocusEffect(
     useCallback(() => {
@@ -95,6 +146,14 @@ export function WorkoutSummaryScreen() {
     }, [load])
   );
 
+  if (missing) {
+    return (
+      <View style={[styles.screen, styles.missing]}>
+        <Text style={styles.muted}>This workout is no longer here. It may have been deleted.</Text>
+        <Button label="Go back" variant="secondary" onPress={() => navigation.goBack()} />
+      </View>
+    );
+  }
   if (!view) return <View style={styles.screen} />;
   const { session, slots } = view;
 
@@ -116,18 +175,20 @@ export function WorkoutSummaryScreen() {
   }
   const defaultTitle = defaultSessionTitle(setsByCategory, session.started_at);
 
-  const done = async () => {
-    const db = await getDatabase();
-    const startedAt = combineDateAndTime(session.date, startMinutes);
-    await workoutRepo.updateSession(db, sessionId, {
-      name: name.trim().length > 0 ? name.trim() : null,
-      notes: note.trim().length > 0 ? note.trim() : null,
-      started_at: startedAt,
-      ...(duration !== null ? { ended_at: startedAt + duration * 60000 } : {}),
+  /** Every editor goes through here, so nothing typed is left unsaved. */
+  const edited =
+    <T,>(set: (value: T) => void) =>
+    (value: T) => {
+      unsaved.current = true;
+      set(value);
+    };
+
+  const done = () =>
+    void single('done', async () => {
+      if (!(await persist())) return;
+      haptics.success();
+      navigation.popToTop();
     });
-    haptics.success();
-    navigation.popToTop();
-  };
 
   const openRoutine = () => {
     setRoutineName(name.trim() || defaultTitle);
@@ -135,22 +196,24 @@ export function WorkoutSummaryScreen() {
     setRoutineOpen(true);
   };
 
-  const saveRoutine = async () => {
-    const trimmed = routineName.trim();
-    if (trimmed.length === 0) {
-      setRoutineError('Give the routine a name.');
-      return;
-    }
-    const db = await getDatabase();
-    const saved = await routineRepo.saveRoutineFromSession(db, sessionId, trimmed);
-    if (!saved) {
-      setRoutineError('This workout has no exercises to save.');
-      return;
-    }
-    haptics.success();
-    setRoutineOpen(false);
-    setRoutineSaved(saved.name);
-  };
+  const saveRoutine = () =>
+    void single('routine', async () => {
+      const trimmed = routineName.trim();
+      if (trimmed.length === 0) {
+        setRoutineError('Give the routine a name.');
+        return;
+      }
+      await runAction('save this routine', async () => {
+        const saved = await routineRepo.saveRoutineFromSession(await getDatabase(), sessionId, trimmed);
+        if (!saved) {
+          setRoutineError('This workout has no exercises to save.');
+          return;
+        }
+        haptics.success();
+        setRoutineOpen(false);
+        setRoutineSaved(saved.name);
+      });
+    });
 
   return (
     <KeyboardAvoidingView style={styles.screen} behavior={SCREEN_KEYBOARD_BEHAVIOR}>
@@ -159,7 +222,8 @@ export function WorkoutSummaryScreen() {
           <TextInput
             style={styles.title}
             value={name}
-            onChangeText={setName}
+            onChangeText={edited(setName)}
+            onEndEditing={() => void persist()}
             placeholder={defaultTitle}
             placeholderTextColor={colors.textSecondary}
             accessibilityLabel="Workout title"
@@ -170,21 +234,21 @@ export function WorkoutSummaryScreen() {
         <Card>
           <View style={styles.statsRow}>
             <StatNumber label="Duration" value={duration === null ? '—' : formatDuration(duration)} size="md" style={styles.stat} />
-            <StatNumber label="Volume" value={Math.round(summary.totalVolume).toLocaleString()} unit="kg" size="md" style={styles.stat} />
+            <StatNumber label="Volume" value={formatNumber(summary.totalVolume)} unit="kg" size="md" style={styles.stat} />
             <StatNumber label="Sets" value={summary.workingSetCount} size="md" style={styles.stat} />
           </View>
         </Card>
 
         <SectionHeader title="Personal records" style={styles.sectionTight} />
         {prs.length === 0 ? (
-          <Text style={styles.muted}>No new records this time. Every logged set still counts toward the next one.</Text>
+          <Text style={styles.muted}>No new records this time.</Text>
         ) : (
           prs.map((e) => (
             <Card key={e.exerciseId} style={styles.prCard}>
               <Text style={styles.prName}>{e.name}</Text>
               {e.prs.map((p) => (
                 <Text key={p.kind} style={styles.prLine}>
-                  {prLabel(p)}
+                  {prLabel(p, e.type)}
                 </Text>
               ))}
             </Card>
@@ -194,18 +258,20 @@ export function WorkoutSummaryScreen() {
         <SectionHeader title="When" style={styles.sectionTight} />
         <Card>
           <WhenEditor
-            today={todayLocalISO()}
+            today={today}
             startMinutes={startMinutes}
-            onStartChange={(d) => setStartMinutes((m) => shiftClock(m, d))}
+            onStartChange={(d) => edited(setStartMinutes)(shiftClock(fields.current.startMinutes, d))}
             durationMinutes={duration}
-            onDurationChange={(d) => setDuration((m) => shiftDuration(m, d))}
+            onDurationChange={(d) => edited(setDuration)(shiftDuration(fields.current.duration, d))}
           />
         </Card>
 
         <TextInput
           style={styles.noteInput}
           value={note}
-          onChangeText={setNote}
+          onChangeText={edited(setNote)}
+          onEndEditing={() => void persist()}
+          accessibilityLabel="Workout note"
           placeholder="Note about this workout (optional)"
           placeholderTextColor={colors.textTertiary}
           multiline
@@ -230,14 +296,14 @@ export function WorkoutSummaryScreen() {
             {routineError && <Text style={styles.muted}>{routineError}</Text>}
             <View style={styles.routineButtons}>
               <Button label="Cancel" variant="ghost" size="sm" onPress={() => setRoutineOpen(false)} />
-              <Button label="Save routine" size="sm" onPress={() => void saveRoutine()} />
+              <Button label="Save routine" size="sm" onPress={saveRoutine} />
             </View>
           </Card>
         ) : (
           <Button label="Save as routine" variant="secondary" fullWidth onPress={openRoutine} />
         )}
 
-        <Button label="Done" fullWidth onPress={() => void done()} style={styles.done} />
+        <Button label="Done" fullWidth onPress={done} style={styles.done} />
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -278,4 +344,5 @@ const styles = StyleSheet.create({
   },
   routineButtons: { flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.sm },
   done: { marginTop: spacing.sm },
+  missing: { alignItems: 'center', justifyContent: 'center', gap: spacing.md, padding: spacing.gutter },
 });

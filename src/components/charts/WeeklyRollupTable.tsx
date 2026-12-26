@@ -23,6 +23,8 @@
 import { View, Text, StyleSheet } from 'react-native';
 import { colors, numeric, spacing, type } from '../../lib/theme';
 import { chartCard } from './chartCard';
+import { ChartHeader } from './ChartHeader';
+import { formatNumber, formatSigned } from '../../lib/format';
 import type { WeeklyRollupRow } from '../../lib/analytics/weeklyRollup';
 import type { DataQuality } from '../../engine/types';
 
@@ -30,19 +32,16 @@ type Props = {
   rows: WeeklyRollupRow[];
 };
 
-function fmtKcal(v: number | null): string {
-  return v === null ? '—' : Math.round(v).toLocaleString();
-}
+const fmtKcal = (v: number | null): string => formatNumber(v);
 
 /**
- * Expenditure gets its own formatter (vs `fmtKcal` for intake) because,
- * unlike intake, it is frequently not a measurement — see module header.
- * A '~' prefix appears for anything less than 'stable' so the number
- * itself signals "estimate" even before the colour does.
+ * Burned gets its own formatter because, unlike intake, it is often not a
+ * measurement: a '~' marks anything less than 'stable', so the number itself
+ * says "estimate" before the shade does.
  */
 function fmtExpenditure(v: number | null, quality: DataQuality | null): string {
   if (v === null) return '—';
-  const rounded = Math.round(v).toLocaleString();
+  const rounded = formatNumber(v);
   return quality !== null && quality !== 'stable' ? `~${rounded}` : rounded;
 }
 
@@ -53,74 +52,74 @@ function expenditureColor(quality: DataQuality | null): string {
   return colors.text;
 }
 
-function fmtWeightChange(v: number | null): string {
-  if (v === null) return '—';
-  const sign = v > 0 ? '+' : '';
-  return `${sign}${v.toFixed(1)} kg`;
-}
+const fmtWeightChange = (v: number | null): string => (v === null ? '—' : `${formatSigned(v, 1)} kg`);
 
-/** True if any displayed row's expenditure is not yet 'stable' — gates the explanatory footnote. */
+/** True if any displayed row's burn is not yet 'stable' — gates the "~" note. */
 function hasEstimatedExpenditure(rows: WeeklyRollupRow[]): boolean {
   return rows.some((r) => r.expenditureQuality !== null && r.expenditureQuality !== 'stable');
 }
 
 export function WeeklyRollupTable({ rows }: Props) {
-  // Most recent week first; drop weeks with zero logged days AND no
-  // weight data at all — nothing to show, and an all-dash row is just
-  // noise. Still keep at least one row so the panel doesn't disappear
-  // entirely the moment there's any data.
-  const withData = rows.filter((r) => r.daysLogged > 0 || r.weightChangeKg !== null);
-  const displayRows = [...(withData.length > 0 ? withData : rows)].reverse();
+  // Most recent week first; a week with nothing in it is just noise.
+  const displayRows = rows.filter((r) => r.daysLogged > 0 || r.weightChangeKg !== null).reverse();
 
   if (displayRows.length === 0) {
     return (
       <View style={chartCard.container}>
-        <Text style={[chartCard.title, styles.title]}>Weekly summary</Text>
-        <Text style={chartCard.empty}>Log for a week to see your first weekly summary here.</Text>
+        <ChartHeader title="Weekly summary" info="weeklySummary" />
+        <Text style={chartCard.empty}>Your first week appears once you log some food.</Text>
       </View>
     );
   }
 
+  const cell = (text: string, style: object, key: string) => (
+    <Text key={key} style={[styles.cell, style]} numberOfLines={1} adjustsFontSizeToFit>
+      {text}
+    </Text>
+  );
+
   return (
     <View style={chartCard.container}>
-      <Text style={[chartCard.title, styles.title]}>Weekly summary</Text>
-      <View style={styles.headerRow}>
-        <Text style={[styles.headerCell, styles.weekCol]}>Week</Text>
-        <Text style={[styles.headerCell, styles.numCol]}>Intake</Text>
-        <Text style={[styles.headerCell, styles.numCol]}>Expend.</Text>
-        <Text style={[styles.headerCell, styles.numCol]}>Δ Weight</Text>
-        <Text style={[styles.headerCell, styles.daysCol]}>Logged</Text>
+      <ChartHeader title="Weekly summary" info="weeklySummary" />
+      <View style={styles.headerRow} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
+        {(
+          [
+            ['Week', styles.weekCol],
+            ['Eaten', styles.numCol],
+            ['Burned', styles.numCol],
+            ['Weight', styles.numCol],
+            ['Logged', styles.daysCol],
+          ] as const
+        ).map(([label, col]) => (
+          <Text key={label} style={[styles.headerCell, col]} numberOfLines={1} adjustsFontSizeToFit>
+            {label}
+          </Text>
+        ))}
       </View>
       {displayRows.map((row, i) => (
-        <View key={row.weekStart} style={[styles.dataRow, i === displayRows.length - 1 && styles.dataRowLast]}>
-          <Text style={[styles.cell, styles.weekCol]}>{row.label}</Text>
-          <Text style={[styles.cell, styles.numCol]}>{fmtKcal(row.avgIntakeKcal)}</Text>
-          <Text style={[styles.cell, styles.numCol, { color: expenditureColor(row.expenditureQuality) }]}>
-            {fmtExpenditure(row.avgExpenditureKcal, row.expenditureQuality)}
-          </Text>
-          <Text style={[styles.cell, styles.numCol]}>{fmtWeightChange(row.weightChangeKg)}</Text>
-          <Text style={[styles.cell, styles.daysCol]}>
-            {row.daysLogged}/{row.daysInWeek}
-          </Text>
+        <View
+          key={row.weekStart}
+          style={[styles.dataRow, i === displayRows.length - 1 && styles.dataRowLast]}
+          accessible
+          accessibilityLabel={`Week ${row.label}: eaten ${fmtKcal(row.avgIntakeKcal)} a day, burned ${fmtExpenditure(row.avgExpenditureKcal, row.expenditureQuality)} a day, weight ${fmtWeightChange(row.weightChangeKg)}, ${row.daysLogged} of ${row.daysInWeek} days logged.`}
+        >
+          {cell(row.label, styles.weekCol, 'week')}
+          {cell(fmtKcal(row.avgIntakeKcal), styles.numCol, 'in')}
+          {cell(
+            fmtExpenditure(row.avgExpenditureKcal, row.expenditureQuality),
+            StyleSheet.flatten([styles.numCol, { color: expenditureColor(row.expenditureQuality) }]),
+            'out'
+          )}
+          {cell(fmtWeightChange(row.weightChangeKg), styles.numCol, 'kg')}
+          {cell(`${row.daysLogged}/${row.daysInWeek}`, styles.daysCol, 'days')}
         </View>
       ))}
-      {hasEstimatedExpenditure(displayRows) && (
-        <Text style={styles.footnote}>
-          ~ Expenditure is estimated from height/weight/age until roughly two weeks of logging exist, then blends
-          toward a measured value (PRD §4.3).
-        </Text>
-      )}
+      {hasEstimatedExpenditure(displayRows) && <Text style={styles.footnote}>~ = estimate</Text>}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  // chartCard.title has no bottom margin (in every other chart it sits
-  // inline inside a headerRow) — this title stands alone on its own line
-  // above the table, so it needs one added back.
-  title: {
-    marginBottom: spacing.sm,
-  },
   footnote: {
     ...type.small,
     color: colors.textTertiary,
@@ -128,20 +127,19 @@ const styles = StyleSheet.create({
   },
   headerRow: {
     flexDirection: 'row',
+    gap: spacing.xs,
     paddingBottom: spacing.xs,
   },
   headerCell: {
     ...type.sectionLabel,
     color: colors.textTertiary,
   },
-  // Lighter than headerRow's divider (colors.border) — a nested,
-  // subtler separator between data rows, matching design/Trends.dc.html's
-  // #1f1f1f (surfaceAlt) row rule vs. its #2c2c2e (border) header rule.
+  // Space instead of a rule between rows; alternate rows are not tinted
+  // because a row's number colour already carries the quality signal.
   dataRow: {
     flexDirection: 'row',
+    gap: spacing.xs,
     paddingVertical: spacing.sm,
-    // Space instead of a rule between rows; alternate rows are not tinted
-    // because a row's number colour already carries the quality signal.
   },
   dataRowLast: {
     paddingBottom: 0,
@@ -151,8 +149,9 @@ const styles = StyleSheet.create({
     ...numeric,
     color: colors.text,
   },
+  // Wide enough for "30 Nov – 6 Dec" on one line.
   weekCol: {
-    flex: 1.1,
+    flex: 1.7,
   },
   numCol: {
     flex: 1,

@@ -170,6 +170,12 @@ export type ConfirmSheetProps = {
   onConfirm: (entries: PendingEntry[]) => Promise<void> | void;
   onCancel: () => void;
   /**
+   * Given the rows as they stand when the sheet is closed without logging, so
+   * a caller that keeps the result (a finished scan) keeps the edits too.
+   * Providing it also labels the dismiss button "Close" rather than "Cancel".
+   */
+  onDraftChange?: (entries: PendingEntry[]) => void;
+  /**
    * Shown when a lookup partially failed, e.g. barcode not found in Open
    * Food Facts. PRD §7.2: "On miss, offer label OCR immediately in the
    * same flow. Never dead-end the user."

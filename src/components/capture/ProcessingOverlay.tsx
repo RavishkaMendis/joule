@@ -82,17 +82,17 @@ export function ProcessingOverlay({ photo, stages = DEFAULT_STAGES, onCancel, on
           label="Cancel"
           variant="secondary"
           onPress={onCancel}
-          accessibilityHint="Cancel analysis and go back"
+          accessibilityHint="Stops the estimate and goes back"
           style={styles.cancelButton}
         />
 
         {onLeaveInBackground && (
           <Button
-            label="Leave — I'll get notified"
+            label="Finish in the background"
             variant="ghost"
             size="sm"
             onPress={onLeaveInBackground}
-            accessibilityHint="Leave this screen and keep analysing in the background — you'll get notified when it's ready"
+            accessibilityHint="Leaves this screen. The result waits on Today."
           />
         )}
       </View>

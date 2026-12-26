@@ -11,7 +11,14 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { computeTargets } from '../../engine/targets';
+import { computeTDEE } from '../../engine/tdee';
 import type { TDEEResult, UserProfile } from '../../engine/types';
+import * as profileRepo from '../../db/repositories/profileRepo';
+import { freshDb } from '../../db/repositories/__tests__/testHelpers';
+import { toUserProfile } from '../engineInput';
+import { completeOnboarding, resetOnboardingStoreForTesting } from '../onboardingActions';
+import { getAcceptedTargets, resetTargetsStoreForTesting } from '../targetsStore';
+import { resetTargetOverrideForTesting } from '../targetOverrideStore';
 
 function makeTDEEResult(tdee: number): TDEEResult {
   return {
@@ -103,5 +110,52 @@ describe('rate_kg_per_week sign convention (cut must lower the target)', () => {
     const wouldBeBackwardsTarget = tdeeResult.tdee - -0.5 * (7700 / 7); // what you'd get with the flipped sign
     expect(targets.targetKcal).not.toBeCloseTo(wouldBeBackwardsTarget, 0);
     expect(targets.targetKcal).toBeLessThan(tdeeResult.tdee);
+  });
+});
+
+// ── The screens store what a person typed: a size, never a direction ──
+describe('a gain goal typed as a positive number', () => {
+  beforeEach(() => {
+    resetTargetsStoreForTesting();
+    resetTargetOverrideForTesting();
+    resetOnboardingStoreForTesting();
+  });
+
+  const row = {
+    height_cm: 178,
+    birth_year: 1990,
+    sex: 'male',
+    activity_seed: 'moderately_active',
+    protein_override: null,
+    units: 'metric',
+  };
+
+  test('is read as a gain from a row an old build or a restored backup stored as +0.4', () => {
+    const profile = toUserProfile({ ...row, goal: 'gain', rate_kg_per_week: 0.4 });
+    expect(profile.rate_kg_per_week).toBe(-0.4);
+    expect(computeTargets(makeTDEEResult(2769), profile).targetKcal).toBeGreaterThan(2769);
+  });
+
+  test('onboarding stores it signed, and seeds a target above maintenance', async () => {
+    const db = await freshDb();
+    const input = {
+      height_cm: 178,
+      birth_year: 1990,
+      sex: 'male' as const,
+      currentWeightKg: 80,
+      goal: 'gain' as const,
+      rateKgPerWeek: 0.4,
+      activity_seed: 'moderately_active' as const,
+    };
+    await completeOnboarding(db, input, '2026-03-12');
+
+    const stored = await profileRepo.getProfile(db);
+    expect(stored?.rate_kg_per_week).toBe(-0.4);
+    const seed = await getAcceptedTargets(db);
+    const maintain = computeTargets(
+      computeTDEE([], [{ date: '2026-03-12', weight_kg: 80, confounder: null }], toUserProfile({ ...stored!, goal: 'maintain' })),
+      toUserProfile({ ...stored!, goal: 'maintain' })
+    );
+    expect(seed!.targetKcal).toBeCloseTo(maintain.targetKcal + 440, 0);
   });
 });

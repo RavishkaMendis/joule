@@ -786,7 +786,7 @@ describe('computePotConfidenceSummary / potConfidenceSummary — pot-level mixed
 describe('formatPotConfidence', () => {
   it('formats a real, honest percentage — never a letter grade or invented score', () => {
     expect(formatPotConfidence({ totalKcal: 1000, exactEnergyFraction: 0.827 })).toBe(
-      "83% of this pot's calories came from a scanned barcode or database match"
+      '83% of this pot’s calories are from exact values (label, database or typed in)'
     );
   });
 });

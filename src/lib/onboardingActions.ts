@@ -41,6 +41,8 @@ import { computeTargets } from '../engine/targets';
 import * as profileRepo from '../db/repositories/profileRepo';
 import * as weightRepo from '../db/repositories/weightRepo';
 import { getAcceptedTargets, saveAcceptedTargets } from './targetsStore';
+import { signedRateForGoal } from './goalRate';
+import { inTransaction } from './transaction';
 
 /**
  * Week label stamped on the onboarding-seeded target so the UI can show
@@ -48,6 +50,14 @@ import { getAcceptedTargets, saveAcceptedTargets } from './targetsStore';
  * cold-start number is measured).
  */
 export const PROVISIONAL_TARGET_LABEL = 'Provisional — from your starting estimate';
+
+/** The wizard's screens, in order. Every one but the last asks a question. */
+export const ONBOARDING_STEPS = ['height', 'birthYear', 'sex', 'weight', 'goal', 'rate', 'activity', 'ready'] as const;
+export type OnboardingStep = (typeof ONBOARDING_STEPS)[number];
+
+const NUMBER_WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten'];
+/** For the screen before the wizard. Counted from the steps so it cannot drift. */
+export const ONBOARDING_INTRO = `${NUMBER_WORDS[ONBOARDING_STEPS.length - 1]} quick questions, about a minute.`;
 
 const ENSURE_TABLE_SQL = `
 CREATE TABLE IF NOT EXISTS app_household_prefs (
@@ -80,27 +90,35 @@ export type OnboardingInput = {
   sex: UserProfile['sex'];
   currentWeightKg: number;
   goal: UserProfile['goal'];
-  /** Positive = desired weekly loss magnitude, even for a cut (see engine/targets.ts sign convention). */
+  /** The size the person typed. The goal decides the direction (goalRate.ts). */
   rateKgPerWeek: number;
   activity_seed: UserProfile['activity_seed'];
-  mealsPerDay: number;
-  whoCooks: WhoCooks;
+  /** No longer asked by the wizard; saved only when given. */
+  mealsPerDay?: number;
+  whoCooks?: WhoCooks;
 };
 
 /**
  * Persist onboarding answers: the `user_profile` row plus today's first
  * weight reading (current weight — PRD §9.5 asks for it explicitly, and
  * without a first weight_log row the cold-start seed has no mass term
- * other than the 70kg placeholder, see coldstart.ts) and the household
- * "who cooks" preference. Does not touch targets.
+ * other than the 70kg placeholder, see coldstart.ts), and seeds the first
+ * target when there is none. All or nothing.
  */
 export async function completeOnboarding(
   db: Database,
   input: OnboardingInput,
   todayISO: string
 ): Promise<void> {
+  // Tables are created before the transaction, so a rollback can't undo one
+  // that is already remembered as existing.
   await ensureTable(db);
+  await getAcceptedTargets(db);
 
+  await inTransaction(db, () => writeOnboarding(db, input, todayISO));
+}
+
+async function writeOnboarding(db: Database, input: OnboardingInput, todayISO: string): Promise<void> {
   // ── TWO BUGS USED TO LIVE HERE. Both were latent data loss. ──────────
   //
   // 1. This literal hardcoded `protein_override: null, units: 'metric'`.
@@ -125,7 +143,7 @@ export async function completeOnboarding(
     birth_year: input.birth_year,
     sex: input.sex,
     goal: input.goal,
-    rate_kg_per_week: input.rateKgPerWeek,
+    rate_kg_per_week: signedRateForGoal(input.goal, input.rateKgPerWeek),
     activity_seed: input.activity_seed,
     protein_override: existingProfile?.protein_override ?? null,
     units: existingProfile?.units ?? 'metric',
@@ -150,7 +168,9 @@ export async function completeOnboarding(
     source: 'manual',
   });
 
-  await saveHouseholdPrefs(db, { whoCooks: input.whoCooks, mealsPerDay: input.mealsPerDay });
+  if (input.whoCooks !== undefined) {
+    await saveHouseholdPrefs(db, { whoCooks: input.whoCooks, mealsPerDay: input.mealsPerDay ?? null });
+  }
 
   await seedProvisionalTarget(db, input, todayISO, existingProfile?.protein_override ?? null);
 }
@@ -207,7 +227,7 @@ async function seedProvisionalTarget(
     birth_year: input.birth_year,
     sex: input.sex,
     goal: input.goal,
-    rate_kg_per_week: input.rateKgPerWeek,
+    rate_kg_per_week: signedRateForGoal(input.goal, input.rateKgPerWeek),
     activity_seed: input.activity_seed,
     protein_override: proteinOverride,
     units: 'metric',

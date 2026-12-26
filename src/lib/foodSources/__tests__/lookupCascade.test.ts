@@ -32,6 +32,7 @@ describe('lookupByBarcode cascade', () => {
       carbs_per_100g: 40,
       fat_per_100g: 10,
       default_grams: 60,
+      confidence: 'exact',
     });
 
     const result = await lookupByBarcode(db, '111222333');
@@ -45,6 +46,18 @@ describe('lookupByBarcode cascade', () => {
     // 60g at 400 kcal/100g = 240 kcal
     expect(result.entry.kcal).toBeCloseTo(240, 5);
     expect(offModule.lookupBarcode).not.toHaveBeenCalled();
+  });
+
+  it('keeps a saved food as uncertain as it was saved, never upgrading it to exact', async () => {
+    const base = { kcal_per_100g: 400, protein_per_100g: 30, carbs_per_100g: 40, fat_per_100g: 10, default_grams: 60 };
+    await foodRepo.addSavedFood(db, { id: 'photo', name: 'From a photo', barcode: '1', confidence: 'low', ...base });
+    await foodRepo.addSavedFood(db, { id: 'old', name: 'Saved before confidence existed', barcode: '2', ...base });
+
+    const photo = await lookupByBarcode(db, '1');
+    const old = await lookupByBarcode(db, '2');
+
+    expect(photo.ok && photo.entry.confidence).toBe('low');
+    expect(old.ok && old.entry.confidence).toBe('high');
   });
 
   it('falls through to Open Food Facts when there is no local saved_food match', async () => {

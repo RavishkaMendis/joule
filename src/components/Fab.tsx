@@ -38,7 +38,7 @@ export function Fab({ onPress }: Props) {
       style={({ pressed }) => [styles.fab, { bottom: spacing.lg + insets.bottom }, pressed && styles.fabPressed]}
       accessibilityRole="button"
       accessibilityLabel="Log food"
-      accessibilityHint="Tap to choose an input method"
+      accessibilityHint="Choose how to log it"
     >
       <Ionicons name="add" size={32} color={colors.onAccent} />
     </Pressable>
@@ -46,6 +46,9 @@ export function Fab({ onPress }: Props) {
 }
 
 const SIZE = 56;
+
+/** Bottom padding a scrolling screen needs so its last row clears the button (add the safe-area inset). */
+export const FAB_CLEARANCE = SIZE + spacing.lg * 2;
 
 const styles = StyleSheet.create({
   fab: {

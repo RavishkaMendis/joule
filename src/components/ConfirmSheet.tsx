@@ -130,7 +130,9 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fonts, macroColors, minTouchTarget, numeric, radii, spacing, type } from '../lib/theme';
 import * as haptics from '../lib/haptics';
-import { Button, Card, Pill } from './ui';
+import { Button, Card, InfoButton, Pill } from './ui';
+import { useSingleFlight } from '../lib/useSingleFlight';
+import { findSavedFoodByName } from '../lib/savedFoodActions';
 import type { ConfirmSheetProps, EntryConfidence, PendingEntry, QuickAddPreset } from '../lib/pendingEntry';
 import {
   applyGramsEdit,
@@ -188,7 +190,9 @@ const MULTIPLIER_OPTIONS: { label: string; value: number }[] = [
  * row looks exactly as it did before this feature existed.
  */
 function toDraft(entry: PendingEntry): RowDraft {
-  const initialized = initializeServingDisplay(entry);
+  // `displayUnit` set = these are the person's own kept edits; re-initialising
+  // would throw them back to one serving.
+  const initialized = entry.displayUnit ? entry : initializeServingDisplay(entry);
   return { ...initialized, saveToMyFoods: false, originalConfidence: initialized.confidence };
 }
 
@@ -315,8 +319,9 @@ export function canSubmitConfirm(state: {
   return state.canConfirm && !state.saving && !state.committedEver;
 }
 
-export function ConfirmSheet({ entries, date, onConfirm, onCancel, fallbackAction }: ConfirmSheetProps) {
+export function ConfirmSheet({ entries, date, onConfirm, onCancel, onDraftChange, fallbackAction }: ConfirmSheetProps) {
   const insets = useSafeAreaInsets();
+  const singleFlight = useSingleFlight();
   const [rows, setRows] = useState<RowDraft[]>(() => entries.map(toDraft));
   const [saving, setSaving] = useState(false);
   /**
@@ -464,6 +469,12 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, fallbackActio
     setRows((prev) => [...prev, toDraft(blankManualEntry())]);
   };
 
+  const handleClose = () => {
+    if (saving) return;
+    if (!committedEver) onDraftChange?.(rows.map(toPendingEntry));
+    onCancel();
+  };
+
   const handleConfirm = async () => {
     if (!submitEnabled) return;
     setSaving(true);
@@ -525,7 +536,8 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, fallbackActio
             await nutrientRepo.setForEntry(db, entryId, row.microsPer100g, row.microsSource ?? 'label');
           }
 
-          if (row.saveToMyFoods && row.grams > 0) {
+          // Already in the library under this name: don't add a second copy.
+          if (row.saveToMyFoods && row.grams > 0 && !(await findSavedFoodByName(db, row.name))) {
             // Per-100g is multiplier-invariant: a multiplier scales grams and
             // macros together, so kcal/grams is unchanged by ×2. Safe to
             // derive from the row's current (possibly multiplied) values.
@@ -567,11 +579,11 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, fallbackActio
       const confirmed: PendingEntry[] = rows.map((row) => toPendingEntry(row));
       await onConfirm(confirmed);
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
+      console.error('[ConfirmSheet] save failed', e);
       setSaveError(
         committed
-          ? `These entries were logged, but finishing up failed: ${message}. They're in your log — close this sheet rather than tapping Log again.`
-          : `Nothing was saved — the whole meal was rolled back. ${message}`
+          ? 'These are in your log, but something went wrong afterwards. Close this screen; don’t log them again.'
+          : 'Couldn’t save, and nothing was added. Please try again.'
       );
     } finally {
       setSaving(false);
@@ -581,7 +593,7 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, fallbackActio
   const itemCountLabel = rows.length === 1 ? '1 item' : `${rows.length} items`;
 
   return (
-    <Modal visible animationType="slide" onRequestClose={onCancel} statusBarTranslucent>
+    <Modal visible animationType="slide" onRequestClose={handleClose} statusBarTranslucent>
       {/*
         A Modal does NOT inherit the presenting screen's keyboard
         handling — it's a separate native window, so this needs its own
@@ -671,11 +683,15 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, fallbackActio
               <Text style={styles.saveErrorText}>{saveError}</Text>
             </View>
           )}
+          {!canConfirm && rows.length > 0 && (
+            <Text style={styles.needs}>Each item needs a name, grams above 0, and calories and macros of 0 or more.</Text>
+          )}
           <View style={styles.actionsRow}>
             <Button
-              label={committedEver ? 'Close' : 'Cancel'}
+              label={committedEver || onDraftChange ? 'Close' : 'Cancel'}
               variant="secondary"
-              onPress={onCancel}
+              onPress={handleClose}
+              disabled={saving}
               style={styles.cancelButton}
             />
             {/* ⚠️ `committedEver` disables the primary action for good —
@@ -686,7 +702,7 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, fallbackActio
                 label; `loading` already makes it inert. */}
             <Button
               label={saving ? 'Saving…' : `Log ${rows.length || ''}`.trim()}
-              onPress={() => void handleConfirm()}
+              onPress={() => void singleFlight('confirm', handleConfirm)}
               disabled={!submitEnabled && !saving}
               loading={saving}
               style={styles.confirmButton}
@@ -760,6 +776,8 @@ function EntryRow({
           onChangeText={onChangeName}
           placeholder="Food name"
           placeholderTextColor={colors.textTertiary}
+          accessibilityLabel="Food name"
+          maxLength={120}
         />
         <View style={styles.confidenceBadge} accessibilityLabel={`${CONFIDENCE_LABEL[row.confidence]}`}>
           <Text style={[styles.confidenceText, { color: tint }]}>{CONFIDENCE_LABEL[row.confidence]}</Text>
@@ -787,7 +805,7 @@ function EntryRow({
       <View style={styles.saveRow}>
         <View style={styles.saveText}>
           <Text style={styles.saveLabel}>Save for next time</Text>
-          <Text style={styles.saveHint}>Log it in one tap from ＋ → Saved</Text>
+          <Text style={styles.saveHint}>Find it later with + under Saved foods</Text>
         </View>
         <Switch
           value={row.saveToMyFoods}
@@ -796,14 +814,11 @@ function EntryRow({
             onToggleSave(v);
           }}
           trackColor={{ true: colors.accent, false: colors.borderStrong }}
+          accessibilityLabel={`Save ${row.name || 'this food'} for next time`}
         />
       </View>
 
-      {row.assumptions && (
-        <Text style={styles.assumptions}>
-          {'ⓘ'} {row.assumptions}
-        </Text>
-      )}
+      {row.assumptions && <Text style={styles.assumptions}>{row.assumptions}</Text>}
 
       {/* Atwater cross-check note — neutral and factual (PRD §10: no red,
           no guilt), never a silent correction. Shows both the stated and
@@ -812,7 +827,10 @@ function EntryRow({
           the numbers agree. */}
       {atwater.status === 'mismatch' && (
         <View style={styles.atwaterNote}>
-          <Text style={styles.atwaterNoteText}>{formatAtwaterNote(atwater)}</Text>
+          <View style={styles.atwaterNoteRow}>
+            <Text style={[styles.atwaterNoteText, styles.flex]}>{formatAtwaterNote(atwater)}</Text>
+            <InfoButton id="caloriesDontMatch" />
+          </View>
           <Button
             label={`Use ${Math.round(atwater.expectedKcal)} kcal instead`}
             variant="ghost"
@@ -830,7 +848,7 @@ function EntryRow({
           so the ordinary grams-only flow is unchanged. */}
       {row.servingBasis && (
         <View style={styles.unitToggleRow}>
-          <Pill label={`${isServingMode ? 'Servings' : 'Grams'} ⇄`} onPress={onToggleUnit} />
+          <Pill label={isServingMode ? 'Show as grams' : 'Show as servings'} onPress={onToggleUnit} />
         </View>
       )}
 
@@ -884,7 +902,7 @@ function EntryRow({
       )}
 
       <View style={styles.fieldRow}>
-        <Field label="Grams" value={Number.isFinite(row.grams) ? String(row.grams) : ''} onChange={onChangeGrams} />
+        <Field label="Grams" value={Number.isFinite(row.grams) ? String(Math.round(row.grams * 1000) / 1000) : ''} onChange={onChangeGrams} />
         <Field label="kcal" value={Number.isFinite(row.kcal) ? String(Math.round(row.kcal)) : ''} onChange={(v) => onChangeField('kcal', v)} last />
       </View>
       <View style={styles.fieldRow}>
@@ -978,6 +996,7 @@ function Field({
         keyboardType="decimal-pad"
         placeholder="0"
         placeholderTextColor={colors.textTertiary}
+        accessibilityLabel={label}
       />
     </View>
   );
@@ -1028,6 +1047,16 @@ function MealTypeSelector({ value, onChange }: { value: MealType; onChange: (t: 
 }
 
 const styles = StyleSheet.create({
+  needs: {
+    ...type.caption,
+    color: colors.textSecondary,
+    marginBottom: spacing.sm,
+  },
+  atwaterNoteRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
   /** Lets the KeyboardAvoidingView fill the Modal so the footer lifts with the keyboard. */
   flex: {
     flex: 1,

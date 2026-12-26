@@ -21,6 +21,8 @@
 //     AI entry, making the confidence ladder a constant.
 // ═══════════════════════════════════════════════════════════════════════
 
+jest.mock('../consentGate', () => ({ aiSendAllowed: jest.fn(async () => true) }));
+
 import { runLabelOcr, runMealPhoto, runPotIngredientsPhoto, runServingPhotoAdjust } from '../runs';
 import { SERVING_PHOTO_MAX_SCALE } from '../schema';
 import { type ServingPhotoContext } from '../prompts';
@@ -385,7 +387,7 @@ describe('runServingPhotoAdjust', () => {
     expect(result.reason).toBe('proxy_unauthorized');
   });
 
-  it("maps a plain 500 to the generic 'network' bucket, not a proxy-specific reason", async () => {
+  it("maps a plain 500 to 'service', not a proxy-specific reason", async () => {
     global.fetch = jest.fn(async () => ({
       ok: false,
       status: 500,
@@ -397,7 +399,7 @@ describe('runServingPhotoAdjust', () => {
 
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.reason).toBe('network');
+    expect(result.reason).toBe('service');
     expect(result.detail).toContain('500');
   });
 

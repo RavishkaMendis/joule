@@ -19,13 +19,16 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { View, Text, StyleSheet } from 'react-native';
-import { Button } from '../ui';
+import { Button, InfoButton } from '../ui';
 import Svg, { Polygon, Polyline } from 'react-native-svg';
 import { colors, numeric, spacing, type } from '../../lib/theme';
 import { chartCard } from './chartCard';
 import { ChartGrid, CHART_GRID_LEFT } from './ChartGrid';
 import { useChartWidth } from './chartWidth';
-import { StatCard } from '../StatCard';
+import { StatFigure } from '../StatFigure';
+import { ChartHeader } from './ChartHeader';
+import { seriesSummary } from './chartSummary';
+import { formatNumber } from '../../lib/format';
 import { linearScale, numericExtent, padDomain } from '../../lib/chartScale';
 import { dayOffset } from '../../engine/date';
 import type { TDEEChartPoint, ZeppChartPoint } from '../../lib/useTrendsData';
@@ -50,34 +53,31 @@ type Props = {
 const CHART_PADDING = { top: 12, bottom: 12, left: CHART_GRID_LEFT, right: 8 };
 
 function qualityLabel(quality: TDEEResult['dataQuality']): string {
-  if (quality === 'seeding') return 'Estimated — collecting data';
-  if (quality === 'converging') return 'Converging';
-  return 'Stable';
+  if (quality === 'seeding') return 'First estimate';
+  if (quality === 'converging') return 'Still learning';
+  return 'Settled';
 }
 
-/**
- * Strap-bias footnote (PRD §9.2: "'Strap bias: +19%' stat once 30 days
- * exist"). Below the 30-overlapping-day gate, state what's needed rather
- * than showing a premature number — never a confident-looking figure built
- * on too little (or entirely seeded) data.
- */
-function strapBiasLabel(bias: StrapBiasResult | undefined): string | null {
+/** How the watch's figure compares with Joule's, once there is enough overlap. */
+export function watchComparisonLabel(bias: StrapBiasResult | undefined): string | null {
   if (!bias) return null;
   if (!bias.available) {
-    if (bias.overlapDays === 0) return null; // no Zepp data imported at all — nothing to say yet
-    return `Strap bias: need ${bias.daysNeeded} more day${bias.daysNeeded === 1 ? '' : 's'} of overlap with measured TDEE (${bias.overlapDays}/30 so far).`;
+    if (bias.overlapDays === 0) return null; // no watch data imported — nothing to say
+    return `Watch comparison in ${bias.daysNeeded} more day${bias.daysNeeded === 1 ? '' : 's'}.`;
   }
-  const sign = bias.biasPercent > 0 ? '+' : '';
-  return `Strap bias: ${sign}${bias.biasPercent}% (avg over ${bias.overlapDays} measured days)`;
+  if (bias.biasPercent === 0) return 'Your watch agrees closely.';
+  return `Your watch reads about ${Math.abs(bias.biasPercent)}% ${bias.biasPercent > 0 ? 'high' : 'low'}.`;
 }
 
 export function TDEEChart({ series, latest, zeppSeries = [], strapBias, height = 160, onExplain }: Props) {
   const width = useChartWidth();
+  // With no weigh-in the engine only has a placeholder body weight, so there
+  // is no number worth showing yet.
   if (series.length === 0 || !latest) {
     return (
       <View style={chartCard.container}>
-        <Text style={chartCard.title}>TDEE</Text>
-        <Text style={chartCard.empty}>Log intake and weight for a few days to start estimating.</Text>
+        <ChartHeader title="Daily burn" info="dailyBurn" />
+        <Text style={chartCard.empty}>Log a weigh-in to get your first estimate.</Text>
       </View>
     );
   }
@@ -85,20 +85,17 @@ export function TDEEChart({ series, latest, zeppSeries = [], strapBias, height =
   const plotWidth = width - CHART_PADDING.left - CHART_PADDING.right;
   const plotHeight = height - CHART_PADDING.top - CHART_PADDING.bottom;
 
-  const xScale = linearScale([0, Math.max(series.length - 1, 1)], [CHART_PADDING.left, CHART_PADDING.left + plotWidth]);
-
-  // Zepp points are plotted by day-offset from the measured series' first
-  // date, not by index — the Zepp series can have a different density/date
-  // range than the bounded ~20 measured cutoffs, so index alignment would
-  // misplace them. Points outside the measured series' date span are
-  // dropped rather than extrapolated onto an invented x position.
+  // x is the DATE, not the point's position in the list: the watch line has a
+  // point a day while the measured line has one every few days.
   const firstDate = series[0].date;
-  const lastIndex = series.length - 1;
-  const zeppWithNonNull = zeppSeries.filter((p): p is ZeppChartPoint & { tdee_est: number } => p.tdee_est !== null);
-  const zeppPositioned = zeppWithNonNull
-    .map((p) => ({ ...p, index: dayOffset(firstDate, p.date) }))
-    .filter((p) => p.index >= 0 && p.index <= lastIndex)
-    .sort((a, b) => a.index - b.index);
+  const span = dayOffset(firstDate, series[series.length - 1].date);
+  const xScale = linearScale([0, Math.max(span, 1)], [CHART_PADDING.left, CHART_PADDING.left + plotWidth]);
+  const x = (date: string) => xScale(dayOffset(firstDate, date));
+
+  // Points outside the measured dates are dropped rather than extrapolated.
+  const zeppPositioned = zeppSeries
+    .filter((p): p is ZeppChartPoint & { tdee_est: number } => p.tdee_est !== null)
+    .filter((p) => p.date >= firstDate && p.date <= series[series.length - 1].date);
 
   const extent = numericExtent(
     series.map((p) => p.confidenceLow),
@@ -108,110 +105,106 @@ export function TDEEChart({ series, latest, zeppSeries = [], strapBias, height =
   const yDomain = padDomain(extent, 0.1, 50);
   const yScale = linearScale(yDomain, [CHART_PADDING.top + plotHeight, CHART_PADDING.top]);
 
-  const linePoints = series.map((p, i) => `${xScale(i)},${yScale(p.tdee)}`).join(' ');
-  const zeppLinePoints = zeppPositioned.map((p) => `${xScale(p.index)},${yScale(p.tdee_est)}`).join(' ');
+  const linePoints = series.map((p) => `${x(p.date)},${yScale(p.tdee)}`).join(' ');
+  const zeppLinePoints = zeppPositioned.map((p) => `${x(p.date)},${yScale(p.tdee_est)}`).join(' ');
 
   // Confidence band as a closed polygon: upper bound left-to-right, then
   // lower bound right-to-left back to the start.
-  const upperPoints = series.map((p, i) => `${xScale(i)},${yScale(p.confidenceHigh)}`);
-  const lowerPoints = [...series].reverse().map((p, i) => {
-    const idx = series.length - 1 - i;
-    return `${xScale(idx)},${yScale(p.confidenceLow)}`;
-  });
-  const bandPoints = [...upperPoints, ...lowerPoints].join(' ');
+  const bandPoints = [
+    ...series.map((p) => `${x(p.date)},${yScale(p.confidenceHigh)}`),
+    ...[...series].reverse().map((p) => `${x(p.date)},${yScale(p.confidenceLow)}`),
+  ].join(' ');
 
   const bandHalfWidth = Math.round((latest.confidenceHigh - latest.confidenceLow) / 2);
-  const biasLabel = strapBiasLabel(strapBias);
+  const watchLabel = watchComparisonLabel(strapBias);
+  const summary =
+    seriesSummary('Daily burn', series.map((p) => ({ date: p.date, value: p.tdee })), 'kcal') +
+    ' The shaded band is the likely range.';
 
   return (
-    // The expenditure hero — the one figure on Trends, at `display` scale.
-    //
-    // This panel used to render `{tdee} ±{band} kcal` in `chartCard.subtitle`
-    // (13px), which made the app's single most important number SMALLER than
-    // its own 16px label. Trends answers "what is true about me", and the
-    // answer is this estimate and its narrowing band — so it leads, and the
-    // band chart sits directly beneath it as the evidence for the figure
-    // rather than as the first of eight peer panels.
-    //
-    // Today's hero stays 64px and this is 40px, so Today remains the loudest
-    // screen in the app: 40 answers "what is true", 64 answers "what do I do
-    // now", and the second one is the one you open the app for.
-    <StatCard
-      style={chartCard.panel}
-      value={Math.round(latest.tdee).toLocaleString()}
-      unit={`± ${bandHalfWidth.toLocaleString()} kcal`}
-      label="Expenditure"
-      labelPosition="above"
-      scale="display"
-    >
-      <View style={styles.explainerRow}>
-        {onExplain ? <Button label="How this number works" variant="ghost" size="sm" onPress={onExplain} /> : null}
+    // The one hero figure on Trends, at `display` scale, with the band chart
+    // directly under it as its evidence.
+    <View style={chartCard.container}>
+      <ChartHeader title="Daily burn" info="dailyBurn" />
+      <StatFigure
+        value={formatNumber(latest.tdee)}
+        unit={`± ${formatNumber(bandHalfWidth)} kcal`}
+        scale="display"
+      />
+      <View style={styles.qualityRow}>
+        <Text style={styles.qualityLabel}>{qualityLabel(latest.dataQuality)}</Text>
+        {latest.dataQuality === 'seeding' && <InfoButton id="firstEstimate" />}
       </View>
-      <Svg width={width} height={height}>
-        <ChartGrid domain={yDomain} yScale={yScale} width={width} right={CHART_PADDING.right} />
-        {/* Confidence band (design/Trends.dc.html): a solid surfaceAlt
-            wedge, not an accent tint — accent stays reserved for the FAB/
-            links/active-tab per theme.ts, and the band's own narrowing
-            shape (not a colour) is what carries "always report a range". */}
-        <Polygon points={bandPoints} fill={colors.accent} opacity={0.16} />
-        {/* Zepp reference line: dashed, grey, thinner — visually subordinate
-            to the measured line below. Reference-only (PRD §11); never
-            drawn with the accent colour so it can't be mistaken for the
-            authoritative estimate. */}
-        {zeppPositioned.length > 1 && (
-          <Polyline
-            points={zeppLinePoints}
-            fill="none"
-            stroke={colors.confidence.medium}
-            strokeWidth={1.5}
-            strokeDasharray="4,4"
-            opacity={0.8}
-          />
-        )}
-        {/* Measured centerline: full-brightness text colour, matching the
-            mock — the band shape is the confidence signal, so the line
-            itself needn't also claim the app's one accent colour. */}
-        <Polyline points={linePoints} fill="none" stroke={colors.accent} strokeWidth={2.5} strokeLinejoin="round" strokeLinecap="round" />
-      </Svg>
-      <Text style={styles.qualityLabel}>{qualityLabel(latest.dataQuality)}</Text>
-      {latest.dataQuality === 'seeding' && (
-        <Text style={styles.footnote}>
-          The band narrows as data accumulates. Estimated from height, weight and age until roughly two weeks of
-          logging exist.
-        </Text>
+      {series.length > 1 ? (
+        <View accessible accessibilityRole="image" accessibilityLabel={summary}>
+          <Svg width={width} height={height}>
+            <ChartGrid domain={yDomain} yScale={yScale} width={width} right={CHART_PADDING.right} />
+            <Polygon points={bandPoints} fill={colors.accent} opacity={0.16} />
+            {/* Watch line: dashed, grey, thinner — reference only, so it can
+                never be mistaken for the measured line. */}
+            {zeppPositioned.length > 1 && (
+              <Polyline
+                points={zeppLinePoints}
+                fill="none"
+                stroke={colors.confidence.medium}
+                strokeWidth={1.5}
+                strokeDasharray="4,4"
+                opacity={0.8}
+              />
+            )}
+            <Polyline
+              points={linePoints}
+              fill="none"
+              stroke={colors.accent}
+              strokeWidth={2.5}
+              strokeLinejoin="round"
+              strokeLinecap="round"
+            />
+          </Svg>
+        </View>
+      ) : (
+        <Text style={chartCard.empty}>The line appears after your second day.</Text>
       )}
-      {biasLabel && <Text style={styles.biasLabel}>{biasLabel}</Text>}
-    </StatCard>
+      {series.length > 1 && zeppPositioned.length > 1 && (
+        <View style={styles.watchRow}>
+          <Text style={styles.note}>Dashed line: your watch</Text>
+          <InfoButton id="watchData" />
+        </View>
+      )}
+      {watchLabel && <Text style={styles.note}>{watchLabel}</Text>}
+      {onExplain ? (
+        <View style={styles.explainerRow}>
+          <Button label="How this number works" variant="ghost" size="sm" onPress={onExplain} />
+        </View>
+      ) : null}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  // 4 above / 8 below: the link must sit closer to the figure it explains
-  // than to the chart beneath it, so the grouping reads
-  // figure → link → chart rather than figure → (link + chart as one block).
-  // Accent is correct here and only here — theme.ts scopes it to "the FAB,
-  // links, active tab", and this is a link.
-  explainerRow: {
-    marginTop: spacing.xs,
+  qualityRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
     marginBottom: spacing.sm,
-    alignItems: 'flex-start',
-    marginLeft: -spacing.md,
+    marginTop: spacing.xs,
   },
   qualityLabel: {
     ...type.small,
     color: colors.textSecondary,
+  },
+  watchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
     marginTop: spacing.xs,
   },
-  biasLabel: {
+  note: {
     ...type.small,
     ...numeric,
     color: colors.textTertiary,
-    marginTop: spacing.xs,
   },
-  footnote: {
-    ...type.small,
-    color: colors.textTertiary,
+  explainerRow: {
     marginTop: spacing.xs,
-    lineHeight: 15,
+    alignItems: 'flex-start',
+    marginLeft: -spacing.md,
   },
 });

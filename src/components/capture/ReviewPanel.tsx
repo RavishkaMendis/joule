@@ -74,6 +74,8 @@ type Props = {
   onChangeTextNote: (value: string) => void;
   onRetake: () => void;
   onAnalyse: () => void;
+  /** Why nothing happened (AI not allowed, a photo source failed to open). */
+  notice?: string;
 };
 
 export function ReviewPanel({
@@ -85,6 +87,7 @@ export function ReviewPanel({
   onChangeTextNote,
   onRetake,
   onAnalyse,
+  notice,
 }: Props) {
   const photo = photos[0];
   const canAddMore = photos.length < MAX_MEAL_PHOTOS;
@@ -133,7 +136,7 @@ export function ReviewPanel({
                   <Image source={{ uri: p.uri }} style={styles.thumb} resizeMode="cover" />
                   <Pressable
                     onPress={() => onRemovePhoto(i)}
-                    hitSlop={8}
+                    hitSlop={12}
                     style={styles.thumbRemove}
                     accessibilityRole="button"
                     accessibilityLabel={`Remove photo ${i + 1}`}
@@ -169,6 +172,12 @@ export function ReviewPanel({
             accessibilityLabel="Describe the meal to help the estimate"
             multiline
           />
+
+          {notice ? (
+            <Text style={styles.angleLabel} accessibilityLiveRegion="polite">
+              {notice}
+            </Text>
+          ) : null}
 
           <Button
             label="Analyse"

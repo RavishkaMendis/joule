@@ -1,45 +1,11 @@
 // ═══════════════════════════════════════════════════════════════════════
-// ProfileScreen — PRD §9.5, "All editable later in settings."
+// ProfileScreen — Settings → Your details. Everything given at setup can be
+// changed here: height, birth year, sex, weight, goal, weekly rate, activity.
 //
-// ── WHY THIS SCREEN EXISTS ─────────────────────────────────────────────
-//
-// Settings used to offer "Edit profile / onboarding answers", which
-// navigated back to OnboardingScreen — a 9-step wizard with NO prefill.
-// Every field was `useState('')` or a hardcoded default, so re-entering it
-// to change your training meant walking a blank wizard and, if you just
-// tapped Next, silently resetting sex→male, goal→cut, rate→0.5,
-// activity→sedentary, meals→3, whoCooks→both, wiping `protein_override`
-// and `units`, and discarding the weight you typed if today already had a
-// reading. The owner's words: "when my training changes there is no easy
-// way to update what I added in onboarding. I have to go back and update
-// my onboarding steps which is weird."
-//
-// They were right, and it was worse than weird. This is an EDIT screen:
-// every field arrives filled in from `user_profile` and the latest
-// `weight_log` reading, so the only thing that changes is the thing you
-// touched. `OnboardingScreen` stays what it always was — the first-run
-// wizard — and RestoreOfferScreen still pushes it for "start fresh".
-//
-// ── THREE THINGS THIS SCREEN OWES THE USER (each verified in code) ─────
-//
-// 1. ACTIVITY LEVEL DOES NOTHING AFTER DAY 21. `SEEDING_MAX_DAY = 9` and
-//    `CONVERGING_MAX_DAY = 21` (src/engine/coldstart.ts) mean the activity
-//    factor only scales the Mifflin seed during the first three weeks;
-//    from day 22 the measured intake/weight trend replaces it entirely. A
-//    control that silently stops mattering reads as broken the first time
-//    someone changes it and watches nothing happen, so the field says so.
-//
-// 2. HEIGHT / BIRTH YEAR / SEX / ACTIVITY REDRAW THE EARLY TRENDS CHART.
-//    `useTrendsData` re-runs `computeTDEE` at every historical cutoff
-//    against the CURRENT profile, so editing these rewrites the estimated
-//    (seeded) portion — roughly the first three weeks — of every past
-//    point on that chart. Nothing in the codebase said so before this
-//    screen. It is stated before saving, not after.
-//
-// 3. RATE HAS A SECOND WRITER. The weekly check-in's "Adjust rate"
-//    (WeeklyCheckInScreen.tsx) sets the same `rate_kg_per_week` column.
-//    Two surfaces writing one value is fine as long as each knows the
-//    other exists; the field says so, so neither is a surprise.
+// The rate field holds a size; the goal decides the direction (goalRate.ts).
+// `protein_override` and `units` are not asked about, so `updateProfile` (a
+// patch) never touches them. The weight field writes a weigh-in only when the
+// person edited it: saving a prefilled old reading would invent one.
 //
 // ── THE "ASK EACH TIME" STEP (owner's choice) ─────────────────────────
 //
@@ -63,63 +29,43 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useCallback, useEffect, useState } from 'react';
-import {
-  Alert,
-  KeyboardAvoidingView,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { Alert, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../lib/navigation';
 import { SCREEN_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
 import { colors, numeric, radii, spacing, type, minTouchTarget } from '../lib/theme';
-import { Button, ScreenHeader } from '../components/ui';
+import { Button, InfoButton, ScreenHeader, SectionHeader } from '../components/ui';
 import { getDatabase } from '../lib/db';
-import { todayLocalISO } from '../lib/localDate';
+import { formatDate, todayLocalISO } from '../lib/localDate';
+import { formatWeightKg } from '../lib/format';
 import { inTransaction } from '../lib/transaction';
+import { runAction } from '../lib/runAction';
+import { useSingleFlight } from '../lib/useSingleFlight';
+import { showToast } from '../lib/toast';
+import { rateSize, signedRateForGoal } from '../lib/goalRate';
 import * as profileRepo from '../db/repositories/profileRepo';
 import * as weightRepo from '../db/repositories/weightRepo';
 import type { UserProfile } from '../engine/types';
 import { parseRequiredNumber } from '../lib/numericInput';
 import { ACTIVITY_OPTIONS, GOAL_OPTIONS, SEX_OPTIONS } from '../lib/profileLabels';
-import {
-  getHouseholdPrefs,
-  saveHouseholdPrefs,
-  WHO_COOKS_OPTIONS,
-  type WhoCooks,
-} from '../lib/onboardingActions';
-import { validateOnboardingStep } from './OnboardingScreen';
+import { validateOnboardingStep, type StepValues } from './OnboardingScreen';
 import { previewProfileRetarget, updateProfile, type ProfileRetargetPreview } from '../lib/profileActions';
 import { saveAcceptedTargets } from '../lib/targetsStore';
 import { weekLabelFromDaysOfData } from '../lib/checkInLogic';
+import { storedDetailsProblem, toUserProfile } from '../lib/engineInput';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'Profile'>;
 
-/**
- * ⚠️ The fields this screen collects are `height_cm`, `birth_year`, `sex`,
- * `goal`, `rate_kg_per_week` and `activity_seed` — and only those.
- * `protein_override` and `units` are deliberately absent from every write
- * below: nothing here asks about them, so nothing here may set them.
- * `updateProfile` patches only what it is handed, which is what keeps them
- * intact — see profileActions.ts's header for the bug that shape prevents.
- */
 export function ProfileScreen() {
   const navigation = useNavigation<Nav>();
+  const singleFlight = useSingleFlight();
 
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [status, setStatus] = useState<'loading' | 'failed' | 'missing' | 'ready'>('loading');
   const [busy, setBusy] = useState(false);
   const [showValidation, setShowValidation] = useState(false);
-
-  /** The stored row, re-read on every save so the patch is applied to the latest version rather than to what was on screen when it loaded. */
-  const [stored, setStored] = useState<{ protein_override: number | null; units: string } | null>(null);
-  /** True when the row exists at all — without one there is nothing to edit, and this screen refuses to invent the missing columns. */
-  const [hasProfile, setHasProfile] = useState(true);
+  /** The stored profile as it was when loaded. */
+  const [stored, setStored] = useState<UserProfile | null>(null);
 
   const [heightCm, setHeightCm] = useState('');
   const [birthYear, setBirthYear] = useState('');
@@ -128,59 +74,36 @@ export function ProfileScreen() {
   const [goal, setGoal] = useState<UserProfile['goal']>('cut');
   const [rateKgPerWeek, setRateKgPerWeek] = useState('0.5');
   const [activitySeed, setActivitySeed] = useState<UserProfile['activity_seed']>('sedentary');
-  const [mealsPerDay, setMealsPerDay] = useState('3');
-  const [whoCooks, setWhoCooks] = useState<WhoCooks>('both');
-
-  /**
-   * Whether the weight field has been edited. Nothing is written to
-   * `weight_log` unless it has: prefilling the field from the last reading
-   * and then saving it back would fabricate a weigh-in for today out of a
-   * number the owner measured three days ago, which is exactly the kind of
-   * invented observation the engine must never be fed.
-   */
   const [weightTouched, setWeightTouched] = useState(false);
-  /** The reading the weight field was prefilled from, so the caption can say where the number came from. */
   const [latestReading, setLatestReading] = useState<{ date: string; weight_kg: number } | null>(null);
 
   const load = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
+    setStatus('loading');
     try {
       const db = await getDatabase();
-      const [profile, prefs, readings] = await Promise.all([
-        profileRepo.getProfile(db),
-        getHouseholdPrefs(db),
-        weightRepo.getAll(db),
-      ]);
-
-      if (!profile) {
-        setHasProfile(false);
+      const [row, readings] = await Promise.all([profileRepo.getProfile(db), weightRepo.getAll(db)]);
+      if (!row) {
+        setStatus('missing');
         return;
       }
-      setHasProfile(true);
-      setStored({ protein_override: profile.protein_override, units: profile.units });
-
+      const profile = toUserProfile(row);
+      const latest = readings.length > 0 ? readings[readings.length - 1] : null;
+      setStored(profile);
       setHeightCm(String(profile.height_cm));
       setBirthYear(String(profile.birth_year));
-      setSex(profile.sex as UserProfile['sex']);
-      setGoal(profile.goal as UserProfile['goal']);
-      setRateKgPerWeek(String(profile.rate_kg_per_week));
-      setActivitySeed(profile.activity_seed as UserProfile['activity_seed']);
-
-      if (prefs?.mealsPerDay !== null && prefs?.mealsPerDay !== undefined) {
-        setMealsPerDay(String(prefs.mealsPerDay));
-      }
-      if (prefs) setWhoCooks(prefs.whoCooks);
-
-      // Most recent reading wins (`getAll` is ascending). Prefilled, not
-      // written — see `weightTouched`.
-      const latest = readings.length > 0 ? readings[readings.length - 1] : null;
-      if (latest) setLatestReading({ date: latest.date, weight_kg: latest.weight_kg });
+      setSex(profile.sex);
+      setGoal(profile.goal);
+      setRateKgPerWeek(String(rateSize(profile.rate_kg_per_week) || 0.5));
+      setActivitySeed(profile.activity_seed);
+      setLatestReading(latest ? { date: latest.date, weight_kg: latest.weight_kg } : null);
       setCurrentWeightKg(latest ? String(latest.weight_kg) : '');
+      setWeightTouched(false);
+      // A saved value that can't be real is pointed out straight away.
+      setShowValidation(storedDetailsProblem(profile, latest?.weight_kg ?? null) !== null);
+      setStatus('ready');
     } catch (e) {
-      setLoadError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoading(false);
+      console.error('[profile] load', e);
+      setStatus('failed');
     }
   }, []);
 
@@ -188,160 +111,120 @@ export function ProfileScreen() {
     void load();
   }, [load]);
 
-  // The SAME validator the wizard uses, called through its real interface
-  // rather than re-derived — the rules for what counts as an acceptable
-  // height or rate are one place, and this screen reads them instead of
-  // keeping a copy that could drift.
-  const stepValues = { heightCm, birthYear, currentWeightKg, goal, rateKgPerWeek, mealsPerDay };
-  const heightCheck = validateOnboardingStep(0, stepValues);
-  const birthYearCheck = validateOnboardingStep(1, stepValues);
-  const weightCheck = validateOnboardingStep(3, stepValues);
-  const rateCheck = validateOnboardingStep(5, stepValues);
-  const mealsCheck = validateOnboardingStep(7, stepValues);
+  // The same checks the setup wizard uses.
+  const values: StepValues = { heightCm, birthYear, currentWeightKg, goal, rateKgPerWeek };
+  const heightCheck = validateOnboardingStep('height', values);
+  const birthYearCheck = validateOnboardingStep('birthYear', values);
+  // With no weigh-in at all, an empty box is fine: nothing is being saved from it.
+  const weightCheck =
+    !weightTouched && currentWeightKg === ''
+      ? { blocked: false, message: null }
+      : validateOnboardingStep('weight', values);
+  const goalCheck = validateOnboardingStep('goal', values);
+  const rateCheck = validateOnboardingStep('rate', values);
+  const canSave = [heightCheck, birthYearCheck, weightCheck, goalCheck, rateCheck].every((c) => !c.blocked);
 
-  const canSave =
-    !heightCheck.blocked && !birthYearCheck.blocked && !weightCheck.blocked && !rateCheck.blocked && !mealsCheck.blocked;
-
-  /**
-   * The profile the form currently describes — the row as stored, with the
-   * six collected fields replaced. Building it this way is what makes it
-   * impossible to accidentally write a defaulted `units` or a nulled
-   * `protein_override`: they are carried through from `stored`, and
-   * `stored` came from the database.
-   */
-  const editedProfile: UserProfile | null =
-    stored && canSave
-      ? {
-          height_cm: parseRequiredNumber(heightCm).value ?? 0,
-          birth_year: parseRequiredNumber(birthYear).value ?? 0,
-          sex,
-          goal,
-          rate_kg_per_week: goal === 'maintain' ? 0 : parseRequiredNumber(rateKgPerWeek).value ?? 0,
-          activity_seed: activitySeed,
-          protein_override: stored.protein_override,
-          units: stored.units as UserProfile['units'],
-        }
-      : null;
-
-  /**
-   * Accepts the previewed target. Writes `app_target_snapshot` and NOTHING
-   * else — in particular never `app_checkin_history`, which would make the
-   * next weekly check-in believe one had already happened and reset its
-   * clock. See this file's header.
-   */
-  const applyRetarget = useCallback(
-    async (preview: ProfileRetargetPreview) => {
-      setBusy(true);
-      try {
+  const applyRetarget = (preview: ProfileRetargetPreview) =>
+    void singleFlight('retarget', async () => {
+      const ok = await runAction('update your target', async () => {
         const db = await getDatabase();
         await saveAcceptedTargets(db, preview.targets, {
           weekLabel: weekLabelFromDaysOfData(preview.tdee.daysOfData),
         });
-        navigation.goBack();
-      } catch (e) {
-        Alert.alert(
-          'Details saved, target not updated',
-          `${e instanceof Error ? e.message : String(e)}\n\nYour details are saved. The target will be revisited at your next check-in.`
-        );
-      } finally {
-        setBusy(false);
-      }
-    },
-    [navigation]
-  );
+      });
+      navigation.goBack();
+      // On failure runAction has already said so; the details are saved either way.
+      if (ok) showToast('Target updated');
+    });
 
-  const handleSave = useCallback(async () => {
-    if (!canSave) {
+  const handleSave = () => {
+    if (!canSave || !stored) {
       setShowValidation(true);
       return;
     }
-    const mealsParsed = parseRequiredNumber(mealsPerDay);
-    const weightParsed = parseRequiredNumber(currentWeightKg);
-    if (!mealsParsed.valid) {
-      setShowValidation(true);
-      return;
-    }
-
-    setBusy(true);
-    try {
-      const db = await getDatabase();
+    void singleFlight('save', async () => {
+      setBusy(true);
+      const edited: UserProfile = {
+        ...stored,
+        height_cm: parseRequiredNumber(heightCm).value ?? stored.height_cm,
+        birth_year: parseRequiredNumber(birthYear).value ?? stored.birth_year,
+        sex,
+        goal,
+        rate_kg_per_week: signedRateForGoal(goal, parseRequiredNumber(rateKgPerWeek).value ?? 0),
+        activity_seed: activitySeed,
+      };
+      const weight = parseRequiredNumber(currentWeightKg);
       const today = todayLocalISO();
 
-      // The preview is computed BEFORE the write so `describeProfileChanges`
-      // still sees the old row — after the write, every change list would
-      // be empty by construction and the dialog would explain nothing.
-      const preview = editedProfile ? await previewProfileRetarget(db, editedProfile, today) : null;
-
-      await inTransaction(db, async () => {
-        if (editedProfile) {
+      const saved = await runAction('save your details', async () => {
+        const db = await getDatabase();
+        await inTransaction(db, async () => {
           await updateProfile(db, {
-            height_cm: editedProfile.height_cm,
-            birth_year: editedProfile.birth_year,
-            sex: editedProfile.sex,
-            goal: editedProfile.goal,
-            rate_kg_per_week: editedProfile.rate_kg_per_week,
-            activity_seed: editedProfile.activity_seed,
+            height_cm: edited.height_cm,
+            birth_year: edited.birth_year,
+            sex: edited.sex,
+            goal: edited.goal,
+            rate_kg_per_week: edited.rate_kg_per_week,
+            activity_seed: edited.activity_seed,
           });
-        }
-
-        await saveHouseholdPrefs(db, { whoCooks, mealsPerDay: Math.round(mealsParsed.value) });
-
-        // Only when the owner actually edited the field. `upsertWeight`
-        // keys on `date`, so this can only ever replace TODAY's reading.
-        if (weightTouched && weightParsed.valid) {
-          const existingToday = await weightRepo.getByDate(db, today);
-          await weightRepo.upsertWeight(db, {
-            date: today,
-            weight_kg: weightParsed.value,
-            confounder: existingToday?.confounder ?? null,
-            source: 'manual',
-          });
-        }
+          if (weightTouched && weight.valid) {
+            const existing = await weightRepo.getByDate(db, today);
+            await weightRepo.upsertWeight(db, {
+              date: today,
+              weight_kg: weight.value,
+              confounder: existing?.confounder ?? null,
+              source: 'manual',
+            });
+          }
+        });
       });
-
-      // Nothing that reaches the engine moved — a meals-per-day tweak, or
-      // a save with no edits at all. Offering to recompute would be noise.
-      if (!preview || preview.changes.length === 0) {
-        navigation.goBack();
+      if (!saved) {
+        setBusy(false);
         return;
       }
 
-      Alert.alert('Details saved', preview.explanation, [
+      // Worked out after the save, so a new weigh-in is included.
+      let preview: ProfileRetargetPreview | null = null;
+      try {
+        preview = await previewProfileRetarget(await getDatabase(), edited, today, stored);
+      } catch (e) {
+        console.error('[profile] preview', e);
+      }
+
+      if (!preview || preview.changes.length === 0) {
+        navigation.goBack();
+        showToast('Details saved');
+        return;
+      }
+
+      const offered = preview;
+      Alert.alert('Details saved', offered.explanation, [
         { text: 'Wait for the next check-in', style: 'cancel', onPress: () => navigation.goBack() },
-        { text: 'Update targets now', onPress: () => void applyRetarget(preview) },
+        { text: 'Update targets now', onPress: () => applyRetarget(offered) },
       ]);
-    } catch (e) {
-      Alert.alert('Could not save', e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }, [canSave, mealsPerDay, currentWeightKg, weightTouched, editedProfile, whoCooks, navigation, applyRetarget]);
+    });
+  };
 
-  if (loading) {
-    return (
-      <View style={styles.screen}>
-        <Text style={styles.loadingText}>Loading…</Text>
-      </View>
-    );
-  }
-
-  if (loadError) {
-    return (
-      <View style={styles.screen}>
-        <Text style={styles.loadingText}>{loadError}</Text>
-      </View>
-    );
-  }
-
-  if (!hasProfile) {
+  if (status !== 'ready') {
     return (
       <View style={styles.screen}>
         <Text style={styles.loadingText}>
-          There&apos;s no saved profile on this device yet, so there&apos;s nothing to edit here.
+          {status === 'loading'
+            ? 'Loading…'
+            : status === 'failed'
+              ? 'Couldn’t load your details.'
+              : 'There are no saved details on this phone yet.'}
         </Text>
+        {status === 'failed' ? <Button label="Try again" onPress={() => void load()} style={styles.retry} /> : null}
       </View>
     );
   }
+
+  const weightCaption = weightTouched
+    ? 'Saves as today’s weigh-in.'
+    : latestReading
+      ? `Last weigh-in: ${formatWeightKg(latestReading.weight_kg)} on ${formatDate(latestReading.date)}.`
+      : 'No weigh-in yet. Entering one logs it for today.';
 
   return (
     <KeyboardAvoidingView style={styles.screen} behavior={SCREEN_KEYBOARD_BEHAVIOR}>
@@ -350,28 +233,17 @@ export function ProfileScreen() {
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
       >
-        <ScreenHeader
-          title="Your details"
-          subtitle="What you told Joule when you started. Change what's changed; nothing else moves."
-          style={styles.header}
-        />
+        <ScreenHeader title="Your details" style={styles.header} />
 
-        <Text style={styles.sectionTitle}>About you</Text>
-
+        <SectionHeader title="About you" info="aboutYou" style={styles.section} />
         <View style={styles.row}>
-          <Field label="Height" unit="cm" value={heightCm} onChange={setHeightCm} keyboardType="decimal-pad" invalid={showValidation && heightCheck.blocked} />
-          <Field label="Birth year" value={birthYear} onChange={setBirthYear} keyboardType="number-pad" invalid={showValidation && birthYearCheck.blocked} />
+          <Field label="Height" unit="cm" value={heightCm} onChange={setHeightCm} keyboardType="decimal-pad" problem={showValidation ? heightCheck.message : null} />
+          <Field label="Birth year" value={birthYear} onChange={setBirthYear} keyboardType="number-pad" problem={showValidation ? birthYearCheck.message : null} />
         </View>
-        <Text style={styles.groupNote}>
-          Height, birth year and sex feed the early estimate. Changing them redraws the estimated part of your Trends
-          chart — roughly the first three weeks — but never your measured history.
-        </Text>
-
         <Text style={styles.fieldLabel}>Sex</Text>
         <ChoiceRow options={SEX_OPTIONS} selected={sex} onSelect={setSex} />
 
-        <Text style={styles.sectionTitle}>Weight</Text>
-
+        <SectionHeader title="Weight" style={styles.section} />
         <Field
           label="Current weight"
           unit="kg"
@@ -381,70 +253,33 @@ export function ProfileScreen() {
             setCurrentWeightKg(v);
           }}
           keyboardType="decimal-pad"
-          invalid={showValidation && weightCheck.blocked}
+          problem={showValidation ? weightCheck.message : null}
         />
-        <Text style={styles.fieldCaption}>
-          {weightTouched
-            ? "Saves as today's weigh-in."
-            : latestReading
-              ? `Your last reading: ${latestReading.weight_kg} kg on ${latestReading.date}. Edit the number to log a new weigh-in today.`
-              : 'No weigh-in recorded yet. Entering one here logs it for today.'}
-        </Text>
+        <Text style={styles.fieldCaption}>{weightCaption}</Text>
 
-        <Text style={styles.sectionTitle}>Goal</Text>
-
+        <SectionHeader title="Goal" style={styles.section} />
         <ChoiceRow options={GOAL_OPTIONS} selected={goal} onSelect={setGoal} />
+        {goalCheck.message ? <Text style={styles.validationHint}>{goalCheck.message}</Text> : null}
 
         {goal !== 'maintain' && (
           <View style={styles.rateBlock}>
             <Field
-              label="Target rate"
-              unit="kg/week"
+              label={goal === 'gain' ? 'Weight to gain' : 'Weight to lose'}
+              info={<InfoButton id="targetRate" />}
+              unit="kg a week"
               value={rateKgPerWeek}
               onChange={setRateKgPerWeek}
               keyboardType="decimal-pad"
-              invalid={showValidation && rateCheck.blocked}
+              problem={showValidation ? rateCheck.message : null}
             />
-            <Text style={styles.fieldCaption}>
-              {goal === 'cut' ? 'How much you want to lose per week.' : 'How much you want to gain per week.'} Also
-              adjustable at the weekly check-in — whichever you use last is the one that holds.
-            </Text>
           </View>
         )}
 
-        <Text style={styles.sectionTitle}>Your week</Text>
-
-        <Text style={styles.fieldLabel}>Activity level</Text>
+        <SectionHeader title="Activity level" info="activityLevel" style={styles.section} />
         <ChoiceColumn options={ACTIVITY_OPTIONS} selected={activitySeed} onSelect={setActivitySeed} />
-        <Text style={styles.groupNote}>
-          Only used for the first three weeks. After that Joule measures your expenditure directly from what you log and
-          how your weight moves, so changing this later won&apos;t move a measured number.
-        </Text>
-
-        <View style={styles.row}>
-          <Field
-            label="Meals per day"
-            value={mealsPerDay}
-            onChange={setMealsPerDay}
-            keyboardType="number-pad"
-            invalid={showValidation && mealsCheck.blocked}
-          />
-        </View>
-
-        <Text style={styles.fieldLabel}>Who cooks?</Text>
-        <ChoiceColumn options={WHO_COOKS_OPTIONS} selected={whoCooks} onSelect={setWhoCooks} />
-
-        {showValidation && !canSave && (
-          <Text style={styles.validationHint}>
-            {heightCheck.message ?? birthYearCheck.message ?? weightCheck.message ?? rateCheck.message ?? mealsCheck.message}
-          </Text>
-        )}
 
         <View style={styles.actions}>
-          <Button label="Save details" onPress={() => void handleSave()} loading={busy} fullWidth />
-          <Text style={styles.saveHint}>
-            You&apos;ll be asked whether to recalculate your calorie target now or leave it until the next check-in.
-          </Text>
+          <Button label="Save details" onPress={handleSave} loading={busy} fullWidth />
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -453,32 +288,40 @@ export function ProfileScreen() {
 
 function Field({
   label,
+  info,
   unit,
   value,
   onChange,
   keyboardType,
-  invalid,
+  problem,
 }: {
   label: string;
+  info?: React.ReactNode;
   unit?: string;
   value: string;
   onChange: (v: string) => void;
   keyboardType: 'decimal-pad' | 'number-pad';
-  invalid: boolean;
+  /** Shown under the box. */
+  problem: string | null;
 }) {
   return (
     <View style={styles.field}>
-      <Text style={styles.fieldLabel}>{label}</Text>
+      <View style={styles.labelRow}>
+        <Text style={styles.fieldLabel}>{label}</Text>
+        {info}
+      </View>
       <View style={styles.inputRow}>
         <TextInput
-          style={[styles.input, invalid && styles.inputInvalid]}
+          style={[styles.input, problem !== null && styles.inputInvalid]}
           value={value}
           onChangeText={onChange}
           keyboardType={keyboardType}
+          accessibilityLabel={unit ? `${label}, ${unit}` : label}
           placeholderTextColor={colors.textTertiary}
         />
         {unit ? <Text style={styles.unitLabel}>{unit}</Text> : null}
       </View>
+      {problem ? <Text style={styles.validationHint}>{problem}</Text> : null}
     </View>
   );
 }
@@ -517,7 +360,7 @@ function ChoiceColumn<T extends string>({
   selected,
   onSelect,
 }: {
-  options: { value: T; label: string }[];
+  options: { value: T; label: string; detail?: string }[];
   selected: T;
   onSelect: (v: T) => void;
 }) {
@@ -534,6 +377,7 @@ function ChoiceColumn<T extends string>({
             accessibilityState={{ selected: active }}
           >
             <Text style={[styles.choiceChipText, active && styles.choiceTextActive]}>{opt.label}</Text>
+            {opt.detail ? <Text style={styles.choiceDetail}>{opt.detail}</Text> : null}
           </Pressable>
         );
       })}
@@ -552,16 +396,16 @@ const styles = StyleSheet.create({
   },
   header: { paddingHorizontal: 0, marginBottom: spacing.sm },
   loadingText: {
-    ...type.caption,
-    color: colors.textTertiary,
+    ...type.body,
+    color: colors.textSecondary,
     padding: spacing.gutter,
   },
-  sectionTitle: {
-    ...type.sectionLabel,
-    color: colors.textTertiary,
-    marginTop: spacing.xl,
-    marginBottom: spacing.xs,
+  section: { paddingHorizontal: 0 },
+  labelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
   },
+  retry: { marginHorizontal: spacing.gutter },
   row: {
     flexDirection: 'row',
     gap: spacing.md,
@@ -606,11 +450,6 @@ const styles = StyleSheet.create({
     ...type.caption,
     color: colors.textTertiary,
     marginTop: spacing.xs,
-  },
-  groupNote: {
-    ...type.caption,
-    color: colors.textSecondary,
-    marginTop: spacing.sm,
   },
   rateBlock: {
     marginTop: spacing.sm,
@@ -658,15 +497,15 @@ const styles = StyleSheet.create({
   },
   validationHint: {
     ...type.caption,
-    color: colors.textTertiary,
-    marginTop: spacing.md,
+    color: colors.textSecondary,
+    marginTop: spacing.sm,
   },
   actions: {
     marginTop: spacing.xxl,
   },
-  saveHint: {
+  choiceDetail: {
     ...type.caption,
-    color: colors.textTertiary,
-    marginTop: spacing.sm,
+    color: colors.textSecondary,
+    marginTop: spacing.xs,
   },
 });

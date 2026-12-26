@@ -37,6 +37,7 @@ import { todayLocalISO } from './localDate';
 import {
   ENGINE_HISTORY_WINDOW_DAYS,
   filterIntakeForEngine,
+  storedDetailsProblem,
   toDayIntake,
   toUserProfile,
   toWeightLog,
@@ -70,6 +71,11 @@ export type EngineState = {
    */
   targetsAreManual: boolean;
   profile: UserProfile | null;
+  /**
+   * Set when the stored height, birth year or latest weight cannot be real.
+   * `tdee` is null then: show "Check your details" rather than a nonsense number.
+   */
+  detailsProblem: string | null;
   hasWeightToday: boolean;
   refresh: () => Promise<void>;
 };
@@ -88,6 +94,7 @@ export function useEngine(db?: Database): EngineState {
   const [targetsAreManual, setTargetsAreManual] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [hasWeightToday, setHasWeightToday] = useState(false);
+  const [detailsProblem, setDetailsProblem] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -115,7 +122,11 @@ export function useEngine(db?: Database): EngineState {
       const result = computeTDEE(filterIntakeForEngine(intake, today), weights, resolvedProfile);
 
       setProfile(resolvedProfile);
-      setTdee(result);
+      const problem = profileRow
+        ? storedDetailsProblem(resolvedProfile, weights.length > 0 ? weights[weights.length - 1].weight_kg : null)
+        : null;
+      setDetailsProblem(problem);
+      setTdee(problem ? null : result);
       setTargets(effectiveTargets.targets);
       setTargetsAreManual(effectiveTargets.manual);
       setHasWeightToday(todayWeight !== null);
@@ -130,5 +141,5 @@ export function useEngine(db?: Database): EngineState {
     void refresh();
   }, [refresh]);
 
-  return { loading, error, tdee, targets, targetsAreManual, profile, hasWeightToday, refresh };
+  return { loading, error, tdee, targets, targetsAreManual, profile, detailsProblem, hasWeightToday, refresh };
 }

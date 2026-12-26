@@ -12,6 +12,7 @@
 import { View, Text, StyleSheet } from 'react-native';
 import { colors, numeric, spacing, type } from '../../lib/theme';
 import { chartCard } from './chartCard';
+import { ChartHeader } from './ChartHeader';
 import { StatFigure } from '../StatFigure';
 import type { SourceBreakdownSummary } from '../../lib/analytics/sourceBreakdown';
 
@@ -20,41 +21,41 @@ type Props = {
 };
 
 const CONFIDENCE_LABELS: Record<string, string> = {
-  exact: 'Exact (barcode/label)',
-  high: 'High (recognised match)',
-  medium: 'Medium (estimate)',
-  low: 'Low (photo estimate)',
+  exact: 'Barcode or label',
+  high: 'Matched food',
+  medium: 'Rough estimate',
+  low: 'Photo estimate',
 };
 
 export function DataQualityChart({ summary }: Props) {
-  if (summary.totalEntries === 0) {
+  if (summary.totalKcal <= 0) {
     return (
       <View style={chartCard.container}>
-        <Text style={chartCard.title}>Data quality</Text>
-        <Text style={[chartCard.empty, styles.empty]}>
-          Once you&apos;ve logged some food, this shows how much of it was exact (barcode/label) vs. estimated
-          (photo) — so you know how much to trust the numbers above.
-        </Text>
+        <ChartHeader title="How your food was logged" info="dataQuality" />
+        <Text style={[chartCard.empty, styles.empty]}>Log a meal and you&apos;ll see how exact your entries are.</Text>
       </View>
     );
   }
 
   const nonZero = summary.byConfidence.filter((c) => c.kcal > 0);
+  const percent = (f: number | null) => `${Math.round((f ?? 0) * 100)}%`;
+  const spoken = nonZero.map((c) => `${CONFIDENCE_LABELS[c.confidence]} ${percent(c.fraction)}`).join(', ');
 
   return (
     <View style={chartCard.container}>
-      <View style={chartCard.headerRow}>
-        <Text style={chartCard.title}>Data quality</Text>
+      <ChartHeader title="How your food was logged" info="dataQuality">
         {summary.trustedFraction !== null && (
-          <StatFigure
-            value={`${Math.round(summary.trustedFraction * 100)}%`}
-            unit="exact/high confidence"
-          />
+          <StatFigure value={percent(summary.trustedFraction)} unit="exact or close" />
         )}
-      </View>
+      </ChartHeader>
 
       {/* Stacked horizontal bar, one segment per confidence tier present. */}
-      <View style={styles.stackBar}>
+      <View
+        style={styles.stackBar}
+        accessible
+        accessibilityRole="image"
+        accessibilityLabel={`Share of calories by how they were logged: ${spoken}.`}
+      >
         {nonZero.map((c) => (
           <View
             key={c.confidence}
@@ -72,7 +73,7 @@ export function DataQualityChart({ summary }: Props) {
           <View key={c.confidence} style={styles.legendRow}>
             <View style={[styles.swatch, { backgroundColor: colors.confidence[c.confidence] }]} />
             <Text style={styles.legendLabel}>{CONFIDENCE_LABELS[c.confidence] ?? c.confidence}</Text>
-            <Text style={styles.legendValue}>{Math.round((c.fraction ?? 0) * 100)}%</Text>
+            <Text style={styles.legendValue}>{percent(c.fraction)}</Text>
           </View>
         ))}
       </View>

@@ -117,6 +117,8 @@ export type NewPot = {
    */
   total_weight_g: number | null;
   ingredients: PotIngredient[];
+  /** How many servings the batch makes, if said. */
+  servings?: number | null;
 };
 
 type IngredientTotals = { kcal: number; protein_g: number; carbs_g: number; fat_g: number };
@@ -143,6 +145,54 @@ function derivePerGram(totals: IngredientTotals, totalWeightG: number) {
   };
 }
 
+// ─── What's left, as a share of the batch ────────────────────────────────
+//
+// `remaining_fraction` is the one truth; `remaining_g` is that share of the
+// cooked weight, kept alongside it (NULL while the pot is unweighed). Portion
+// and weighed servings both move the fraction, so they can be mixed freely.
+
+type PotLeft = Pick<PotRow, 'total_weight_g' | 'remaining_g' | 'remaining_fraction'>;
+
+const clampShare = (f: number): number => Math.min(1, Math.max(0, f));
+const roundG = (g: number): number => Math.round(g * 1000) / 1000;
+
+/** Share of the batch left. A pot untouched since before v14 reads it from its grams. */
+export function potFractionLeft(pot: PotLeft): number {
+  if (pot.remaining_fraction !== null && pot.remaining_fraction !== undefined) return pot.remaining_fraction;
+  if (pot.total_weight_g !== null && pot.total_weight_g > 0 && pot.remaining_g !== null) {
+    return clampShare(pot.remaining_g / pot.total_weight_g);
+  }
+  return 1;
+}
+
+async function writeLeft(db: Database, potId: string, fraction: number, totalWeightG: number | null): Promise<void> {
+  await db.runAsync('UPDATE pot SET remaining_fraction = ?, remaining_g = ? WHERE id = ?', [
+    fraction,
+    totalWeightG === null ? null : roundG(fraction * totalWeightG),
+    potId,
+  ]);
+}
+
+/**
+ * Gives back (positive) or takes (negative) a share of the batch, never below
+ * empty or above full. Returns what actually moved, so an undo can reverse
+ * exactly that. Does nothing for a deleted pot.
+ */
+export async function movePotFraction(db: Database, potId: string, delta: number): Promise<number> {
+  const pot = await getPot(db, potId);
+  if (!pot || !Number.isFinite(delta) || delta === 0) return 0;
+  const before = potFractionLeft(pot);
+  const after = clampShare(before + delta);
+  await writeLeft(db, potId, after, pot.total_weight_g);
+  return after - before;
+}
+
+/** The share of its pot one logged serving stands for. */
+export function entryPotShare(entry: Pick<FoodEntryRow, 'grams' | 'pot_fraction'>, totalWeightG: number | null): number {
+  if (entry.pot_fraction !== null && entry.pot_fraction !== undefined) return entry.pot_fraction;
+  return totalWeightG !== null && totalWeightG > 0 ? entry.grams / totalWeightG : 0;
+}
+
 /** Create a pot, computing per-gram macros from total ingredients / cooked weight — or leaving them `null` when `total_weight_g` is omitted (see `NewPot.total_weight_g`'s doc). */
 export async function createPot(db: Database, pot: NewPot): Promise<PotRow> {
   const totalWeightG = pot.total_weight_g;
@@ -155,8 +205,9 @@ export async function createPot(db: Database, pot: NewPot): Promise<PotRow> {
 
   await db.runAsync(
     `INSERT INTO pot
-       (id, name, created_at, total_weight_g, remaining_g, kcal_per_g, protein_per_g, carbs_per_g, fat_per_g, ingredients, is_active)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+       (id, name, created_at, total_weight_g, remaining_g, kcal_per_g, protein_per_g, carbs_per_g, fat_per_g, ingredients, is_active,
+        servings, remaining_fraction)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1)`,
     [
       pot.id,
       pot.name,
@@ -171,6 +222,7 @@ export async function createPot(db: Database, pot: NewPot): Promise<PotRow> {
       derived?.carbs_per_g ?? null,
       derived?.fat_per_g ?? null,
       JSON.stringify(pot.ingredients),
+      pot.servings ?? null,
     ]
   );
 
@@ -183,9 +235,28 @@ export type PotUpdate = {
   id: string;
   name: string;
   ingredients: PotIngredient[];
-  /** New cooked weight, or `null` to leave it unset (still no way to value a serving). */
+  /** New cooked weight, or `null` to leave it unset (logging by weight needs one). */
   total_weight_g: number | null;
+  /** Omitted keeps what's stored; `null` clears it. */
+  servings?: number | null;
 };
+
+async function fractionAfterEdit(db: Database, existing: PotRow, newTotalWeightG: number | null): Promise<number> {
+  const left = potFractionLeft(existing);
+  const oldTotal = existing.total_weight_g;
+  if (newTotalWeightG === null || newTotalWeightG === oldTotal) return left;
+  const sums = await db.getFirstAsync<{ portions: number | null; grams: number | null }>(
+    `SELECT SUM(pot_fraction) AS portions,
+            SUM(CASE WHEN pot_fraction IS NULL THEN grams ELSE 0 END) AS grams
+       FROM food_entry WHERE pot_id = ? AND source = 'pot'`,
+    [existing.id]
+  );
+  const portions = sums?.portions ?? 0;
+  // With a previous weight, what's gone that wasn't a portion was eaten by
+  // weight. Without one, only the diary knows how many grams that was.
+  const gramsEaten = oldTotal !== null ? Math.max(0, 1 - portions - left) * oldTotal : (sums?.grams ?? 0);
+  return clampShare(1 - portions - gramsEaten / newTotalWeightG);
+}
 
 /**
  * Edits an existing pot's name/ingredients/cooked weight (task brief
@@ -233,19 +304,19 @@ export async function updatePot(db: Database, update: PotUpdate): Promise<PotRow
   const totals = sumIngredients(update.ingredients);
   const derived = newTotalWeightG !== null ? derivePerGram(totals, newTotalWeightG) : null;
 
-  const servedSoFar =
-    existing.total_weight_g !== null && existing.remaining_g !== null
-      ? Math.max(0, existing.total_weight_g - existing.remaining_g)
-      : 0;
-
-  const newRemaining = newTotalWeightG === null ? null : Math.min(newTotalWeightG, Math.max(0, newTotalWeightG - servedSoFar));
+  // Past servings keep what they logged. What changes is how much of the
+  // batch the weighed ones stand for: grams eaten are fixed, so a corrected
+  // cooked weight changes their share. Portions keep their share.
+  const fractionLeft = await fractionAfterEdit(db, existing, newTotalWeightG);
+  const newRemaining = newTotalWeightG === null ? null : roundG(fractionLeft * newTotalWeightG);
 
   // See this function's own doc: never re-derived from `newRemaining`.
   const isActive = existing.is_active;
 
   await db.runAsync(
     `UPDATE pot
-        SET name = ?, total_weight_g = ?, remaining_g = ?, kcal_per_g = ?, protein_per_g = ?, carbs_per_g = ?, fat_per_g = ?, ingredients = ?, is_active = ?
+        SET name = ?, total_weight_g = ?, remaining_g = ?, kcal_per_g = ?, protein_per_g = ?, carbs_per_g = ?, fat_per_g = ?, ingredients = ?, is_active = ?,
+            servings = ?, remaining_fraction = ?
       WHERE id = ?`,
     [
       update.name,
@@ -257,6 +328,8 @@ export async function updatePot(db: Database, update: PotUpdate): Promise<PotRow
       derived?.fat_per_g ?? null,
       JSON.stringify(update.ingredients),
       isActive,
+      update.servings === undefined ? (existing.servings ?? null) : update.servings,
+      fractionLeft,
       update.id,
     ]
   );
@@ -392,7 +465,6 @@ export async function logServing(
   // The scale wins: log exactly what was weighed, never truncated to the
   // computed estimate (see this function's own doc — the overrun fix).
   const servedGrams = args.grams;
-  const newRemaining = Math.max(0, pot.remaining_g - servedGrams);
   const tareG = args.tareG ?? null;
   const photoScale = args.photoScale ?? null;
 
@@ -426,7 +498,7 @@ export async function logServing(
   // called from inside this block may open its own transaction.
   await inTransaction(db, async () => {
     // is_active is deliberately untouched — see this function's own doc.
-    await db.runAsync('UPDATE pot SET remaining_g = ? WHERE id = ?', [newRemaining, args.potId]);
+    await movePotFraction(db, args.potId, -servedGrams / (pot.total_weight_g as number));
 
     await db.runAsync(
       `INSERT INTO food_entry
@@ -467,6 +539,53 @@ export async function logServing(
   const updatedPot = await getPot(db, args.potId);
   if (!entry || !updatedPot) throw new Error('logServing: failed to read back entry/pot after write');
 
+  return { entry, pot: updatedPot };
+}
+
+/**
+ * Log a share of the batch without weighing anything. Calories come from the
+ * ingredients. `grams` is that share of the cooked weight when there is one,
+ * and 0 when there isn't: raw ingredient weights are not the cooked weight.
+ */
+export async function logPortion(
+  db: Database,
+  args: { potId: string; fraction: number; entryId: string; date: string; loggedAt: number; mealType?: MealType | null }
+): Promise<{ entry: FoodEntryRow; pot: PotRow }> {
+  const pot = await getPot(db, args.potId);
+  if (!pot) throw new Error(`logPortion: no pot with id ${args.potId}`);
+  if (!pot.is_active) throw new Error(`logPortion: pot ${args.potId} is archived`);
+  if (!(args.fraction > 0 && args.fraction <= 1)) throw new Error('logPortion: fraction must be above 0 and at most 1');
+
+  const totals = sumIngredients(JSON.parse(pot.ingredients) as PotIngredient[]);
+  const f = args.fraction;
+
+  await inTransaction(db, async () => {
+    await movePotFraction(db, args.potId, -f);
+    await db.runAsync(
+      `INSERT INTO food_entry
+         (id, date, logged_at, name, grams, kcal, protein_g, carbs_g, fat_g, source, confidence, pot_id, raw_input, meal_type, pot_fraction)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pot', 'medium', ?, NULL, ?, ?)`,
+      [
+        args.entryId,
+        args.date,
+        args.loggedAt,
+        pot.name,
+        pot.total_weight_g === null ? 0 : roundG(f * pot.total_weight_g),
+        f * totals.kcal,
+        f * totals.protein_g,
+        f * totals.carbs_g,
+        f * totals.fat_g,
+        args.potId,
+        args.mealType ?? null,
+        f,
+      ]
+    );
+    await intakeRepo.recomputeDay(db, args.date);
+  });
+
+  const entry = await db.getFirstAsync<FoodEntryRow>('SELECT * FROM food_entry WHERE id = ?', [args.entryId]);
+  const updatedPot = await getPot(db, args.potId);
+  if (!entry || !updatedPot) throw new Error('logPortion: failed to read back entry/pot after write');
   return { entry, pot: updatedPot };
 }
 
@@ -517,6 +636,15 @@ export async function countPotServings(db: Database, id: string): Promise<number
     [id]
   );
   return row?.n ?? 0;
+}
+
+/** Grams already logged from this pot, across every serving still in the diary. */
+export async function sumPotServingGrams(db: Database, id: string): Promise<number> {
+  const row = await db.getFirstAsync<{ g: number | null }>(
+    "SELECT SUM(grams) AS g FROM food_entry WHERE pot_id = ? AND source = 'pot'",
+    [id]
+  );
+  return row?.g ?? 0;
 }
 
 /**
@@ -597,6 +725,14 @@ export async function getContainers(db: Database): Promise<PotContainerRow[]> {
 /** Bump use_count/last_used — call whenever a saved container is actually used to log a serving. */
 export async function touchContainer(db: Database, id: string, usedAtMs: number = Date.now()): Promise<void> {
   await db.runAsync('UPDATE pot_container SET use_count = use_count + 1, last_used = ? WHERE id = ?', [usedAtMs, id]);
+}
+
+/** Undo for `deleteContainer`: puts the row back exactly as it was, ranking included. */
+export async function restoreContainer(db: Database, row: PotContainerRow): Promise<void> {
+  await db.runAsync(
+    `INSERT OR IGNORE INTO pot_container (id, name, tare_g, use_count, last_used) VALUES (?, ?, ?, ?, ?)`,
+    [row.id, row.name, row.tare_g, row.use_count, row.last_used]
+  );
 }
 
 export async function deleteContainer(db: Database, id: string): Promise<void> {

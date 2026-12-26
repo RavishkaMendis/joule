@@ -39,8 +39,8 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useEffect, useRef, useState } from 'react';
-import { KeyboardAvoidingView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import { Alert, KeyboardAvoidingView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useNavigation, usePreventRemove, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import type { PotIngredientDraftParam, RootStackParamList } from '../lib/navigation';
@@ -62,7 +62,13 @@ import {
   FAT_PLAUSIBILITY_NOTE,
   SPICE_AROMATICS_PRESET,
   round1String,
+  cookedWeightProblem,
 } from '../lib/potActions';
+import { runAction } from '../lib/runAction';
+import { parseServings } from '../lib/potPortion';
+import { showToast } from '../lib/toast';
+import { useSingleFlight } from '../lib/useSingleFlight';
+import { formatKcal } from '../lib/format';
 import * as potRepo from '../db/repositories/potRepo';
 import type { PotIngredient } from '../db/repositories/potRepo';
 import { parseRequiredNumber } from '../lib/numericInput';
@@ -77,7 +83,7 @@ import {
 } from '../lib/pendingEntry';
 import { IngredientSearchModal, type IngredientSearchResult } from '../components/pot/IngredientSearchModal';
 import { checkAtwaterConsistency, formatAtwaterNote } from '../lib/atwaterCheck';
-import { Button, Card, Pill } from '../components/ui';
+import { Button, Card, InfoButton, Pill } from '../components/ui';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'PotCreate'>;
 type Route = RouteProp<RootStackParamList, 'PotCreate'>;
@@ -199,8 +205,15 @@ export function PotCreateScreen() {
   // a correct pot and one that is ~3x out for every serving it ever logs.
   const potBasis: 'raw' | 'cooked' = quick ? 'cooked' : 'raw';
   const [showWhy, setShowWhy] = useState(false);
+  const once = useSingleFlight();
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [notFound, setNotFound] = useState(false);
+  // Anything typed here is lost when the sheet closes, so closing asks first.
+  const [dirty, setDirty] = useState((route.params?.draftIngredients?.length ?? 0) > 0);
+  const [saved, setSaved] = useState(false);
   const [name, setName] = useState('');
   const [cookedWeightG, setCookedWeightG] = useState('');
+  const [servingsText, setServingsText] = useState('');
   const [ingredients, setIngredients] = useState<IngredientDraft[]>(() => {
     if (potId) return []; // populated by the load effect below once the existing pot arrives
     const draft = route.params?.draftIngredients;
@@ -218,7 +231,11 @@ export function PotCreateScreen() {
     (async () => {
       const db = await getDatabase();
       const pot = await potRepo.getPot(db, potId);
-      if (cancelled || !pot) return;
+      if (cancelled) return;
+      if (!pot) {
+        setNotFound(true);
+        return;
+      }
       let parsedIngredients: PotIngredient[];
       try {
         const parsed: unknown = JSON.parse(pot.ingredients);
@@ -228,6 +245,7 @@ export function PotCreateScreen() {
       }
       setName(pot.name);
       setCookedWeightG(pot.total_weight_g !== null ? round1String(pot.total_weight_g) : '');
+      setServingsText(pot.servings ? String(pot.servings) : '');
       setIngredients(
         parsedIngredients.length > 0
           ? parsedIngredients.map((i) => potIngredientToDraftParam(i, i.confidence ?? 'exact'))
@@ -255,6 +273,7 @@ export function PotCreateScreen() {
     const key = route.params?.draftKey;
     if (!incoming || key === lastAppliedDraftKeyRef.current) return;
     lastAppliedDraftKeyRef.current = key;
+    setDirty(true);
     setIngredients((prev) => {
       // Drop a single still-blank starter row so a fresh "New pot" ->
       // "Photograph ingredients" flow doesn't leave an empty row sitting
@@ -276,10 +295,24 @@ export function PotCreateScreen() {
     const key = route.params?.upgradeKey;
     if (!upgrade || key === lastAppliedUpgradeKeyRef.current) return;
     lastAppliedUpgradeKeyRef.current = key;
+    setDirty(true);
     setIngredients((prev) => prev.map((ing, i) => (i === upgrade.rowIndex ? upgrade.ingredient : ing)));
   }, [route.params?.upgradeIngredient, route.params?.upgradeKey]);
 
+  usePreventRemove(dirty && !saved, ({ data }) => {
+    Alert.alert('Discard your changes?', 'What you typed on this screen will be lost.', [
+      { text: 'Keep editing', style: 'cancel' },
+      { text: 'Discard', onPress: () => navigation.dispatch(data.action) },
+    ]);
+  });
+
+  // Leaving only after `saved` has rendered, so the guard above has let go.
+  useEffect(() => {
+    if (saved) navigation.goBack();
+  }, [saved, navigation]);
+
   const updateIngredient = (index: number, patch: Partial<IngredientDraft>) => {
+    setDirty(true);
     setIngredients((prev) => prev.map((ing, i) => (i === index ? { ...ing, ...patch } : ing)));
   };
 
@@ -291,16 +324,25 @@ export function PotCreateScreen() {
   // it) actually gets used. See applyIngredientGramsEdit's own doc for
   // exactly how a from-scratch manual row without a basis yet degrades.
   const handleGramsChange = (index: number, value: string) => {
+    setDirty(true);
     setIngredients((prev) => prev.map((ing, i) => (i === index ? applyIngredientGramsEdit(ing, value) : ing)));
   };
 
   const handleMacroChange = (index: number, field: 'kcal' | 'protein_g' | 'carbs_g' | 'fat_g', value: string) => {
+    setDirty(true);
     setIngredients((prev) => prev.map((ing, i) => (i === index ? applyIngredientMacroEdit(ing, field, value) : ing)));
   };
 
   const addIngredientRow = () => setIngredients((prev) => [...prev, emptyIngredient()]);
-  const removeIngredientRow = (index: number) => setIngredients((prev) => prev.filter((_, i) => i !== index));
-  const appendIngredient = (draft: IngredientDraft) => setIngredients((prev) => [...prev, draft]);
+  const removeIngredientRow = (index: number) => {
+    setDirty(true);
+    setIngredients((prev) => prev.filter((_, i) => i !== index));
+  };
+  const appendIngredient = (draft: IngredientDraft) => {
+    setDirty(true);
+    // A single untouched starter row is replaced, not left sitting above.
+    setIngredients((prev) => (prev.length === 1 && isBlankRow(prev[0]) ? [draft] : [...prev, draft]));
+  };
 
   const addPresetIngredient = (preset: QuickAddPreset) => {
     appendIngredient(pendingEntryToDraftParam(pendingEntryFromQuickAdd(preset)));
@@ -349,6 +391,7 @@ export function PotCreateScreen() {
   const cookedWeightProvided = cookedWeightG.trim().length > 0;
   const parsedCookedWeight = parseRequiredNumber(cookedWeightG);
   const cookedWeightValid = !cookedWeightProvided || (parsedCookedWeight.valid && parsedCookedWeight.value > 0);
+  const parsedServings = parseServings(servingsText);
   const validIngredients = ingredients.filter((i) => i.name.trim().length > 0);
   // A named ingredient with a blank numeric field would otherwise silently
   // sum as 0 (Number('') === 0, indistinguishable from a genuinely-zero
@@ -359,31 +402,35 @@ export function PotCreateScreen() {
   // for a macro (fat can legitimately be 0), only blank/negative/zero-
   // grams blocks — see `ingredientRowIsValid`'s own doc (audit finding).
   const hasIncompleteIngredient = validIngredients.some((i) => !ingredientRowIsValid(i));
+  // A row with numbers but no name used to be dropped on save without a word.
+  const hasUnnamedIngredient = ingredients.some((i) => i.name.trim().length === 0 && !isBlankRow(i));
+  const weightProblem =
+    cookedWeightProvided && parsedCookedWeight.valid
+      ? cookedWeightProblem(
+          validIngredients.reduce((sum, i) => sum + (parseRequiredNumber(i.kcal).value ?? 0), 0),
+          parsedCookedWeight.value
+        )
+      : null;
   const canSave =
     !loadingExisting &&
     name.trim().length > 0 &&
     cookedWeightValid &&
+    parsedServings.ok &&
     validIngredients.length > 0 &&
-    !hasIncompleteIngredient;
+    !hasIncompleteIngredient &&
+    !hasUnnamedIngredient &&
+    weightProblem === null;
 
-  // Why Save is disabled, in one sentence. A disabled button with no
-  // explanation reads as broken — and in quick mode this is reachable on
-  // the first screenful, before anything has been typed, which is exactly
-  // where "nothing happens when I tap Create pot" would end the feature.
-  //
-  // Deliberately coarse: a ROW that fails validation already explains
-  // itself in its own note below the fields (the density and Atwater
-  // blocks above), so this only names the conditions those notes cannot
-  // speak for — a missing name, a bad cooked weight, an empty pot.
-  // Reported in fix-order, so it always names the next thing to do.
+  // Why Save is disabled, in one sentence, in the order to fix them.
   const saveBlockReason = (() => {
     if (loadingExisting) return 'Loading this pot…';
     if (name.trim().length === 0) return 'Name the pot to save it.';
-    if (!cookedWeightValid) return 'Cooked weight must be greater than zero, or left blank.';
-    if (validIngredients.length === 0)
-      return 'Add at least one ingredient — a pot with no ingredients has no calories per gram.';
-    if (hasIncompleteIngredient) return 'Every ingredient needs its weight, calories and macros filled in.';
-    return null;
+    if (!cookedWeightValid) return 'Cooked weight must be more than zero, or left blank.';
+    if (!parsedServings.ok) return 'Servings must be a number up to 100, or left blank.';
+    if (hasUnnamedIngredient) return 'Name every ingredient, or remove the row.';
+    if (validIngredients.length === 0) return 'Add at least one ingredient.';
+    if (hasIncompleteIngredient) return 'Fill in weight, calories and macros for every ingredient. A macro can be 0.';
+    return weightProblem;
   })();
 
   // Live preview of the pot's own honesty measure (task brief "the pot's
@@ -418,10 +465,13 @@ export function PotCreateScreen() {
     cookedWeightValid && cookedWeightProvided && parsedCookedWeight.value ? ingredientTotals.kcal / parsedCookedWeight.value : null;
   const fatCheck = checkFatPlausibility(ingredientTotals, previewKcalPerG);
 
-  const handleSave = async () => {
-    if (!canSave) return;
-    setSaving(true);
-    try {
+  const handleSave = () =>
+    once('save', async () => {
+      if (!canSave || !parsedServings.ok) return;
+      const servings = parsedServings.servings;
+      setSaving(true);
+      setSaveError(null);
+      const ok = await runAction('save this pot', async () => {
       const db = await getDatabase();
       const potIngredients: PotIngredient[] = validIngredients.map((i) => ({
         name: i.name.trim(),
@@ -445,16 +495,29 @@ export function PotCreateScreen() {
         // CURRENT ingredients/cooked weight — see potRepo.updatePot's own
         // doc for the remaining_g-preservation rule and the guarantee
         // that already-logged food_entry rows are never touched.
-        await updatePot(db, { id: potId, name: name.trim(), totalWeightG, ingredients: potIngredients });
+        await updatePot(db, { id: potId, name: name.trim(), totalWeightG, ingredients: potIngredients, servings });
       } else {
-        await createPot(db, { name: name.trim(), totalWeightG, ingredients: potIngredients });
+        await createPot(db, { name: name.trim(), totalWeightG, ingredients: potIngredients, servings });
       }
-      navigation.goBack();
-    } finally {
+      });
       setSaving(false);
-    }
-  };
+      // This screen is a sheet, so a toast would sit behind it.
+      if (!ok) {
+        setSaveError('Couldn’t save this pot. Please try again.');
+        return;
+      }
+      setSaved(true);
+      showToast(potId ? 'Pot updated' : 'Pot saved');
+    });
 
+  if (notFound) {
+    return (
+      <View style={[styles.screen, styles.content]}>
+        <Text style={styles.hint}>This pot is no longer here.</Text>
+        <Button label="Close" variant="secondary" onPress={() => navigation.goBack()} />
+      </View>
+    );
+  }
   if (loadingExisting) {
     return <View style={styles.screen} />;
   }
@@ -466,30 +529,31 @@ export function PotCreateScreen() {
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
       >
-        {/* design/MealPrep.dc.html opens with a 28px title + 13px
-            subtitle, but that artboard is a full-bleed phone screen.
-            This route is a native modal stack screen (App.tsx sets
-            `title: 'New pot' | 'Edit pot'` and leaves the header shown),
-            so the title is already on screen — rendering the artboard's
-            title here too would print it twice. What the artboard's
-            subtitle actually carries is the screen's one non-obvious
-            rule, so that is what stays: a pot is valued once and every
-            serving inherits it. */}
-        <Text style={styles.subtitle}>
-          {potId
-            ? 'Total kcal and macros are what every serving is valued from.'
-            : quick
-              ? 'Photograph the cooked pot. Every serving after is just a weight.'
-              : 'Log the batch once. Every serving after is just a weight.'}
-        </Text>
-
         <Text style={styles.label}>Pot name</Text>
         <TextInput
           style={styles.textInput}
           value={name}
-          onChangeText={setName}
-          placeholder="e.g. Chicken &amp; dal batch"
+          onChangeText={(v) => {
+            setDirty(true);
+            setName(v);
+          }}
+          placeholder="e.g. Chicken &amp; dal"
           placeholderTextColor={colors.textTertiary}
+          accessibilityLabel="Pot name"
+        />
+
+        <Text style={styles.label}>Makes how many servings? (optional)</Text>
+        <TextInput
+          style={styles.textInput}
+          value={servingsText}
+          onChangeText={(v) => {
+            setDirty(true);
+            setServingsText(v);
+          }}
+          keyboardType="decimal-pad"
+          placeholder="e.g. 4"
+          placeholderTextColor={colors.textTertiary}
+          accessibilityLabel="Number of servings"
         />
 
         {/* Quick door: the one action that populates this pot, up top where
@@ -505,10 +569,7 @@ export function PotCreateScreen() {
               fullWidth
               accessibilityHint="Photograph the finished, cooked pot"
             />
-            <Text style={styles.quickDoorHint}>
-              Take one photo of the finished dish. The model reads roughly what went into it — you check and fix
-              every number before saving.
-            </Text>
+            <Text style={styles.quickDoorHint}>One photo of the finished pot. Check every number before saving.</Text>
           </View>
         )}
 
@@ -523,19 +584,19 @@ export function PotCreateScreen() {
             pot, or the app will ask for it at the first serving. */}
         <View style={styles.cookedWeightCallout}>
           <Text style={styles.cookedWeightTitle}>Finished / COOKED weight (optional)</Text>
-          <Text style={styles.hint}>
-            {quick
-              ? 'Weigh the finished pot and type the number. Needed to value a serving — leave it blank and you’ll be asked at your first serving.'
-              : 'Needed to value a serving — the batch total is already known from your ingredients below. Leave this blank if you haven’t weighed the pot yet; you’ll be asked at your first serving, or you can set it here any time.'}
-          </Text>
+          <Text style={styles.hint}>Food only, without the pot it’s in. Only needed to log by weight.</Text>
           <View style={styles.cookedWeightRow}>
             <TextInput
               style={styles.cookedWeightInput}
               value={cookedWeightG}
-              onChangeText={setCookedWeightG}
+              onChangeText={(v) => {
+                setDirty(true);
+                setCookedWeightG(v);
+              }}
               keyboardType="decimal-pad"
               placeholder="not yet weighed"
               placeholderTextColor={colors.textTertiary}
+              accessibilityLabel="Finished cooked weight in grams"
             />
             <Text style={styles.unit}>g cooked</Text>
           </View>
@@ -548,9 +609,8 @@ export function PotCreateScreen() {
             per-gram figure. */}
         {ingredientTotals.kcal > 0 && (
           <Text style={styles.totalsLine}>
-            Batch total: {Math.round(ingredientTotals.kcal)} kcal · P{Math.round(ingredientTotals.protein_g)} C
-            {Math.round(ingredientTotals.carbs_g)} F{Math.round(ingredientTotals.fat_g)}
-            {!cookedWeightProvided ? ' — servings can’t be valued until this pot is weighed.' : ''}
+            Whole pot: {formatKcal(ingredientTotals.kcal)} · protein {Math.round(ingredientTotals.protein_g)} g · carbs{' '}
+            {Math.round(ingredientTotals.carbs_g)} g · fat {Math.round(ingredientTotals.fat_g)} g
           </Text>
         )}
 
@@ -565,7 +625,7 @@ export function PotCreateScreen() {
             The detailed (non-quick) flow never sees this toggle at all. */}
         {quick && (
           <Button
-            label={showWhy ? 'Hide the other ways to add ingredients' : 'Oil, spices, and other ways to add ingredients'}
+            label={showWhy ? 'Hide oil, spices and search' : 'Add oil, spices or search'}
             variant="ghost"
             size="sm"
             onPress={() => setShowWhy((v) => !v)}
@@ -590,29 +650,17 @@ export function PotCreateScreen() {
           <Button label="Scan barcode" variant="secondary" size="sm" style={styles.addMethod} onPress={() => navigation.navigate('PotBarcodeAdd')} />
         </View>
 
-        <Text style={styles.oilLabel}>Cooking oil/ghee — the amount no photo can see:</Text>
+        <Text style={styles.oilLabel}>Don’t forget cooking oil or ghee</Text>
         <View style={styles.oilRow}>
           {QUICK_ADD_PRESETS.map((preset) => (
             <Pill key={preset.id} label={`+ ${preset.label}`} onPress={() => addPresetIngredient(preset)} />
           ))}
         </View>
 
-        {/* Task brief #2: spices/aromatics are individually tiny (5-10
-            kcal each) and typing ten of them fails the 10-second test for
-            no material accuracy gain — but silently dropping them isn't
-            honest either. One tap adds an honest, editable stand-in; see
-            SPICE_AROMATICS_PRESET's own doc for exactly where the default
-            figure comes from. Oil/ghee is deliberately NOT folded into
-            this default — the reminder below is the whole point. */}
-        <Text style={styles.oilLabel}>Spices add up to very little — a fast, honest default:</Text>
-        <View style={styles.oilRow}>
+        <View style={styles.spiceRow}>
           <Pill label={`+ ${SPICE_AROMATICS_PRESET.label}`} onPress={() => addPresetIngredient(SPICE_AROMATICS_PRESET)} />
+          <InfoButton id="spiceMix" />
         </View>
-        <Text style={styles.hintSmall}>
-          Basis: ~15g of mixed ground spice (turmeric, cumin, coriander, chilli) at ~320 kcal/100g — a rough,
-          adjustable stand-in for a typical batch, not a real measurement. Oil/ghee is not a spice — add it with the
-          chips above.
-        </Text>
 
         {/* Task brief "Also" section: a neutral, dismissible-by-editing
             question, never a warning (PRD §10 forbids the red/guilt
@@ -634,7 +682,7 @@ export function PotCreateScreen() {
         <View style={styles.ingredientsSectionHeader}>
           <Text style={styles.ingredientsSectionLabel}>Ingredients</Text>
           <Text style={styles.rawWeightNote}>
-            {potBasis === 'cooked' ? 'Cooked weight, as it came out of the pot' : 'RAW weight, before cooking'}
+            {potBasis === 'cooked' ? 'Cooked weight, as served' : 'RAW weight, before cooking'}
           </Text>
         </View>
 
@@ -664,6 +712,7 @@ export function PotCreateScreen() {
                   onChangeText={(v) => updateIngredient(i, { name: v })}
                   placeholder="Ingredient name"
                   placeholderTextColor={colors.textTertiary}
+                  accessibilityLabel={`Ingredient ${i + 1} name`}
                 />
                 {/* Per-row confidence (task brief, PRD §10): at a glance, which
                     rows are panel-accurate and which are guesses — 'exact' rows
@@ -690,11 +739,6 @@ export function PotCreateScreen() {
                 <NumField label="Carbs g" value={ing.carbs_g} onChange={(v) => handleMacroChange(i, 'carbs_g', v)} />
                 <NumField label="Fat g" value={ing.fat_g} onChange={(v) => handleMacroChange(i, 'fat_g', v)} />
               </View>
-              {!ing.per100g && ing.name.trim().length > 0 && (
-                <Text style={styles.hintSmall}>
-                  Not yet scalable — fill in every field once; grams edits will then rescale macros automatically.
-                </Text>
-              )}
               {/* Blocking (this row fails ingredientRowIsValid), unlike the
                   Atwater note beneath it — see the equivalent note on
                   FoodEntryScreen for why the two differ. Surfaces the
@@ -767,20 +811,13 @@ export function PotCreateScreen() {
                   />
                 )}
                 {ingredients.length > 1 && (
-                  <Button label="Remove" variant="ghost" size="sm" onPress={() => removeIngredientRow(i)} />
+                  <Button label="Remove" variant="ghost" size="sm" onPress={() => removeIngredientRow(i)} accessibilityHint={`Remove ${ing.name || 'this ingredient'}`} />
                 )}
               </View>
             </Card>
           );
         })}
         <Button label="Add ingredient manually" variant="secondary" onPress={addIngredientRow} fullWidth style={styles.addButton} />
-
-        {hasIncompleteIngredient && (
-          <Text style={styles.validationHint}>
-            Fill in grams, kcal, protein, carbs, and fat for every named ingredient before saving — grams must be
-            greater than zero; a macro can be 0 but not negative, and blank isn&apos;t allowed either.
-          </Text>
-        )}
 
         {/* The pot's own honesty (task brief): a live preview of how much
             of this pot's calories are backed by an exact scan/database
@@ -799,7 +836,7 @@ export function PotCreateScreen() {
               ) : (
                 <Text style={styles.closingKcalPerG}>Not yet weighed</Text>
               )}
-              <Text style={styles.closingTotalKcal}>{Math.round(confidenceSummary.totalKcal).toLocaleString()} kcal total</Text>
+              <Text style={styles.closingTotalKcal}>{formatKcal(confidenceSummary.totalKcal)} total</Text>
             </View>
             <Text style={styles.confidenceSummary}>{formatPotConfidence(confidenceSummary)}</Text>
           </View>
@@ -812,8 +849,7 @@ export function PotCreateScreen() {
             change (PRD §10). */}
         {potId && (
           <Text style={styles.editNotice}>
-            Saves apply to every serving logged from this pot from now on. Servings you&apos;ve already logged keep
-            the numbers they were logged with.
+            Past servings won’t change. New numbers apply from your next serving.
           </Text>
         )}
 
@@ -823,6 +859,12 @@ export function PotCreateScreen() {
         {saveBlockReason !== null && (
           <Text style={styles.hintSmall} accessibilityLiveRegion="polite">
             {saveBlockReason}
+          </Text>
+        )}
+
+        {saveError && (
+          <Text style={styles.hintSmall} accessibilityLiveRegion="assertive">
+            {saveError}
           </Text>
         )}
 
@@ -840,6 +882,7 @@ export function PotCreateScreen() {
 
       <IngredientSearchModal
         visible={searchModalVisible}
+        basis={potBasis}
         onClose={() => setSearchModalVisible(false)}
         onPick={addFromSearch}
         onManualEntry={(name) => {
@@ -854,6 +897,10 @@ export function PotCreateScreen() {
   );
 }
 
+function isBlankRow(i: IngredientDraft): boolean {
+  return [i.name, i.gramsRaw, i.kcal, i.protein_g, i.carbs_g, i.fat_g].every((v) => v.trim() === '');
+}
+
 function NumField({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
   return (
     <View style={styles.numField}>
@@ -865,6 +912,7 @@ function NumField({ label, value, onChange }: { label: string; value: string; on
         keyboardType="decimal-pad"
         placeholder="0"
         placeholderTextColor={colors.textTertiary}
+        accessibilityLabel={label}
       />
     </View>
   );
@@ -877,15 +925,6 @@ const styles = StyleSheet.create({
   },
   content: {
     padding: spacing.lg,
-  },
-  // design/MealPrep.dc.html's subtitle line. The title above it is the
-  // native modal header's (see the render comment), so this is the whole
-  // in-body preamble — 13px `textTertiary`, one block's worth of space
-  // before the first section (24px, the "between blocks" step).
-  subtitle: {
-    ...type.caption,
-    color: colors.textTertiary,
-    marginBottom: spacing.lg,
   },
   sectionTitle: {
     ...type.sectionLabel,
@@ -919,10 +958,11 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     marginBottom: spacing.sm,
   },
-  validationHint: {
-    ...type.small,
-    color: colors.textSecondary,
-    marginTop: spacing.sm,
+  spiceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    marginBottom: spacing.md,
   },
   hintSmall: {
     ...type.small,

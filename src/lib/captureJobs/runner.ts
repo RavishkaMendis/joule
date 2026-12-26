@@ -26,28 +26,56 @@ import { mealPhotoUris, type CaptureJobInput } from './types';
  * The base64 to send for one photo.
  *
  *   1. A legacy in-memory payload (`provided`) with no crop to apply is used
- *      as-is — that is what jobs submitted before downscaling existed carry.
+ *      as-is.
  *   2. Otherwise the file is decoded, cropped to the label guide if one was
- *      recorded, downsized and re-encoded (ai/imagePrep.ts) — which is what
- *      keeps four meal photos under the proxy's body limit, and is why new
- *      jobs submit only a `uri`.
- *   3. If the manipulator cannot handle the file, fall back to whatever raw
- *      bytes exist rather than failing a scan over an optimisation: the
- *      in-memory payload, else the file read as-is. A full-size frame can
- *      still be too big for the proxy, in which case the proxy's own error
- *      reaches the user — better than a silent drop.
+ *      recorded, downsized and re-encoded as JPEG (ai/imagePrep.ts), which
+ *      also handles HEIC and PNG gallery picks.
+ *   3. If the manipulator cannot handle the file, fall back to the raw bytes,
+ *      except HEIC, which the model cannot read.
  *
- * A file that is simply gone still throws (from the final read), so the job
- * fails with the real reason.
+ * Throws `UnreadablePhoto` when there is nothing usable to send.
  */
-async function resolveBase64(uri: string, provided?: string, guide?: GuidePlacement): Promise<string> {
-  if (provided && !guide) return provided;
+async function resolveBase64(uri: string, provided?: string, guide?: GuidePlacement, maxEdge?: number): Promise<string> {
+  if (provided && !guide && !maxEdge) return provided;
   try {
-    return (await prepareImageForAi(uri, { guide })).base64;
-  } catch {
+    return (await prepareImageForAi(uri, { guide, ...(maxEdge ? { maxEdge } : {}) })).base64;
+  } catch (err) {
+    console.error('[capture] could not prepare photo', err);
     if (provided) return provided;
-    return readFileAsBase64(uri);
+    let raw: string;
+    try {
+      raw = await readFileAsBase64(uri);
+    } catch {
+      throw new UnreadablePhoto();
+    }
+    // "ftyp" at byte 4: a HEIC/HEIF container.
+    if (/^[A-Za-z0-9+/]{6}Z0eX/.test(raw)) throw new UnreadablePhoto();
+    return raw;
   }
+}
+
+class UnreadablePhoto extends Error {}
+
+/** Base64 budget for all photos of one request, under the proxy's 4 MB body cap with room for the prompt. */
+const MAX_PHOTOS_CHARS = 3_600_000;
+/** Smaller long edges tried in turn when the usual size does not fit the budget. */
+const SMALLER_EDGES = [1024, 800];
+
+/**
+ * All photos, shrunk further if together they would not fit. Sequential, not
+ * Promise.all: each decode holds a full-size bitmap, and four in flight at
+ * once is the kind of spike that gets a phone's app killed. Every photo must
+ * read: sending three of four would estimate a different meal.
+ */
+async function resolvePhotos(uris: string[], provided?: string, guide?: GuidePlacement): Promise<string[] | null> {
+  for (const maxEdge of [undefined, ...SMALLER_EDGES]) {
+    const photos: string[] = [];
+    for (let i = 0; i < uris.length; i++) {
+      photos.push(await resolveBase64(uris[i], i === 0 ? provided : undefined, guide, maxEdge));
+    }
+    if (photos.reduce((sum, p) => sum + p.length, 0) <= MAX_PHOTOS_CHARS) return photos;
+  }
+  return null;
 }
 
 /**
@@ -84,26 +112,27 @@ export function captureJobSourceExists(input: CaptureJobInput): boolean {
 }
 
 export async function executeCaptureJob(input: CaptureJobInput): Promise<AiRunResult> {
-  switch (input.kind) {
-    case 'label_ocr': {
-      const base64 = await resolveBase64(input.photoUri, input.photoBase64, input.guide);
-      return runLabelOcr(base64, input.photoMimeType);
-    }
+  let photos: string[] | null;
+  try {
+    photos =
+      input.kind === 'label_ocr'
+        ? await resolvePhotos([input.photoUri], input.photoBase64, input.guide)
+        : await resolvePhotos(mealPhotoUris(input), input.photoBase64);
+  } catch (err) {
+    if (err instanceof UnreadablePhoto) return { ok: false, reason: 'photo_unreadable' };
+    throw err;
+  }
+  if (!photos) return { ok: false, reason: 'photo_too_large' };
 
-    case 'meal_photo': {
-      const uris = mealPhotoUris(input);
-      // Sequential, not Promise.all: each decode holds a full-size bitmap,
-      // and four in flight at once is the kind of spike that gets a phone's
-      // app killed.
-      const photos: string[] = [];
-      for (let i = 0; i < uris.length; i++) {
-        photos.push(await resolveBase64(uris[i], i === 0 ? input.photoBase64 : undefined));
-      }
+  // Everything prepared here is a JPEG, whatever the source file was.
+  switch (input.kind) {
+    case 'label_ocr':
+      return runLabelOcr(photos[0], input.photoMimeType);
+    case 'meal_photo':
       // One photo goes down the original single-image path unchanged.
       return runMealPhoto(photos.length === 1 ? photos[0] : photos, {
         photoMimeType: input.photoMimeType,
         textNote: input.textNote,
       });
-    }
   }
 }

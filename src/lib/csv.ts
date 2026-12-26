@@ -20,9 +20,20 @@ function needsQuoting(field: string): boolean {
   return field.includes(',') || field.includes('"') || field.includes('\n') || field.includes('\r');
 }
 
+const PLAIN_NUMBER = /^[+-]?(\d+(\.\d*)?|\.\d+)(e[+-]?\d+)?$/i;
+
+/**
+ * A spreadsheet runs a cell that starts with = + - @ as a formula, and food
+ * names come from barcode databases and shared pots. An apostrophe makes it
+ * text; real numbers are left alone.
+ */
+function neutralise(str: string): string {
+  return /^[=+\-@\t\r]/.test(str) && !PLAIN_NUMBER.test(str) ? `'${str}` : str;
+}
+
 function escapeField(value: unknown): string {
   if (value === null || value === undefined) return '';
-  const str = String(value);
+  const str = neutralise(String(value));
   if (!needsQuoting(str)) return str;
   return `"${str.replace(/"/g, '""')}"`;
 }

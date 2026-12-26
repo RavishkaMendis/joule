@@ -15,7 +15,7 @@ import type { OneRepMaxEstimate } from '../../lib/training/oneRepMax';
 const CONFIDENCE_LABEL: Record<OneRepMaxEstimate['confidence'], string | null> = {
   high: null,
   medium: 'estimated',
-  low: 'rough estimate — high rep count',
+  low: 'rough estimate, high reps',
 };
 
 export function OneRepMaxBadge({ estimate }: { estimate: OneRepMaxEstimate | null }) {
@@ -27,7 +27,7 @@ export function OneRepMaxBadge({ estimate }: { estimate: OneRepMaxEstimate | nul
   return (
     <View style={styles.container}>
       <Text style={[styles.value, { color }]}>~{Math.round(estimate.value)} kg</Text>
-      <Text style={styles.unitLabel}>est. 1RM</Text>
+      <Text style={styles.unitLabel}>est. one-rep max</Text>
       {caption && <Text style={styles.caption}>{caption}</Text>}
     </View>
   );
@@ -46,10 +46,10 @@ const styles = StyleSheet.create({
   },
   unitLabel: {
     ...type.caption,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
   },
   caption: {
     ...type.small,
-    color: colors.textTertiary,
+    color: colors.textSecondary,
   },
 });

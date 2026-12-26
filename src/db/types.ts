@@ -132,6 +132,8 @@ export type FoodEntryRow = {
    * and every plain weighed serving. Never read by `src/engine/**`.
    */
   photo_scale: number | null;
+  /** Schema v14. Share of the pot a portion serving took; NULL/absent for anything weighed or not from a pot. */
+  pot_fraction?: number | null;
 };
 
 /** Row shape for `saved_food` (PRD §3). */
@@ -213,6 +215,10 @@ export type PotRow = {
   /** JSON-encoded array, for reference/editing. */
   ingredients: string;
   is_active: number;
+  /** Schema v14. How many servings the batch makes, if the cook said. */
+  servings?: number | null;
+  /** Schema v14. Share of the batch left (0..1); NULL until a serving or edit after v14. */
+  remaining_fraction?: number | null;
 };
 
 /**

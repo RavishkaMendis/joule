@@ -37,6 +37,8 @@ export type NewPotInput = {
    */
   totalWeightG: number | null;
   ingredients: potRepo.PotIngredient[];
+  /** How many servings the batch makes, if said. */
+  servings?: number | null;
 };
 
 export async function createPot(db: Database, input: NewPotInput, createdAt: number = Date.now()): Promise<PotRow> {
@@ -46,6 +48,7 @@ export async function createPot(db: Database, input: NewPotInput, createdAt: num
     created_at: createdAt,
     total_weight_g: input.totalWeightG,
     ingredients: input.ingredients,
+    servings: input.servings,
   });
 }
 
@@ -55,6 +58,8 @@ export type UpdatePotInput = {
   ingredients: potRepo.PotIngredient[];
   /** New cooked weight, or `null` to leave/set it unweighed. */
   totalWeightG: number | null;
+  /** Omitted keeps what's stored. */
+  servings?: number | null;
 };
 
 /**
@@ -70,6 +75,7 @@ export async function updatePot(db: Database, input: UpdatePotInput): Promise<Po
     name: input.name,
     ingredients: input.ingredients,
     total_weight_g: input.totalWeightG,
+    servings: input.servings,
   });
 }
 
@@ -141,7 +147,7 @@ export async function duplicatePotForCookAgain(db: Database, sourcePotId: string
   if (!source) throw new Error(`duplicatePotForCookAgain: no pot with id ${sourcePotId}`);
   return createPot(
     db,
-    { name: source.name, totalWeightG: null, ingredients: parsePotIngredients(source) },
+    { name: source.name, totalWeightG: null, ingredients: parsePotIngredients(source), servings: source.servings },
     createdAt
   );
 }
@@ -646,9 +652,22 @@ export function potRemainingStatusFromFields(remainingG: number | null, totalWei
   return { label: `${Math.round(remainingG)}g left${low ? ' · running low' : ''}`, low };
 }
 
-/** Convenience wrapper over a stored `PotRow`. */
-export function potRemainingStatus(pot: Pick<PotRow, 'remaining_g' | 'total_weight_g'>): PotRemainingStatus {
-  return potRemainingStatusFromFields(pot.remaining_g, pot.total_weight_g);
+/** Convenience wrapper over a stored `PotRow`. An unweighed pot says the share left. */
+export function potRemainingStatus(pot: Pick<PotRow, 'remaining_g' | 'total_weight_g' | 'remaining_fraction'>): PotRemainingStatus {
+  if (pot.remaining_g !== null) return potRemainingStatusFromFields(pot.remaining_g, pot.total_weight_g);
+  const left = potRepo.potFractionLeft(pot);
+  if (left >= 0.999) return { label: 'Not started', low: false };
+  if (left < 0.005) return { label: 'About empty', low: true };
+  return { label: `About ${Math.round(left * 100)}% left`, low: left < LOW_REMAINING_FRACTION };
+}
+
+/** Log a share of the batch. No scale, no cooked weight. */
+export async function logPotPortion(
+  db: Database,
+  args: { potId: string; date: string; fraction: number; mealType?: MealType | null },
+  loggedAt: number = Date.now()
+): Promise<{ entry: FoodEntryRow; pot: PotRow }> {
+  return potRepo.logPortion(db, { ...args, entryId: generateId('entry'), loggedAt });
 }
 
 /** Parses a stored `PotRow.ingredients` JSON blob. Never throws on malformed/legacy JSON — falls back to an empty list rather than crashing a pot list render. Shared by every `PotRow -> derived summary` helper below so there's exactly one place that degrades a bad blob. */
@@ -669,7 +688,7 @@ export function potConfidenceSummary(pot: PotRow): PotConfidenceSummary {
 /** Formats `exactEnergyFraction` as the one honest sentence surfaced in the UI — a real, computed proportion, never an invented score or grade. */
 export function formatPotConfidence(summary: PotConfidenceSummary): string {
   const pct = Math.round(summary.exactEnergyFraction * 100);
-  return `${pct}% of this pot's calories came from a scanned barcode or database match`;
+  return `${pct}% of this pot’s calories are from exact values (label, database or typed in)`;
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -752,7 +771,7 @@ export function potFatPlausibility(pot: PotRow): FatPlausibilityCheck {
 }
 
 /** The one neutral, factual sentence surfaced for a flagged pot — a question, never an accusation. */
-export const FAT_PLAUSIBILITY_NOTE = 'No cooking oil or fat was added — was any used?';
+export const FAT_PLAUSIBILITY_NOTE = 'No oil or fat added. Did you use any?';
 
 // Dismissal is PER-POT (unlike the single-flag app_pot_nudge table) and
 // persists across app restarts, same "CREATE TABLE IF NOT EXISTS app_*"
@@ -831,8 +850,8 @@ export function resetPotFatNoteTableForTesting(): void {
 
 export const SPICE_AROMATICS_PRESET: QuickAddPreset = {
   id: 'spices_aromatics',
-  label: '~15g mixed spice (≈48 kcal)',
-  name: 'Spices & aromatics (mixed)',
+  label: 'Spices (15 g)',
+  name: 'Spices (mixed)',
   grams: 15,
   per100g: { kcal: 320, protein_g: 12, carbs_g: 50, fat_g: 10 },
 };
@@ -1028,6 +1047,28 @@ export async function logPotServing(
 }
 
 // ─────────────────────────────────────────────────────────────────────────
+// TYPO GUARDS — both numbers below divide or subtract into every serving.
+// ─────────────────────────────────────────────────────────────────────────
+
+/** Pure fat is 9 kcal per gram, so no cooked pot can be denser than that. */
+const MAX_POT_KCAL_PER_G = 9.05;
+
+/** A sentence when the cooked weight is too small to be true for these calories, else null. */
+export function cookedWeightProblem(totalKcal: number, cookedWeightG: number): string | null {
+  if (!(cookedWeightG > 0) || !(totalKcal / cookedWeightG > MAX_POT_KCAL_PER_G)) return null;
+  return `That cooked weight is too small for ${Math.round(totalKcal)} kcal of ingredients. Check the number.`;
+}
+
+export const MIN_CONTAINER_TARE_G = 5;
+export const MAX_CONTAINER_TARE_G = 10_000;
+
+/** A sentence when an empty container's weight is obviously a typo, else null. */
+export function containerTareProblem(tareG: number): string | null {
+  if (tareG >= MIN_CONTAINER_TARE_G && tareG <= MAX_CONTAINER_TARE_G) return null;
+  return `An empty container usually weighs ${MIN_CONTAINER_TARE_G} g to 10,000 g. Check the number.`;
+}
+
+// ─────────────────────────────────────────────────────────────────────────
 // SAVED CONTAINERS — thin id-generation wrapper over potRepo, same
 // pattern as createPot/logPotServing above.
 // ─────────────────────────────────────────────────────────────────────────
@@ -1042,6 +1083,11 @@ export async function getContainers(db: Database): Promise<PotContainerRow[]> {
 
 export async function deleteContainer(db: Database, id: string): Promise<void> {
   return potRepo.deleteContainer(db, id);
+}
+
+/** Undo for a removed container. */
+export async function restoreContainer(db: Database, row: PotContainerRow): Promise<void> {
+  return potRepo.restoreContainer(db, row);
 }
 
 /** Renames a saved container (task brief "Container rename/delete UI"). Thin passthrough, same pattern as the rest of this section. */
