@@ -58,12 +58,12 @@ export function Button({
         fullWidth && styles.fullWidth,
         variantBase[variant],
         pressed && !inactive && variantPressed[variant],
-        disabled && styles.disabled,
+        disabled && variant !== 'ghost' && styles.disabled,
         style,
       ]}
     >
       <View style={styles.content}>
-        <Text style={[type.button, { color: labelColor[variant] }, loading && styles.hidden]} numberOfLines={1}>
+        <Text style={[type.button, { color: disabled ? colors.textTertiary : labelColor[variant] }, loading && styles.hidden]} numberOfLines={1}>
           {label}
         </Text>
         {loading ? (
@@ -108,7 +108,9 @@ export const buttonStyles = StyleSheet.create({
   md: { minHeight: 52 },
   sm: { minHeight: minTouchTarget, paddingHorizontal: spacing.md },
   fullWidth: { alignSelf: 'stretch' },
-  disabled: { opacity: 0.4 },
+  // A flat neutral, not a faded accent: dark ink on a dimmed periwinkle was
+  // close to unreadable, and people do need to read what they can't do yet.
+  disabled: { backgroundColor: colors.surfaceRaised, borderColor: 'transparent' },
   content: { alignItems: 'center', justifyContent: 'center' },
   hidden: { opacity: 0 },
   spinner: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, alignItems: 'center', justifyContent: 'center' },

@@ -37,7 +37,7 @@ export function ScreenHeader({ title, info, subtitle, right, style }: ScreenHead
 export const screenHeaderStyles = StyleSheet.create({
   row: {
     flexDirection: 'row',
-    alignItems: 'flex-end',
+    alignItems: 'center',
     justifyContent: 'space-between',
     gap: spacing.md,
     paddingHorizontal: spacing.gutter,
@@ -48,6 +48,6 @@ export const screenHeaderStyles = StyleSheet.create({
   titleRow: { flexDirection: 'row', alignItems: 'center' },
   title: { color: colors.text, flexShrink: 1 },
   subtitle: { color: colors.textSecondary, marginTop: spacing.xs },
-  right: { paddingBottom: spacing.xs },
+  right: { flexShrink: 0 },
 });
 const styles = screenHeaderStyles;

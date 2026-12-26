@@ -87,6 +87,7 @@ export const INFO = {
     body: [
       'Shows the exercises you do most. Bars compare the heaviest set in your first workout and your latest.',
       'The percentage compares your last two workouts, so it can point the other way.',
+      'Est. one-rep max is the most you could probably lift once, worked out from your weight and reps. Hollow dots come from higher-rep sets, where it’s less reliable.',
     ],
   },
   estimatedOneRepMax: {
