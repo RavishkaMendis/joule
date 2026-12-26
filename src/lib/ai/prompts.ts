@@ -21,6 +21,7 @@ export function buildLabelOcrPrompt(): string {
     'Also transcribe any of these if printed, per 100 g, into micros_per_100g using these keys and units: fiber (g), sugars (g), saturated_fat (g), sodium (mg), potassium (mg), calcium (mg), iron (mg), magnesium (mg), zinc (mg), vitamin_a (µg), vitamin_c (mg), vitamin_d (µg), vitamin_e (mg), vitamin_k (µg), vitamin_b12 (µg), folate (µg). Include ONLY values actually printed as an amount — never a value you infer, and never 0 for something that simply is not listed. Ignore "% daily intake" figures.',
     'Set grams to 100 unless the photo shows a different reference amount was used for this reading.',
     'Return exactly one item in the items array for this product. Use the product name and brand if visible, otherwise a short generic description.',
+    'If no nutrition panel is readable (blank, blurred, dark, or not a label), return an empty items array. Never fill in zeros for numbers you cannot read.',
     "Set confidence to 'exact' if the panel is clearly legible, 'high' if mostly legible with minor guesswork, 'medium' if partially obscured/blurry, 'low' if you are largely guessing.",
     'In assumptions, state anything you had to assume (e.g. "per-serving column used because per-100g was cropped out", "energy given only in kJ, converted flag left to app").',
     JSON_ONLY_REMINDER,

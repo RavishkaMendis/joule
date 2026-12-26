@@ -122,6 +122,12 @@ export function mapItemToPendingEntry(
     return { ok: false, reason: `macros ${macros.join('/')} per 100 g are impossible`, item };
   }
 
+  // An unreadable label comes back as zeros the model admits it guessed. Water
+  // and diet drinks also read zero, but from a panel it could actually see.
+  if (source === 'label_ocr' && item.confidence === 'low' && kcalPer100g === 0 && macros.every((v) => v === 0)) {
+    return { ok: false, reason: 'nothing readable on the label', item };
+  }
+
   const scale = grams / 100;
   const per100g = {
     kcal: kcalPer100g,

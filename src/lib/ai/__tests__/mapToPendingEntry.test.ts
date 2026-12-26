@@ -278,3 +278,16 @@ describe('micros_per_100g mapping', () => {
     expect(overridden.microsPer100g).toEqual({ iron: 1 });
   });
 });
+
+describe('a label that could not be read', () => {
+  const zeros = { kcal_per_100g: 0, protein_per_100g: 0, carbs_per_100g: 0, fat_per_100g: 0 };
+
+  it('is not offered as a 0 kcal food', () => {
+    expect(mapItemToPendingEntry(fixtureItem({ ...zeros, confidence: 'low' }), 'label_ocr').ok).toBe(false);
+  });
+
+  it('still accepts a real zero: water from a clear label, black coffee in a photo', () => {
+    expect(mapItemToPendingEntry(fixtureItem({ ...zeros, confidence: 'exact' }), 'label_ocr').ok).toBe(true);
+    expect(mapItemToPendingEntry(fixtureItem({ ...zeros, confidence: 'low' }), 'meal_photo').ok).toBe(true);
+  });
+});
