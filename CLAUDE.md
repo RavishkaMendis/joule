@@ -4,9 +4,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Current state
 
-**Pre-implementation.** The repository contains only [PRD-macro-tracker.md](PRD-macro-tracker.md) — no source, no package manifest, no git history. There are no build, lint, or test commands yet because nothing has been scaffolded.
+**Built and in use.** All PRD phases ship: engine, food logging, pots, training, AI capture and coach. App version 1.2.0, database schema v14. [PRD-macro-tracker.md](PRD-macro-tracker.md) is the original spec and still settles design intent, but where it and the code disagree, read the code first: much of what a plan calls "missing" already exists somewhere else.
 
-The PRD is the spec and is detailed enough to build from directly. Read it before proposing structure; it settles most design questions already (stack, schema, algorithms, tuning constants, build order).
+- Checks: `npx tsc --noEmit`, `npx eslint .`, `npx jest`. All three must be clean before a commit.
+- `src/engine/` is pure maths, `src/db/` is schema and repositories, `src/lib/` is app logic, `src/screens/` and `src/components/` are UI, `proxy/` is the AI server.
+- Shared pieces to reuse: ⓘ copy lives in `src/lib/infoCopy.ts` (never explain things in plain text on a screen), `runAction` for failures, `useSingleFlight` against double taps, `useToday` for the date, `normaliseNumberText` for typed numbers, `inTransaction` for multi-step writes. `inTransaction` queues, so nesting it deadlocks.
+- A database newer than the app is refused, not opened. Every migration is one transaction.
+- Nothing is sent to the AI until the person agrees (`src/lib/aiConsent.ts`).
 
 ## Product in one line
 
@@ -30,7 +34,7 @@ These are the constraints that are easy to violate and expensive to unwind. Enfo
 
 **The engine only ever *recommends* targets; it never applies them without an explicit human tap.** `app_target_snapshot` has exactly **two** writers, and both are moments the owner chose:
 
-1. The weekly check-in (`WeeklyCheckInScreen.tsx` → `saveAcceptedTargets`) — the original and still the default.
+1. The weekly check-in (`WeeklyCheckInScreen.tsx` → `src/lib/checkInActions.ts` → `saveAcceptedTargets`) — the original and still the default.
 2. **Settings → Your details** (`ProfileScreen.tsx`), added 2026-09-25 at the owner's request. Saving a profile edit asks *"Wait for the next check-in"* or *"Update targets now"*, states the resulting number and the reason **before** the tap, and only then calls `saveAcceptedTargets`.
 
 > ⚠️ Writer 2 is a deliberate amendment to what this paragraph used to say ("written only there [the check-in] — never daily, never by another screen"). The invariant exists to stop targets drifting *without the owner noticing*. An explicit, user-confirmed recompute at a moment they picked honours that purpose rather than violating it — whereas writing a target on a timer, or from a screen that recomputes as a side effect of loading, would not. Anything that adds a third writer, or that writes without asking, is still a violation.
@@ -106,6 +110,8 @@ Android updates install **over the top** (same keystore) and preserve the databa
 This is worse than an ordinary stale cache for three reasons. It is **silent** — the publish succeeds, the bundle uploads, the dashboard is green, and the only symptom is on the device. It is **per-platform**, because each platform has its own cache: the first publish of this change produced an Android bundle carrying the proxy URL and an iOS bundle carrying *neither* the URL nor the token, and the iPhone failed every AI action with "AI logging needs the Joule proxy configured" while Android worked. And the failure looks like a **config** problem, not a build problem, so it sends you to check env vars that were correct the whole time.
 
 The symptom to recognise: `getAiTransport()` returns null on a device that has a correctly configured `.env`. Before believing an env fix has shipped, confirm the value is in the bundle rather than in the environment — `npx expo export --platform <p> --output-dir /tmp/x` then `strings` the `.hbc` for the value. **Check every platform you published, not the one you happened to test.** Publishing with `--clear-cache` is cheap; do it whenever `.env` changes.
+
+**Runtime 1.2.0 (2026-12-26).** Splash module, permission changes and a config plugin, plus schema v14. An `eas update` from this code cannot reach a 1.1.0 install, and a 1.1.0 install cannot open a v14 database.
 
 **Runtime 1.1.0 (2026-11-11).** `runtimeVersion` follows `appVersion`. 1.1.0 added native modules (`expo-image-manipulator`, `expo-haptics`, `expo-linear-gradient`), so its JS must never reach a 1.0.0 install — bumping the version is what guarantees that. Any future native dependency needs the same bump plus a fresh build for **both** platforms; an `eas update` alone would crash the installed apps. Friends install the `preview` APK from its EAS build link and then receive the same `preview` update stream.
 
