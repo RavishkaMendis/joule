@@ -50,7 +50,29 @@ export function isToday(dateISO: string): boolean {
   return dateISO === todayLocalISO();
 }
 
-/** Human label for a date relative to today: "Today", "Yesterday", or the ISO date. */
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+
+/**
+ * The ONE way a calendar date is written for a person: "Thu 24 Dec", with the
+ * year added only when it is not this year ("Thu 24 Dec 2025"). `weekday:
+ * false` gives the short "24 Dec" for chart axes and tight rows.
+ *
+ * Hand-built rather than `toLocaleDateString`, whose output depends on the
+ * device locale and Hermes' Intl build ("Thu, Dec 24" on a US phone). A raw
+ * ISO string must never reach the screen; an unparseable value is returned
+ * unchanged so a bad row is visible rather than "NaN undefined".
+ */
+export function formatDate(dateISO: string, opts: { weekday?: boolean } = {}): string {
+  if (!isValidLocalISO(dateISO)) return dateISO;
+  const [y, m, d] = dateISO.split('-').map(Number);
+  const date = new Date(y, m - 1, d);
+  const base = `${d} ${MONTHS[m - 1]}`;
+  const withDay = opts.weekday === false ? base : `${WEEKDAYS[date.getDay()]} ${base}`;
+  return y === new Date().getFullYear() ? withDay : `${withDay} ${y}`;
+}
+
+/** Human label for a date relative to today: "Today", "Yesterday", "Tomorrow", else `formatDate`. */
 export function relativeDayLabel(dateISO: string): string {
   const today = todayLocalISO();
   if (dateISO === today) return 'Today';
@@ -61,20 +83,13 @@ export function relativeDayLabel(dateISO: string): string {
   );
   if (diffDays === -1) return 'Yesterday';
   if (diffDays === 1) return 'Tomorrow';
-  return dateISO;
+  return formatDate(dateISO);
 }
 
 /**
- * Short weekday-and-date label, e.g. "Tue 26 Aug" — used by the capture
- * screens' "Logging to <date>" banner (task fix: capture routes must make
- * a non-today logging date visible, not just correct). Deliberately a
- * calendar-style label rather than `relativeDayLabel`'s "Today"/"Yesterday"
- * words for anything beyond one day back/forward, so a date a week or a
- * month in the past still reads unambiguously rather than falling back to
- * a bare ISO string.
+ * Always the calendar date, never "Today"/"Yesterday" — for places where the
+ * date itself is the point (the capture screens' "Logging to <date>" banner).
  */
 export function formatDayLabel(dateISO: string): string {
-  const [y, m, d] = dateISO.split('-').map(Number);
-  const date = new Date(y, m - 1, d);
-  return date.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+  return formatDate(dateISO);
 }

@@ -3,19 +3,26 @@
 
 import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { colors, minTouchTarget, spacing, type } from '../../lib/theme';
+import type { InfoId } from '../../lib/infoCopy';
+import { InfoButton } from './InfoButton';
 
 export type SectionHeaderProps = {
   title: string;
+  /** Shows an ⓘ after the title. */
+  info?: InfoId;
   action?: { label: string; onPress: () => void };
   style?: StyleProp<ViewStyle>;
 };
 
-export function SectionHeader({ title, action, style }: SectionHeaderProps) {
+export function SectionHeader({ title, info, action, style }: SectionHeaderProps) {
   return (
     <View style={[styles.row, style]}>
-      <Text style={[type.sectionLabel, styles.title]} accessibilityRole="header">
-        {title}
-      </Text>
+      <View style={styles.titleRow}>
+        <Text style={[type.sectionLabel, styles.title]} accessibilityRole="header">
+          {title}
+        </Text>
+        {info ? <InfoButton id={info} /> : null}
+      </View>
       {action ? (
         <Pressable
           onPress={action.onPress}
@@ -39,6 +46,7 @@ export const sectionHeaderStyles = StyleSheet.create({
     paddingTop: spacing.lg,
     paddingBottom: spacing.sm,
   },
+  titleRow: { flexDirection: 'row', alignItems: 'center', flexShrink: 1 },
   title: { color: colors.textTertiary, flexShrink: 1 },
   action: { color: colors.accent },
 });

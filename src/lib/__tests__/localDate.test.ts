@@ -1,4 +1,4 @@
-import {
+import { formatDate,
   toLocalISO,
   todayLocalISO,
   isValidLocalISO,
@@ -72,9 +72,10 @@ describe('relativeDayLabel', () => {
     expect(relativeDayLabel(addLocalDaysISO(today, 1))).toBe('Tomorrow');
   });
 
-  it('falls back to the raw ISO string beyond +/-1 day', () => {
+  it('names the calendar day beyond +/-1 day, never a raw ISO string', () => {
     const lastWeek = addLocalDaysISO(today, -7);
-    expect(relativeDayLabel(lastWeek)).toBe(lastWeek);
+    expect(relativeDayLabel(lastWeek)).toBe(formatDate(lastWeek));
+    expect(relativeDayLabel(lastWeek)).not.toContain(lastWeek);
   });
 });
 

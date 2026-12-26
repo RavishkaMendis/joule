@@ -50,6 +50,7 @@ import {
   Geist_700Bold,
 } from '@expo-google-fonts/geist';
 import type { RootStackParamList, TabParamList } from './src/lib/navigation';
+import { ToastHost } from './src/components/ui';
 import { colors, fonts } from './src/lib/theme';
 import { getDatabase } from './src/lib/db';
 import * as profileRepo from './src/db/repositories/profileRepo';
@@ -324,7 +325,7 @@ export default function App() {
             screenOptions={STACK_HEADER_OPTIONS}
           >
             <Stack.Screen name="Tabs" component={TabNavigator} options={{ headerShown: false }} />
-            <Stack.Screen name="WeightEntry" component={WeightEntryScreen} options={{ presentation: 'modal', title: 'Weight' }} />
+            <Stack.Screen name="WeightEntry" component={WeightEntryScreen} options={{ presentation: 'modal', ...LARGE_TITLE }} />
             {/* The weight history/manage list — and, since weight moved off
                 Today, the app's only door to WeightEntryScreen. See
                 WeightHistoryScreen's header before moving or removing it. */}
@@ -335,7 +336,7 @@ export default function App() {
             {/* Plain pushed routes (NOT modal) — SCREEN_KEYBOARD_BEHAVIOR. */}
             <Stack.Screen name="SavedFoodEdit" component={SavedFoodEditScreen} options={{ title: 'Edit food' }} />
             <Stack.Screen name="MealTemplateEdit" component={MealTemplateEditScreen} options={{ title: 'Edit meal' }} />
-            <Stack.Screen name="FoodEntry" component={FoodEntryScreen} options={{ presentation: 'modal', title: 'Food entry' }} />
+            <Stack.Screen name="FoodEntry" component={FoodEntryScreen} options={{ presentation: 'modal', ...LARGE_TITLE }} />
             <Stack.Screen name="WeeklyCheckIn" component={WeeklyCheckInScreen} options={{ presentation: 'fullScreenModal', headerShown: false }} />
             <Stack.Screen name="Onboarding" component={OnboardingScreen} options={{ headerShown: false, gestureEnabled: false }} />
             <Stack.Screen name="RestoreOffer" component={RestoreOfferScreen} options={{ headerShown: false, gestureEnabled: false }} />
@@ -365,19 +366,19 @@ export default function App() {
                 serving-weigh flow already offers). A normal stack screen, not
                 a modal: it's a settings-style list, nothing is raised that
                 needs dismissing. */}
-            <Stack.Screen name="Vessels" component={VesselsScreen} options={{ title: 'Dish & vessel weights' }} />
-            <Stack.Screen name="SupplementForm" component={SupplementFormScreen} options={{ presentation: 'modal', title: 'Supplement' }} />
+            <Stack.Screen name="Vessels" component={VesselsScreen} options={{ title: 'Containers' }} />
+            <Stack.Screen name="SupplementForm" component={SupplementFormScreen} options={{ presentation: 'modal', ...LARGE_TITLE }} />
             <Stack.Screen name="ZeppImport" component={ZeppImportScreen} options={LARGE_TITLE} />
             {/* Strength training (Train tab) — WorkoutSession doubles as both
                 "log live" and "edit a past session" (see navigation.ts). */}
             <Stack.Screen name="WorkoutSession" component={WorkoutSessionScreen} options={{ title: 'Workout' }} />
             <Stack.Screen name="WorkoutExercisePicker" component={WorkoutExercisePickerScreen} options={{ presentation: 'modal', title: 'Add exercise' }} />
             <Stack.Screen name="WorkoutExerciseHistory" component={WorkoutExerciseHistoryScreen} options={{ title: 'History' }} />
-            <Stack.Screen name="WorkoutDashboard" component={WorkoutDashboardScreen} options={{ title: 'Progress' }} />
+            <Stack.Screen name="WorkoutDashboard" component={WorkoutDashboardScreen} options={LARGE_TITLE} />
             {/* AI coach — memory list and the progress-photo gallery. Plain pushed routes (NOT modal), so both use SCREEN_KEYBOARD_BEHAVIOR. */}
             <Stack.Screen name="CoachMemory" component={CoachMemoryScreen} options={{ title: 'What the coach remembers' }} />
             <Stack.Screen name="ProgressPhotos" component={ProgressPhotosScreen} options={{ title: 'Progress photos' }} />
-            <Stack.Screen name="WorkoutExerciseForm" component={WorkoutExerciseFormScreen} options={{ presentation: 'modal', title: 'Exercise' }} />
+            <Stack.Screen name="WorkoutExerciseForm" component={WorkoutExerciseFormScreen} options={{ presentation: 'modal', ...LARGE_TITLE }} />
             <Stack.Screen name="WorkoutSummary" component={WorkoutSummaryScreen} options={{ title: 'Workout complete', headerBackVisible: false }} />
           {/*
             Capture routes. These hide the header so the viewfinder is
@@ -391,6 +392,7 @@ export default function App() {
           </Stack.Navigator>
         </NavigationContainer>
         </ErrorBoundary>
+        <ToastHost />
         <StatusBar style="light" />
       </GestureHandlerRootView>
     </SafeAreaProvider>
