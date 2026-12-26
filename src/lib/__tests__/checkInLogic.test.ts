@@ -140,7 +140,7 @@ describe('explainTargetChange', () => {
 describe('adherenceLabel', () => {
   test('renders neutrally, never as a streak or failure framing', () => {
     const label = adherenceLabel(4, 7);
-    expect(label).toBe('Logged 4/7 days');
+    expect(label).toBe('4 of 7 days');
     expect(label).not.toMatch(/miss|fail|broke|streak/i);
   });
 });

@@ -1,5 +1,6 @@
 // Logging a pot by portion: how much of the batch, in the words the person used.
 
+import { normaliseNumberText } from './numericInput';
 import type { Database } from '../db/database';
 
 export type PotLogMode = 'portion' | 'weigh';
@@ -38,7 +39,7 @@ export function stepPortion(fraction: number | null, direction: 1 | -1, servings
 /** Blank means "not said". Otherwise a number of servings from above 0 to 100, or null if it isn't one. */
 export function parseServings(text: string): { ok: true; servings: number | null } | { ok: false } {
   if (text.trim() === '') return { ok: true, servings: null };
-  const n = Number(text.trim().replace(',', '.'));
+  const n = Number(normaliseNumberText(text));
   return Number.isFinite(n) && n > 0 && n <= MAX_SERVINGS ? { ok: true, servings: n } : { ok: false };
 }
 

@@ -51,10 +51,11 @@ import * as intakeRepo from '../db/repositories/intakeRepo';
 import * as weightRepo from '../db/repositories/weightRepo';
 import type { TDEEResult, UserProfile } from '../engine/types';
 import { computeTDEE } from '../engine/tdee';
-import { computeTargets, type TargetResult } from '../engine/targets';
+import type { TargetResult } from '../engine/targets';
 import { addDaysISO } from '../engine/date';
 import { getEffectiveTargets } from './targetsStore';
-import { explainTargetChange } from './checkInLogic';
+import { checkInTargets, explainTargetChange } from './checkInLogic';
+import { UNDERWEIGHT_CUT_MESSAGE } from './profileLimits';
 import { activityLabel, goalLabel, sexLabel } from './profileLabels';
 import { rateSize, signedRateForGoal } from './goalRate';
 import { formatNumber } from './format';
@@ -211,6 +212,8 @@ export type ProfileRetargetPreview = {
    * rather than let the owner believe a tap just changed their target.
    */
   overrideActive: boolean;
+  /** False with no weigh-in in the window: the numbers would rest on a made-up weight, so don't offer them. */
+  hasWeighIn: boolean;
   explanation: string;
 };
 
@@ -251,7 +254,8 @@ export async function previewProfileRetarget(
   const weights = weightRows.map(toWeightLog);
 
   const tdee = computeTDEE(filterIntakeForEngine(intake, todayISO), weights, updatedProfile);
-  const targets = computeTargets(tdee, updatedProfile);
+  // The same rule the check-in applies: no weight-loss target below a healthy weight.
+  const { targets, underweightHold } = checkInTargets(tdee, updatedProfile);
 
   const from = before ?? (stored ? toUserProfile(stored) : null);
   const changes = from ? describeProfileChanges(from, updatedProfile) : [];
@@ -273,13 +277,14 @@ export async function previewProfileRetarget(
     deltaKcal: previousKcal === null ? null : targets.targetKcal - previousKcal,
     changes,
     overrideActive,
+    hasWeighIn: weights.length > 0,
     // Appended rather than folded into `explainProfileRetarget`, which
     // answers "what changed and by how much" and has no business knowing
     // about the override layer. This sentence is the one that stops the
     // owner believing a tap changed their target when a number they set
     // by hand is still in charge of what Today displays.
     explanation: [
-      explanation,
+      underweightHold ? `${UNDERWEIGHT_CUT_MESSAGE} This target is for staying where you are.` : explanation,
       updatedProfile.protein_override === null
         ? null
         : `Protein stays at the ${formatNumber(updatedProfile.protein_override)} g you set.`,

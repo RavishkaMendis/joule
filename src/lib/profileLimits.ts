@@ -7,6 +7,8 @@
 // Shared by onboarding, Your details, weigh-in, CSV import and restore.
 // ═══════════════════════════════════════════════════════════════════════
 
+import { normaliseNumberText } from './numericInput';
+
 export const HEIGHT_CM = { min: 120, max: 230 } as const;
 export const WEIGHT_KG = { min: 30, max: 350 } as const;
 export const RATE_KG_PER_WEEK = { min: 0.05, max: 1.5 } as const;
@@ -20,7 +22,7 @@ export const UNDERWEIGHT_BMI = 18.5;
 /** null = fine; otherwise a sentence to show under the field. */
 export type Problem = string | null;
 
-const parse = (text: string): number => Number(text.trim().replace(',', '.'));
+const parse = (text: string): number => Number(normaliseNumberText(text));
 
 export function heightProblem(text: string): Problem {
   if (!text.trim()) return 'Enter your height in centimetres.';

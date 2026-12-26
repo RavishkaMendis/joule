@@ -16,8 +16,8 @@ import { addDaysISO } from '../../engine/date';
 export type DashboardWindow = '4w' | '12w' | 'all';
 
 export const DASHBOARD_WINDOW_OPTIONS: { value: DashboardWindow; label: string }[] = [
-  { value: '4w', label: '4 wks' },
-  { value: '12w', label: '12 wks' },
+  { value: '4w', label: '4 weeks' },
+  { value: '12w', label: '12 weeks' },
   { value: 'all', label: 'All time' },
 ];
 

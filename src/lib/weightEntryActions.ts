@@ -62,9 +62,15 @@ export async function deleteWeighIn(db: Database, row: WeightLogRow): Promise<vo
   showToast('Weigh-in deleted', {
     actionLabel: 'Undo',
     onAction: async () => {
-      if (await runAction('bring that back', () => logWeight(db, row.date, row.weight_kg, row.confounder, row.source))) {
+      await runAction('bring that back', async () => {
+        // Weighed again since deleting: the newer reading stays.
+        if (await weightRepo.getByDate(db, row.date)) {
+          showToast('You’ve weighed in again for that day, so the new reading was kept.');
+          return;
+        }
+        await logWeight(db, row.date, row.weight_kg, row.confounder, row.source);
         notifyLogChanged();
-      }
+      });
     },
   });
 }

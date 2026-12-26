@@ -191,7 +191,7 @@ export function ProfileScreen() {
         console.error('[profile] preview', e);
       }
 
-      if (!preview || preview.changes.length === 0) {
+      if (!preview || !preview.hasWeighIn || preview.changes.length === 0) {
         navigation.goBack();
         showToast('Details saved');
         return;
@@ -413,6 +413,7 @@ const styles = StyleSheet.create({
   },
   field: {
     flex: 1,
+    minWidth: 0,
   },
   fieldLabel: {
     ...type.caption,
@@ -429,6 +430,7 @@ const styles = StyleSheet.create({
     ...type.body,
     ...numeric,
     flex: 1,
+    minWidth: 0,
     color: colors.text,
     backgroundColor: colors.surfaceAlt,
     borderWidth: 1,

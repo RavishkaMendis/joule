@@ -6,10 +6,10 @@
 // Picking adds the exercise to the session itself (workoutSessionRepo.addSlot)
 // and goes back; nothing travels back through route params.
 //
-// Custom rows carry an Edit link (name, muscle, type, hide/delete — see
-// WorkoutExerciseFormScreen); built-in rows carry Duplicate, which copies the
-// exercise into an editable custom one. Hidden exercises sit behind a quiet
-// "Hidden" toggle so they can be brought back.
+// Each row has a quiet ⋯ that opens its actions underneath: built-in exercises
+// can be duplicated into an editable custom one; custom ones can also be
+// edited or hidden. Hidden exercises sit behind a "Hidden" toggle so they can
+// be brought back.
 //
 // Registered `presentation: 'modal'`, hence MODAL_KEYBOARD_BEHAVIOR.
 // ═══════════════════════════════════════════════════════════════════════
@@ -17,6 +17,7 @@
 import { useCallback, useState } from 'react';
 import { FlatList, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
+import { Ionicons } from '@expo/vector-icons';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
@@ -32,6 +33,7 @@ import * as exerciseRepo from '../db/repositories/workoutExerciseRepo';
 import * as workoutRepo from '../db/repositories/workoutRepo';
 import * as workoutSessionRepo from '../db/repositories/workoutSessionRepo';
 import type { ExerciseCategory, ExerciseRow } from '../db/types';
+import { exerciseMetaLine, tagLabel } from '../lib/training/exerciseType';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'WorkoutExercisePicker'>;
 type Route = RouteProp<RootStackParamList, 'WorkoutExercisePicker'>;
@@ -48,6 +50,7 @@ export function WorkoutExercisePickerScreen() {
   const [hidden, setHidden] = useState<ExerciseRow[]>([]);
   const [recentIds, setRecentIds] = useState<string[]>([]);
   const [showHidden, setShowHidden] = useState(false);
+  const [menuKey, setMenuKey] = useState<string | null>(null);
   const single = useSingleFlight();
 
   const read = useCallback(async () => {
@@ -85,6 +88,15 @@ export function WorkoutExercisePickerScreen() {
       })
     );
 
+  const hide = (exerciseId: string) =>
+    void single(`hide:${exerciseId}`, () =>
+      runAction('hide that exercise', async () => {
+        await exerciseRepo.setExerciseArchived(await getDatabase(), exerciseId, true);
+        setMenuKey(null);
+        await read();
+      })
+    );
+
   const q = query.trim().toLowerCase();
   const filtered = all.filter((e) => (!q || e.name.toLowerCase().includes(q)) && (!muscle || e.category === muscle));
   const recents = q || muscle ? [] : recentIds.map((id) => all.find((e) => e.id === id)).filter((e): e is ExerciseRow => !!e);
@@ -96,13 +108,14 @@ export function WorkoutExercisePickerScreen() {
       onPick={() => pick(e.id)}
       onEdit={() => navigation.navigate('WorkoutExerciseForm', { exerciseId: e.id, sessionId })}
       onDuplicate={() => duplicate(e.id)}
+      onHide={() => hide(e.id)}
+      open={menuKey === key}
+      onToggleMenu={() => setMenuKey((k) => (k === key ? null : key))}
     />
   );
 
   return (
     <KeyboardAvoidingView style={styles.screen} behavior={MODAL_KEYBOARD_BEHAVIOR}>
-      <Button label="Create exercise" fullWidth onPress={() => navigation.navigate('WorkoutExerciseForm', { sessionId })} />
-
       <TextInput
         style={styles.search}
         value={query}
@@ -112,16 +125,19 @@ export function WorkoutExercisePickerScreen() {
         accessibilityLabel="Search exercises"
       />
 
+      <Button label="Create exercise" variant="secondary" fullWidth onPress={() => navigation.navigate('WorkoutExerciseForm', { sessionId })} />
+
       <View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips} keyboardShouldPersistTaps="handled">
           {MUSCLES.map((m) => (
-            <Pill key={m} label={m.charAt(0).toUpperCase() + m.slice(1)} selected={muscle === m} onPress={() => setMuscle(muscle === m ? null : m)} />
+            <Pill key={m} label={tagLabel(m)} selected={muscle === m} onPress={() => setMuscle(muscle === m ? null : m)} />
           ))}
         </ScrollView>
       </View>
 
       <FlatList
         data={filtered}
+        extraData={menuKey}
         keyExtractor={(e) => e.id}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
@@ -149,7 +165,7 @@ export function WorkoutExercisePickerScreen() {
               />
               {showHidden &&
                 hidden.map((e) => (
-                  <View key={e.id} style={styles.row}>
+                  <View key={e.id} style={[styles.row, styles.rowWrap]}>
                     <Text style={[styles.rowName, styles.rowHiddenName]}>{e.name}</Text>
                     <Pressable
                       onPress={() => {
@@ -175,22 +191,41 @@ export function WorkoutExercisePickerScreen() {
   );
 }
 
-function Row({ exercise, onPick, onEdit, onDuplicate }: { exercise: ExerciseRow; onPick: () => void; onEdit: () => void; onDuplicate: () => void }) {
+type RowProps = {
+  exercise: ExerciseRow;
+  open: boolean;
+  onPick: () => void;
+  onToggleMenu: () => void;
+  onEdit: () => void;
+  onDuplicate: () => void;
+  onHide: () => void;
+};
+
+function Row({ exercise, open, onPick, onToggleMenu, onEdit, onDuplicate, onHide }: RowProps) {
   const custom = exercise.is_custom === 1;
   return (
-    <View style={styles.row}>
-      <Pressable onPress={onPick} style={styles.rowMain} accessibilityRole="button">
-        <Text style={styles.rowName}>{exercise.name}</Text>
-        <Text style={styles.rowMeta}>{[exercise.category, exercise.equipment, custom ? 'custom' : null].filter(Boolean).join(' · ')}</Text>
-      </Pressable>
-      {custom ? (
-        <Pressable onPress={onEdit} style={styles.edit} accessibilityRole="button" accessibilityLabel={`Edit ${exercise.name}`}>
-          <Text style={styles.editText}>Edit</Text>
+    <View style={styles.rowWrap}>
+      <View style={styles.row}>
+        <Pressable onPress={onPick} style={styles.rowMain} accessibilityRole="button">
+          <Text style={styles.rowName}>{exercise.name}</Text>
+          <Text style={styles.rowMeta}>{exerciseMetaLine({ ...exercise, secondary_muscles: null }, custom ? 'custom' : null)}</Text>
         </Pressable>
-      ) : (
-        <Pressable onPress={onDuplicate} style={styles.edit} accessibilityRole="button" accessibilityLabel={`Duplicate ${exercise.name} as a custom exercise`}>
-          <Text style={styles.editText}>Duplicate</Text>
+        <Pressable
+          onPress={onToggleMenu}
+          style={styles.edit}
+          accessibilityRole="button"
+          accessibilityLabel={`Options for ${exercise.name}`}
+          accessibilityState={{ expanded: open }}
+        >
+          <Ionicons name="ellipsis-horizontal" size={20} color={colors.textSecondary} />
         </Pressable>
+      </View>
+      {open && (
+        <View style={styles.menu}>
+          {custom && <Button label="Edit" variant="ghost" size="sm" onPress={onEdit} />}
+          <Button label="Duplicate" variant="ghost" size="sm" onPress={onDuplicate} />
+          {custom && <Button label="Hide" variant="ghost" size="sm" onPress={onHide} />}
+        </View>
       )}
     </View>
   );
@@ -209,13 +244,9 @@ const styles = StyleSheet.create({
   chips: { gap: spacing.sm, paddingVertical: spacing.xs },
   list: { paddingBottom: spacing.xxl },
   sectionTight: { paddingHorizontal: 0 },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
-    minHeight: 60,
-  },
+  rowWrap: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  row: { flexDirection: 'row', alignItems: 'center', minHeight: 60 },
+  menu: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: spacing.sm, paddingBottom: spacing.xs },
   rowMain: { flex: 1, justifyContent: 'center', minHeight: 60 },
   rowName: { ...type.label, fontSize: 16, color: colors.text },
   rowHiddenName: { flex: 1, color: colors.textSecondary },

@@ -468,14 +468,10 @@ describe('confidence is always visible, as a ladder not a traffic light', () => 
     // Distinctness, not non-emptiness. `confidenceLabel(level).length > 0`
     // would still pass if two levels collapsed onto the same word — which
     // is exactly the drift confidenceLabels.ts was extracted to stop (it
-    // found two vocabularies that had already diverged). Checked in both
-    // registers, since the sheet and the inline badge word things
-    // differently on purpose.
-    for (const register of ['sheet', 'inline'] as const) {
-      const labels = ENTRY_CONFIDENCE_LEVELS.map((level) => confidenceLabel(level, register));
-      expect(labels.every((l) => l.trim().length > 0)).toBe(true);
-      expect([register, new Set(labels).size]).toEqual([register, ENTRY_CONFIDENCE_LEVELS.length]);
-    }
+    // found two vocabularies that had already diverged).
+    const labels = ENTRY_CONFIDENCE_LEVELS.map(confidenceLabel);
+    expect(labels.every((l) => l.trim().length > 0)).toBe(true);
+    expect(new Set(labels).size).toBe(ENTRY_CONFIDENCE_LEVELS.length);
   });
 });
 

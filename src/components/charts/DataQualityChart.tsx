@@ -9,6 +9,7 @@
 // information, not a grade. No entry is ever framed as "wrong."
 // ═══════════════════════════════════════════════════════════════════════
 
+import { confidenceLabel } from '../../lib/confidenceLabels';
 import { View, Text, StyleSheet } from 'react-native';
 import { colors, numeric, spacing, type } from '../../lib/theme';
 import { chartCard } from './chartCard';
@@ -20,12 +21,6 @@ type Props = {
   summary: SourceBreakdownSummary;
 };
 
-const CONFIDENCE_LABELS: Record<string, string> = {
-  exact: 'Barcode or label',
-  high: 'Matched food',
-  medium: 'Rough estimate',
-  low: 'Photo estimate',
-};
 
 export function DataQualityChart({ summary }: Props) {
   if (summary.totalKcal <= 0) {
@@ -39,7 +34,7 @@ export function DataQualityChart({ summary }: Props) {
 
   const nonZero = summary.byConfidence.filter((c) => c.kcal > 0);
   const percent = (f: number | null) => `${Math.round((f ?? 0) * 100)}%`;
-  const spoken = nonZero.map((c) => `${CONFIDENCE_LABELS[c.confidence]} ${percent(c.fraction)}`).join(', ');
+  const spoken = nonZero.map((c) => `${confidenceLabel(c.confidence)} ${percent(c.fraction)}`).join(', ');
 
   return (
     <View style={chartCard.container}>
@@ -72,7 +67,7 @@ export function DataQualityChart({ summary }: Props) {
         {nonZero.map((c) => (
           <View key={c.confidence} style={styles.legendRow}>
             <View style={[styles.swatch, { backgroundColor: colors.confidence[c.confidence] }]} />
-            <Text style={styles.legendLabel}>{CONFIDENCE_LABELS[c.confidence] ?? c.confidence}</Text>
+            <Text style={styles.legendLabel}>{confidenceLabel(c.confidence) ?? c.confidence}</Text>
             <Text style={styles.legendValue}>{percent(c.fraction)}</Text>
           </View>
         ))}

@@ -826,8 +826,6 @@ function NumericField({
         value={value}
         onChangeText={onChange}
         keyboardType="decimal-pad"
-        placeholder="0"
-        placeholderTextColor={colors.textTertiary}
         selectTextOnFocus
         accessibilityLabel={label}
       />

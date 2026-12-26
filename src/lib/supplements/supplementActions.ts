@@ -114,6 +114,7 @@ export async function toggleDose(
     return { logged: false };
   }
   await supplementRepo.logDose(db, generateId('supplog'), supplementId, date, loggedAt);
+  await supplementRepo.relinkFoodEntry(db, supplementId, date);
   return { logged: true };
 }
 

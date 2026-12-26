@@ -216,6 +216,7 @@ function toPendingEntry(row: RowDraft): PendingEntry {
     displayUnit: row.displayUnit,
     microsPer100g: row.microsPer100g,
     microsSource: row.microsSource,
+    noWeight: row.noWeight,
     energyBasis: row.energyBasis,
   };
 }
@@ -386,7 +387,7 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, onDraftChange
       (r) =>
         r.name.trim().length > 0 &&
         Number.isFinite(r.grams) &&
-        r.grams > 0 &&
+        (r.grams > 0 || (r.noWeight === true && r.grams === 0)) &&
         Number.isFinite(r.kcal) &&
         r.kcal >= 0 &&
         Number.isFinite(r.protein_g) &&
@@ -612,7 +613,7 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, onDraftChange
         <View style={styles.header}>
           <View style={styles.titleRow}>
             <Text style={styles.title} accessibilityRole="header">
-              Confirm entries
+              Check and log
             </Text>
             <Text style={styles.itemCount}>{itemCountLabel}</Text>
           </View>
@@ -701,7 +702,7 @@ export function ConfirmSheet({ entries, date, onConfirm, onCancel, onDraftChange
                 saving the button shows its spinner rather than a dimmed
                 label; `loading` already makes it inert. */}
             <Button
-              label={saving ? 'Saving…' : `Log ${rows.length || ''}`.trim()}
+              label={saving ? 'Saving…' : rows.length > 1 ? `Log ${rows.length} items` : 'Log'}
               onPress={() => void singleFlight('confirm', handleConfirm)}
               disabled={!submitEnabled && !saving}
               loading={saving}
@@ -802,21 +803,24 @@ function EntryRow({
         longer a tab (see navigation.ts). confirmSavePlacement.test.tsx pins
         the order.
       */}
-      <View style={styles.saveRow}>
-        <View style={styles.saveText}>
-          <Text style={styles.saveLabel}>Save for next time</Text>
-          <Text style={styles.saveHint}>Find it later with + under Saved foods</Text>
+      {/* A food with no weight has no per-100 g rate to save. */}
+      {!row.noWeight && (
+        <View style={styles.saveRow}>
+          <View style={styles.saveText}>
+            <Text style={styles.saveLabel}>Save for next time</Text>
+            <Text style={styles.saveHint}>Find it later with + under Saved foods</Text>
+          </View>
+          <Switch
+            value={row.saveToMyFoods}
+            onValueChange={(v) => {
+              haptics.selection();
+              onToggleSave(v);
+            }}
+            trackColor={{ true: colors.accent, false: colors.borderStrong }}
+            accessibilityLabel={`Save ${row.name || 'this food'} for next time`}
+          />
         </View>
-        <Switch
-          value={row.saveToMyFoods}
-          onValueChange={(v) => {
-            haptics.selection();
-            onToggleSave(v);
-          }}
-          trackColor={{ true: colors.accent, false: colors.borderStrong }}
-          accessibilityLabel={`Save ${row.name || 'this food'} for next time`}
-        />
-      </View>
+      )}
 
       {row.assumptions && <Text style={styles.assumptions}>{row.assumptions}</Text>}
 
@@ -994,8 +998,6 @@ function Field({
         }}
         onBlur={() => setDraft(null)}
         keyboardType="decimal-pad"
-        placeholder="0"
-        placeholderTextColor={colors.textTertiary}
         accessibilityLabel={label}
       />
     </View>

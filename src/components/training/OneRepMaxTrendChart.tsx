@@ -58,7 +58,7 @@ export function OneRepMaxTrendChart({ history, height = 90 }: Props) {
       accessibilityLabel={`Estimated one-rep max went from ${value(first)} on ${formatDate(first.date)} to ${value(latest)} on ${formatDate(latest.date)}.`}
     >
       <Svg width={width} height={height}>
-        <Polyline points={points} fill="none" stroke={colors.textTertiary} strokeWidth={1.5} opacity={0.6} />
+        <Polyline points={points} fill="none" stroke={colors.accent} strokeWidth={1.5} opacity={0.6} />
         {withEstimate.map((h, i) => {
           const { confidence, value: v } = h.estimatedOneRepMax!;
           const low = confidence === 'low';
@@ -68,8 +68,8 @@ export function OneRepMaxTrendChart({ history, height = 90 }: Props) {
               cx={xScale(i)}
               cy={yScale(v)}
               r={low ? 3 : confidence === 'medium' ? 3.5 : 4}
-              fill={low ? colors.surface : colors.confidence[confidence === 'high' ? 'exact' : confidence]}
-              stroke={colors.textSecondary}
+              fill={low ? colors.surface : colors.accent}
+              stroke={colors.accent}
               strokeWidth={low ? 1.5 : 0}
             />
           );

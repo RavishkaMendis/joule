@@ -131,7 +131,10 @@ import { showToast } from '../lib/toast';
 import { useSingleFlight } from '../lib/useSingleFlight';
 import { useToday } from '../lib/useToday';
 import { formatGrams, formatKcal } from '../lib/format';
-import { confidenceLabel, formatPhotoScale } from '../lib/confidenceLabels';
+import { formatPhotoScale } from '../lib/confidenceLabels';
+
+/** How sure the model is about its "more or less than the scale" call. Not an entry's confidence. */
+const PHOTO_JUDGEMENT = { exact: 'Very sure', high: 'Fairly sure', medium: 'Not very sure', low: 'A guess' } as const;
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'PotLogServing'>;
 type Route = RouteProp<RootStackParamList, 'PotLogServing'>;
@@ -804,7 +807,7 @@ export function PotLogServingScreen() {
                 {containers.map((c) => (
                   <Pill
                     key={c.id}
-                    label={`${c.name} (${Math.round(c.tare_g)}g)`}
+                    label={`${c.name} (${formatGrams(c.tare_g)})`}
                     selected={cookedVesselId === c.id}
                     onPress={() => {
                       setCookedVesselId((prev) => (prev === c.id ? null : c.id));
@@ -1004,6 +1007,15 @@ export function PotLogServingScreen() {
       if (photoRequest.current === request) setPhotoBusy(false);
     }
   };
+  // What the button below would log, in either mode.
+  const chosen =
+    logMode === 'portion'
+      ? fraction === null
+        ? null
+        : { kcal: fraction * totals.kcal, protein_g: fraction * totals.protein_g }
+      : servedGrams !== null && weighed
+        ? { kcal: servedGrams * weighed.kcal_per_g, protein_g: servedGrams * weighed.protein_per_g }
+        : null;
   const fatCheck = potFatPlausibility(pot);
   const showFatNote = fatCheck.flagged && fatNoteDismissed === false;
 
@@ -1056,6 +1068,7 @@ export function PotLogServingScreen() {
             servings={pot.servings}
             left={potRepo.potFractionLeft(pot)}
             totals={totals}
+            hideEstimate
           />
         )}
 
@@ -1264,7 +1277,7 @@ export function PotLogServingScreen() {
                     what lets the owner disagree usefully ("no, that plate
                     had less rice") instead of trusting a bare number. */}
                 <Text style={styles.photoReason}>{photoAdjustment.reason}</Text>
-                <Text style={styles.photoConfidence}>{confidenceLabel(photoAdjustment.confidence)}</Text>
+                <Text style={styles.photoConfidence}>{PHOTO_JUDGEMENT[photoAdjustment.confidence]}</Text>
                 <View style={styles.photoActions}>
                   <Button
                     label={`Use ${proposedKcal}`}
@@ -1329,6 +1342,12 @@ export function PotLogServingScreen() {
           })}
         </View>
 
+        {chosen && (
+          <Text style={styles.chosen} accessibilityLiveRegion="polite">
+            {formatKcal(chosen.kcal)} · protein {formatGrams(chosen.protein_g)}
+          </Text>
+        )}
+
         <View style={styles.actions}>
           <Button label="Cancel" variant="ghost" onPress={() => navigation.goBack()} />
           {logMode === 'portion' ? (
@@ -1389,7 +1408,8 @@ const styles = StyleSheet.create({
   modeRow: {
     flexDirection: 'row',
     gap: spacing.sm,
-    marginBottom: spacing.sm,
+    marginTop: spacing.md,
+    marginBottom: spacing.md,
   },
   modeButton: { flex: 1 },
   activeModeCallout: {
@@ -1434,18 +1454,24 @@ const styles = StyleSheet.create({
   loggingDateNote: {
     ...type.caption,
     color: colors.textSecondary,
-    marginTop: spacing.sm,
+    marginTop: spacing.md,
   },
   mealChipRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: spacing.xs,
+    gap: spacing.sm,
   },
   label: {
     ...type.sectionLabel,
     color: colors.textTertiary,
-    marginTop: spacing.sm,
-    marginBottom: spacing.xs,
+    marginTop: spacing.md,
+    marginBottom: spacing.sm,
+  },
+  chosen: {
+    ...type.bodyStrong,
+    ...numeric,
+    color: colors.text,
+    marginTop: spacing.md,
   },
   hintSmall: {
     ...type.small,

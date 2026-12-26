@@ -16,7 +16,7 @@
 // call sites.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { confidenceLabel, confidenceRank, formatPhotoScale } from '../confidenceLabels';
+import { confidenceLabel, confidenceRank, ENTRY_CONFIDENCE_LEVELS, formatPhotoScale } from '../confidenceLabels';
 
 describe('formatPhotoScale', () => {
   it('renders two decimals with trailing zeros trimmed', () => {
@@ -40,12 +40,15 @@ describe('confidenceRank', () => {
     expect(confidenceRank('high')).toBeLessThan(confidenceRank('medium'));
     expect(confidenceRank('medium')).toBeLessThan(confidenceRank('low'));
   });
+});
 
-  it('labels the tiers in both registers', () => {
-    expect(confidenceLabel('exact')).toBe('Exact');
-    expect(confidenceLabel('high')).toBe('High confidence');
-    expect(confidenceLabel('low')).toBe('Low confidence');
-    expect(confidenceLabel('low', 'inline')).toBe('Low — estimate');
-    expect(confidenceLabel('high', 'inline')).toBe('High');
+describe('confidenceLabel', () => {
+  test('uses the same words as the Trends data chart', () => {
+    expect(ENTRY_CONFIDENCE_LEVELS.map(confidenceLabel)).toEqual([
+      'Barcode or label',
+      'Matched food',
+      'Rough estimate',
+      'Photo estimate',
+    ]);
   });
 });

@@ -21,6 +21,19 @@ export type NumberFieldValidity =
   | { valid: false; value: null };
 
 /**
+ * Turns typed digits into something `Number` understands. A comma means two
+ * different things: "82,4" is a decimal comma, "1,200" is a thousands
+ * separator. Reading the second as the first turned 1,200 kcal into 1.2.
+ * A comma followed by exactly three digits, after a whole number that isn't 0,
+ * is taken as thousands ("0,125" stays a decimal).
+ */
+export function normaliseNumberText(text: string): string {
+  const t = text.trim().replace(/\u2212/g, '-');
+  if (/^[+-]?[1-9]\d{0,2}(,\d{3})+(\.\d*)?$/.test(t)) return t.replace(/,/g, '');
+  return t.replace(',', '.');
+}
+
+/**
  * Parses a free-text numeric field (accepting comma as a decimal
  * separator, per the rest of the app's convention) and reports whether
  * the text is a genuinely present, finite number.
@@ -33,7 +46,7 @@ export type NumberFieldValidity =
  */
 export function parseRequiredNumber(text: string): NumberFieldValidity {
   if (text.trim().length === 0) return { valid: false, value: null };
-  const parsed = Number(text.replace(',', '.'));
+  const parsed = Number(normaliseNumberText(text));
   if (!Number.isFinite(parsed)) return { valid: false, value: null };
   return { valid: true, value: parsed };
 }

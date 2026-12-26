@@ -97,3 +97,38 @@ describe('undo', () => {
     expect((await intakeRepo.getDay(db, DATE))?.kcal).toBeCloseTo(400.8);
   });
 });
+
+describe('serving past what was left', () => {
+  const left = async (db: Database) => (await potRepo.getPot(db, 'pot1'))!.remaining_fraction;
+  const serve = (db: Database, entryId: string, fraction: number) =>
+    potRepo.logPortion(db, { potId: 'pot1', fraction, entryId, date: DATE, loggedAt: 30 });
+
+  it('deleting the serving that overran leaves what was there before it', async () => {
+    const db = await freshDb();
+    await withPot(db); // 700 g of 1000 left
+    await serve(db, 'p1', 0.5); // 0.2 left
+    await serve(db, 'p2', 0.5); // empty, served 0.3 past it
+    await foodRepo.deleteEntry(db, 'p2');
+    expect(await left(db)).toBeCloseTo(0.2);
+  });
+
+  it('delete then undo, and deleting an earlier one, both count from the diary', async () => {
+    const db = await freshDb();
+    await withPot(db);
+    await serve(db, 'p1', 1);
+    const deleted = await foodRepo.deleteEntry(db, 's1'); // still 1.0 eaten
+    expect(await left(db)).toBe(0);
+    await foodRepo.restoreDeleted(db, deleted!);
+    await foodRepo.deleteEntry(db, 'p1');
+    expect(await left(db)).toBeCloseTo(0.7);
+  });
+
+  it('correcting a too-small cooked weight uses every gram served', async () => {
+    const db = await freshDb();
+    await withPot(db); // 300 g of "1000"
+    await potRepo.updatePot(db, { id: 'pot1', name: 'Chilli', ingredients: [], total_weight_g: 250 });
+    expect(await left(db)).toBe(0);
+    await potRepo.updatePot(db, { id: 'pot1', name: 'Chilli', ingredients: [], total_weight_g: 1000 });
+    expect(await left(db)).toBeCloseTo(0.7);
+  });
+});

@@ -51,6 +51,7 @@ export async function saveEntriesAsTemplate(
         source: e.source,
       };
     });
+  if (items.length === 0) throw new Error('saveEntriesAsTemplate: nothing here has a weight');
 
   return mealTemplateRepo.createTemplate(db, { id: generateId('template'), name, items }, createdAt);
 }

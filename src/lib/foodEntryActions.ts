@@ -408,7 +408,7 @@ export function pendingEntryFromFoodEntry(entry: FoodEntryRow): PendingEntry {
           carbs_g: entry.carbs_g * (100 / entry.grams),
           fat_g: entry.fat_g * (100 / entry.grams),
         }
-      : { kcal: entry.kcal, protein_g: entry.protein_g, carbs_g: entry.carbs_g, fat_g: entry.fat_g };
+      : undefined;
 
   return {
     name: entry.name,
@@ -420,6 +420,8 @@ export function pendingEntryFromFoodEntry(entry: FoodEntryRow): PendingEntry {
     confidence: entry.confidence,
     source: 'manual',
     per100g,
+    // With no weight there is no per-100 g rate, and the sheet must still let it be logged.
+    ...(per100g ? {} : { noWeight: true }),
   };
 }
 

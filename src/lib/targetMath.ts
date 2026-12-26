@@ -78,47 +78,6 @@ export function deriveCarbsG(kcal: number, proteinG: number, fatG: number): numb
   return remaining <= 0 ? 0 : remaining / KCAL_PER_G_CARB;
 }
 
-/**
- * The derivation as one line of arithmetic, for the targets screen's carbs
- * field — `2,240 − 4×165 − 9×62 = 1,022 kcal → 256 g`.
- *
- * This exists because that screen's entire thesis is an ORDER OF
- * OPERATIONS, and the layout it used to have — three equal columns — stated
- * the opposite: three peer numbers of equal standing. Writing the equation
- * out is the cheapest way to make the dependency visible while still
- * showing every number the owner set.
- *
- * The remainder is printed SIGNED. An over-funded target then reads
- * `2,000 − 4×165 − 9×155 = −55 kcal → 0 g`, which explains the zero at the
- * end of it; a bare `0 g` would look like a carb target of zero, which is a
- * different and wrong statement.
- *
- * (155 g of fat, not 62 — at 2,000 kcal the remainder stays positive until
- * fat passes (2,000 − 660) / 9 ≈ 149 g, so a smaller figure is the ordinary
- * case wearing an over-funded example's clothes.)
- */
-export function describeCarbDerivation(kcal: number, proteinG: number, fatG: number): string {
-  // ⚠️ Sanitise the inputs BEFORE they are printed, not just before they are
-  // used. `remainingKcalForCarbs` already clamps a non-finite input to a
-  // funded 0, but this line also prints the inputs themselves — so an
-  // unguarded call renders "NaN − 4×165 − 9×62 = 0 kcal → 0 g", which is
-  // both ugly and arithmetically false. Sanitising first keeps the printed
-  // line and the arithmetic describing the SAME three numbers, in every
-  // state including a field the user has just emptied.
-  const safe = (v: number) => (Number.isFinite(v) && v > 0 ? v : 0);
-  const k = safe(kcal);
-  const p = safe(proteinG);
-  const f = safe(fatG);
-  const remaining = remainingKcalForCarbs(k, p, f);
-  const n = (v: number) => Math.round(v).toLocaleString();
-  // U+2212 MINUS SIGN, not a hyphen: this is set in the numeric face
-  // alongside figures, where a hyphen reads as a dash between them.
-  return (
-    `${n(k)} − ${KCAL_PER_G_PROTEIN}×${n(p)} − ${KCAL_PER_G_FAT}×${n(f)}` +
-    ` = ${remaining < 0 ? '−' : ''}${n(Math.abs(remaining))} kcal → ${n(deriveCarbsG(k, p, f))} g`
-  );
-}
-
 /** True when protein and fat alone cost more than the calorie target, so carbs floor at 0 and the macros sum to more than kcal. */
 export function isOverFunded(kcal: number, proteinG: number, fatG: number): boolean {
   return remainingKcalForCarbs(kcal, proteinG, fatG) < 0;

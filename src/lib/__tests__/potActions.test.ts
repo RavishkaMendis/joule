@@ -1374,13 +1374,13 @@ describe('potRemainingStatus', () => {
   });
 
   it('reports a plain "Xg left" for a comfortably large remainder', () => {
-    expect(potRemainingStatusFromFields(500, 1000)).toEqual({ label: '500g left', low: false });
+    expect(potRemainingStatusFromFields(500, 1000)).toEqual({ label: '500 g left', low: false });
   });
 
   it('flags "running low" below the absolute floor even for a small original batch', () => {
     const status = potRemainingStatusFromFields(40, 100);
     expect(status.low).toBe(true);
-    expect(status.label).toBe('40g left · running low');
+    expect(status.label).toBe('40 g left · running low');
   });
 
   it('flags "running low" by fraction of the original batch even above the absolute floor', () => {
@@ -1404,7 +1404,7 @@ describe('potRemainingStatus', () => {
       totalWeightG: 1000,
       ingredients: [{ name: 'x', grams: 1000, kcal: 1500, protein_g: 100, carbs_g: 150, fat_g: 30, confidence: 'exact' }],
     });
-    expect(potRemainingStatus(pot)).toEqual({ label: '1000g left', low: false });
+    expect(potRemainingStatus(pot)).toEqual({ label: '1,000 g left', low: false });
   });
 });
 

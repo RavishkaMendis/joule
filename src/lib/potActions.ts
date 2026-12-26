@@ -16,6 +16,7 @@ import { scaleFromPer100g, type PendingEntry, type QuickAddPreset } from './pend
 import type { PotIngredientDraftParam } from './navigation';
 import type { CascadeMissReason, CascadeResult } from './foodSources/lookupCascade';
 import { parseRequiredNumber } from './numericInput';
+import { formatGrams } from './format';
 import { isAtLeastAsConfident } from './confidenceLabels';
 // The serving-photo bound lives with the model contract it describes
 // (ai/schema.ts) so there is exactly one definition of it; this import is
@@ -649,7 +650,7 @@ export function potRemainingStatusFromFields(remainingG: number | null, totalWei
 
   const lowByFraction = totalWeightG !== null && totalWeightG > 0 && remainingG / totalWeightG < LOW_REMAINING_FRACTION;
   const low = remainingG < LOW_REMAINING_ABSOLUTE_G || lowByFraction;
-  return { label: `${Math.round(remainingG)}g left${low ? ' · running low' : ''}`, low };
+  return { label: `${formatGrams(remainingG)} left${low ? ' · running low' : ''}`, low };
 }
 
 /** Convenience wrapper over a stored `PotRow`. An unweighed pot says the share left. */

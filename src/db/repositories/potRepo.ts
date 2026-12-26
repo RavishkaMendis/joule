@@ -193,6 +193,46 @@ export function entryPotShare(entry: Pick<FoodEntryRow, 'grams' | 'pot_fraction'
   return totalWeightG !== null && totalWeightG > 0 ? entry.grams / totalWeightG : 0;
 }
 
+/** The batch shares every diary entry of this pot adds up to. Can be more than 1: serving past the estimate is allowed. */
+async function diaryShare(db: Database, potId: string, totalWeightG: number | null): Promise<number> {
+  const rows = await db.getAllAsync<Pick<FoodEntryRow, 'grams' | 'pot_fraction'>>(
+    'SELECT grams, pot_fraction FROM food_entry WHERE pot_id = ?',
+    [potId]
+  );
+  return rows.reduce((sum, row) => sum + entryPotShare(row, totalWeightG), 0);
+}
+
+const EMPTY = 1e-9;
+
+/**
+ * Runs `change` (which edits, deletes or restores diary entries) and moves each
+ * pot by what the diary now says differently. Call inside `inTransaction`.
+ *
+ * An empty pot may have been served past empty, so what a removed serving gives
+ * back is counted from the diary, not from the floor at 0: deleting the serving
+ * that overran must not leave more in the pot than there was before it.
+ */
+export async function keepingPotsInStep<T>(
+  db: Database,
+  potIds: Iterable<string | null | undefined>,
+  change: () => Promise<T>
+): Promise<T> {
+  const before: { pot: PotRow; share: number; left: number }[] = [];
+  for (const id of new Set(potIds)) {
+    const pot = id ? await getPot(db, id) : null;
+    if (!pot) continue;
+    const share = await diaryShare(db, pot.id, pot.total_weight_g);
+    const left = potFractionLeft(pot);
+    before.push({ pot, share, left: left > EMPTY ? left : Math.min(0, 1 - share) });
+  }
+  const result = await change();
+  for (const { pot, share, left } of before) {
+    const now = await diaryShare(db, pot.id, pot.total_weight_g);
+    if (now !== share) await writeLeft(db, pot.id, clampShare(left + share - now), pot.total_weight_g);
+  }
+  return result;
+}
+
 /** Create a pot, computing per-gram macros from total ingredients / cooked weight — or leaving them `null` when `total_weight_g` is omitted (see `NewPot.total_weight_g`'s doc). */
 export async function createPot(db: Database, pot: NewPot): Promise<PotRow> {
   const totalWeightG = pot.total_weight_g;
@@ -254,7 +294,9 @@ async function fractionAfterEdit(db: Database, existing: PotRow, newTotalWeightG
   const portions = sums?.portions ?? 0;
   // With a previous weight, what's gone that wasn't a portion was eaten by
   // weight. Without one, only the diary knows how many grams that was.
-  const gramsEaten = oldTotal !== null ? Math.max(0, 1 - portions - left) * oldTotal : (sums?.grams ?? 0);
+  // An empty pot may have been served past empty, so there the diary knows better.
+  const byPot = oldTotal !== null ? Math.max(0, 1 - portions - left) * oldTotal : (sums?.grams ?? 0);
+  const gramsEaten = left > EMPTY ? byPot : Math.max(byPot, sums?.grams ?? 0);
   return clampShare(1 - portions - gramsEaten / newTotalWeightG);
 }
 

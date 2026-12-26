@@ -34,6 +34,7 @@ import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/nativ
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RouteProp } from '@react-navigation/native';
 import type { RootStackParamList } from '../lib/navigation';
+import { exerciseMetaLine } from '../lib/training/exerciseType';
 import { SCREEN_KEYBOARD_BEHAVIOR } from '../lib/keyboardBehavior';
 import { colors, radii, spacing, type } from '../lib/theme';
 import { Button, Card, SectionHeader, StatNumber } from '../components/ui';
@@ -510,9 +511,7 @@ export function WorkoutSessionScreen() {
       <ExerciseBlock
         key={id}
         name={slot.exercise.name}
-        meta={[slot.exercise.category, ...(slot.exercise.secondary_muscles ? [`+ ${slot.exercise.secondary_muscles.split(',').join(', ')}`] : []), slot.exercise.equipment]
-          .filter(Boolean)
-          .join(' · ')}
+        meta={exerciseMetaLine(slot.exercise)}
         exerciseType={slot.exercise.exercise_type}
         note={slot.note}
         rows={rowsFor(id)}

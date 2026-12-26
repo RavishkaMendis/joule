@@ -182,6 +182,20 @@ export async function getLogsForSupplement(
   );
 }
 
+/**
+ * Unticking a dose drops its log row but leaves the food entry. Ticking it
+ * again picks that entry back up, so "Add to food" can't add it twice.
+ */
+export async function relinkFoodEntry(db: Database, supplementId: string, date: string): Promise<void> {
+  await db.runAsync(
+    `UPDATE supplement_log SET food_entry_id = (
+       SELECT fe.id FROM food_entry fe JOIN supplement s ON s.name = fe.name
+        WHERE s.id = ? AND fe.date = ? AND fe.grams = 0 AND fe.source = 'manual' LIMIT 1)
+     WHERE supplement_id = ? AND date = ? AND food_entry_id IS NULL`,
+    [supplementId, date, supplementId, date]
+  );
+}
+
 /** Supplements whose dose on `date` is also in the food log, counting only entries still there. */
 export async function getIdsInFoodLog(db: Database, date: string): Promise<Set<string>> {
   const rows = await db.getAllAsync<{ supplement_id: string }>(

@@ -296,7 +296,11 @@ function NumberInput({
         returnKeyType="next"
         onSubmitEditing={onSubmit}
       />
-      {unit ? <Text style={styles.unitLabel}>{unit}</Text> : null}
+      {unit ? (
+        <Text style={styles.unitLabel} numberOfLines={1}>
+          {unit}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -435,12 +439,13 @@ const styles = StyleSheet.create({
     borderRadius: radii.lg,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
-    minWidth: 160,
+    minWidth: 120,
+    flexShrink: 1,
   },
   unitLabel: {
     ...type.h2,
     color: colors.textSecondary,
-    flexShrink: 1,
+    flexShrink: 0,
   },
   inputRow: {
     flexDirection: 'row',

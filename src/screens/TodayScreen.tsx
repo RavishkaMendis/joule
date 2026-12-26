@@ -74,7 +74,7 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../lib/navigation';
-import { colors, spacing, type, minTouchTarget } from '../lib/theme';
+import { colors, spacing, type, minTouchTarget, numeric, radii } from '../lib/theme';
 import { getDatabase } from '../lib/db';
 import { useEngine } from '../lib/useEngine';
 import { CHECK_IN_DUE_MS, checkInCountdownLabel, daysUntilCheckIn } from '../lib/checkInLogic';
@@ -139,6 +139,37 @@ import { getAcceptedTargets } from '../lib/targetsStore';
 const CHECK_IN_MIN_LOGGED_DAYS = 3;
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
+
+/** Half-width door: weight and nutrients sit side by side so the food log starts higher. */
+function Tile({
+  icon,
+  title,
+  subtitle,
+  onPress,
+  testID,
+}: {
+  icon: 'scale-outline' | 'nutrition-outline';
+  title: string;
+  subtitle?: string;
+  onPress: () => void;
+  testID: string;
+}) {
+  return (
+    <Pressable
+      testID={testID}
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={subtitle ? `${title}, ${subtitle}` : title}
+      style={({ pressed }) => [styles.tile, pressed && styles.tilePressed]}
+    >
+      <Ionicons name={icon} size={22} color={colors.accent} />
+      <View style={styles.tileText}>
+        <Text style={styles.tileTitle}>{title}</Text>
+        {subtitle ? <Text style={styles.tileSubtitle}>{subtitle}</Text> : null}
+      </View>
+    </Pressable>
+  );
+}
 
 export function TodayScreen() {
   const navigation = useNavigation<Nav>();
@@ -453,7 +484,13 @@ export function TodayScreen() {
         );
         if (!ok) return;
         setSaveTemplateTarget(null);
-        showToast(`Saved \u201c${name}\u201d to Saved meals`);
+        // A saved meal is stored per 100 g, so anything with no weight can't go in: say which.
+        const skipped = saveTemplateTarget.members.filter((m) => !(m.grams > 0)).map((m) => m.name);
+        showToast(
+          skipped.length === 0
+            ? `Saved \u201c${name}\u201d to Saved meals`
+            : `Saved \u201c${name}\u201d without ${skipped.join(', ')} (no weight)`
+        );
       }),
     [singleFlight, saveTemplateTarget]
   );
@@ -649,29 +686,25 @@ export function TodayScreen() {
           targetsAreManual={engine.targetsAreManual}
           measuredKcal={measuredKcal}
           onManualTargetsPress={() => navigation.navigate('Targets')}
-          onNutrientsPress={() => navigation.navigate('Nutrients', { date: selectedDate })}
           tdee={engine.tdee}
+          footnote={nextAction === 'checkin' ? null : checkInCountdown}
         />
 
-        {/* Sits directly under the status block it belongs to, at the
-            tight step — it annotates the target the block is showing, it is
-            not a new section. Deliberately quiet (caption/tertiary): it is
-            information about when the engine next reconsiders, and must not
-            read as a nag or a deadline. */}
-        {checkInCountdown && (
-          <Text style={styles.checkInCountdown}>{checkInCountdown}</Text>
-        )}
-
-        <View style={styles.tightSpacer} />
-        <Card padded={false} style={styles.banner}>
-          <ListRow
+        <View style={styles.tiles}>
+          <Tile
             testID="today-weight-row"
+            icon="scale-outline"
             title={weightKg === null ? 'Log weight' : 'Weight'}
             subtitle={weightKg === null ? undefined : formatWeightKg(weightKg)}
             onPress={() => navigation.navigate('WeightEntry', { date: selectedDate })}
-            left={<Ionicons name="scale-outline" size={22} color={colors.accent} />}
           />
-        </Card>
+          <Tile
+            testID="today-nutrients-row"
+            icon="nutrition-outline"
+            title="Nutrients"
+            onPress={() => navigation.navigate('Nutrients', { date: selectedDate })}
+          />
+        </View>
 
         {/* Action group: the one meal prompt, when there is one and it has
             not been dismissed for the day. Tap = one-tap-then-review (a
@@ -807,15 +840,38 @@ const styles = StyleSheet.create({
   sectionSpacer: {
     height: spacing.xl,
   },
-  // Tighter than tightSpacer: this annotates the status block above it
-  // rather than being the next same-group item, so it hugs. It keeps its
-  // own `marginBottom` so the sectionSpacer that opens the action group
-  // below still reads as a section break rather than being swallowed.
-  checkInCountdown: {
-    ...type.caption,
-    color: colors.textSecondary,
+  tiles: {
+    flexDirection: 'row',
+    gap: spacing.sm,
     paddingHorizontal: spacing.gutter,
     marginTop: spacing.sm,
-    marginBottom: spacing.sm,
+  },
+  tile: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    minHeight: 56,
+    padding: spacing.cozy,
+    backgroundColor: colors.surface,
+    borderRadius: radii.lg,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+  },
+  tilePressed: {
+    backgroundColor: colors.surfaceAlt,
+  },
+  tileText: {
+    flex: 1,
+  },
+  tileTitle: {
+    ...type.bodyStrong,
+    color: colors.text,
+  },
+  tileSubtitle: {
+    ...type.caption,
+    ...numeric,
+    color: colors.textSecondary,
   },
 });

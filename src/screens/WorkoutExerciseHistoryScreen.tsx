@@ -27,7 +27,7 @@ import { computeExerciseRecords, computeRepRecords, type ExerciseRecords, type R
 import { kindOfSet } from '../lib/training/setKind';
 import { formatLoadKg, formatNumber } from '../lib/format';
 import { runAction } from '../lib/runAction';
-import { formatPerformance, parseSecondaryMuscles } from '../lib/training/exerciseType';
+import { formatPerformance, exerciseMetaLine } from '../lib/training/exerciseType';
 import { formatDate } from '../lib/localDate';
 import { OneRepMaxTrendChart } from '../components/training/OneRepMaxTrendChart';
 import { TrendBadge } from '../components/training/TrendBadge';
@@ -101,7 +101,6 @@ export function WorkoutExerciseHistoryScreen() {
   const empty = sessions.length === 0;
   const exType = exercise?.exercise_type ?? 'weight_reps';
   const loaded = exType === 'weight_reps' || exType === 'weighted_bodyweight';
-  const secondary = parseSecondaryMuscles(exercise?.secondary_muscles ?? null);
   const open = (sessionId: string) => navigation.navigate('WorkoutSession', { sessionId });
 
   // For reps-only / timed exercises the record is the best single effort.
@@ -121,9 +120,7 @@ export function WorkoutExerciseHistoryScreen() {
       <ScreenHeader
         title={exercise?.name ?? exerciseName}
         subtitle={
-          exercise
-            ? [exercise.category, secondary.length > 0 ? `+ ${secondary.join(', ')}` : null, exercise.equipment].filter(Boolean).join(' · ')
-            : undefined
+          exercise ? exerciseMetaLine(exercise) : undefined
         }
         right={
           exercise ? (

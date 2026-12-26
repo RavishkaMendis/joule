@@ -136,9 +136,9 @@ export function explainTargetChange(cmp: CheckInComparison): string {
   return `The target ${direction} ${magnitude} from small changes in your daily burn and weight trend.`;
 }
 
-/** Neutral "N/7 days logged" label — never framed as a streak or a failure (PRD §10). */
+/** Neutral "N of 7 days", shown beside "Logged" — never a streak or a failure (PRD §10). */
 export function adherenceLabel(loggedDays: number, totalDays: number): string {
-  return `Logged ${loggedDays}/${totalDays} days`;
+  return `${loggedDays} of ${totalDays} days`;
 }
 
 /** Week label used for the stored target snapshot, e.g. "Week 6". Derived from days of data. */

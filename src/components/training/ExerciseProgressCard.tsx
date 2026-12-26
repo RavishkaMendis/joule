@@ -18,7 +18,6 @@ import { formatSeconds } from '../../lib/training/exerciseType';
 import { formatDate } from '../../lib/localDate';
 import { formatLoadKg } from '../../lib/format';
 import type { ExerciseType } from '../../db/types';
-import { InfoButton } from '../ui';
 import { TrendBadge } from './TrendBadge';
 import { OneRepMaxBadge } from './OneRepMaxBadge';
 import { OneRepMaxTrendChart } from './OneRepMaxTrendChart';
@@ -48,25 +47,27 @@ export function ExerciseProgressCard({ exerciseName, exerciseType, progression }
   const points =
     history.length >= 2
       ? [
-          { point: first, color: colors.textTertiary },
-          { point: latest, color: colors.text },
+          { point: first, label: 'First', opacity: 0.45 },
+          { point: latest, label: 'Latest', opacity: 1 },
         ]
-      : [{ point: first, color: colors.text }];
+      : [{ point: first, label: 'First', opacity: 1 }];
   const hasEstimate = history.some((h) => h.estimatedOneRepMax !== null);
 
   return (
     <View style={styles.card}>
       <Text style={styles.exerciseName}>{exerciseName}</Text>
 
-      {points.map(({ point, color }) => (
+      {points.map(({ point, label, opacity }) => (
         <View key={point.sessionId} style={styles.barRow}>
           {/* Date and set share a line above the bar, so nothing is squeezed into a narrow column. */}
           <View style={styles.barText}>
-            <Text style={styles.barDate}>{formatDate(point.date, { weekday: false })}</Text>
+            <Text style={styles.barDate}>
+              {label} · {formatDate(point.date, { weekday: false })}
+            </Text>
             <Text style={styles.barValue}>{progressSetLabel(exerciseType, point.weightKg, point.reps)}</Text>
           </View>
           <View style={styles.barTrack}>
-            <View style={[styles.barFill, { flex: Math.max(measure(point) / max, 0.02), backgroundColor: color }]} />
+            <View style={[styles.barFill, { flex: Math.max(measure(point) / max, 0.02), opacity }]} />
             <View style={{ flex: Math.max(1 - measure(point) / max, 0.001) }} />
           </View>
         </View>
@@ -76,10 +77,7 @@ export function ExerciseProgressCard({ exerciseName, exerciseType, progression }
 
       {hasEstimate && (
         <View>
-          <View style={styles.estimateTitle}>
-            <Text style={styles.estimateLabel}>Est. one-rep max</Text>
-            <InfoButton id="estimatedOneRepMax" />
-          </View>
+          <Text style={styles.estimateLabel}>Est. one-rep max</Text>
           {history.length >= 2 ? <OneRepMaxTrendChart history={history} /> : <OneRepMaxBadge estimate={first.estimatedOneRepMax} />}
         </View>
       )}
@@ -112,8 +110,8 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
   },
   barFill: {
+    backgroundColor: colors.accent,
     borderRadius: 4,
   },
-  estimateTitle: { flexDirection: 'row', alignItems: 'center' },
   estimateLabel: { ...type.caption, color: colors.textSecondary },
 });

@@ -153,6 +153,8 @@ export type PendingEntry = {
    * truth regardless of which unit is currently selected.
    */
   displayUnit?: 'serving' | 'grams';
+  /** Replayed from an entry that had no weight (a supplement, or a pot portion before the pot was weighed): 0 g is allowed. */
+  noWeight?: boolean;
 };
 
 /**
@@ -571,21 +573,21 @@ export type QuickAddPreset = {
 export const QUICK_ADD_PRESETS: QuickAddPreset[] = [
   {
     id: 'oil_tbsp',
-    label: '1 tbsp oil (~14g)',
+    label: '1 tbsp oil (14 g)',
     name: 'Cooking oil',
     grams: 14,
     per100g: { kcal: 884, protein_g: 0, carbs_g: 0, fat_g: 100 },
   },
   {
     id: 'oil_tsp',
-    label: '1 tsp oil (~5g)',
+    label: '1 tsp oil (5 g)',
     name: 'Cooking oil',
     grams: 5,
     per100g: { kcal: 884, protein_g: 0, carbs_g: 0, fat_g: 100 },
   },
   {
     id: 'ghee_tbsp',
-    label: '1 tbsp ghee (~13g)',
+    label: '1 tbsp ghee (13 g)',
     name: 'Ghee',
     grams: 13,
     per100g: { kcal: 897, protein_g: 0, carbs_g: 0, fat_g: 99.8 },

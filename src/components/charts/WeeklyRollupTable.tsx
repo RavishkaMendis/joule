@@ -88,7 +88,7 @@ export function WeeklyRollupTable({ rows }: Props) {
             ['Eaten', styles.numCol],
             ['Burned', styles.numCol],
             ['Weight', styles.numCol],
-            ['Logged', styles.daysCol],
+            ['Days', styles.daysCol],
           ] as const
         ).map(([label, col]) => (
           <Text key={label} style={[styles.headerCell, col]} numberOfLines={1} adjustsFontSizeToFit>
@@ -127,7 +127,7 @@ const styles = StyleSheet.create({
   },
   headerRow: {
     flexDirection: 'row',
-    gap: spacing.xs,
+    gap: spacing.sm,
     paddingBottom: spacing.xs,
   },
   headerCell: {
@@ -138,7 +138,7 @@ const styles = StyleSheet.create({
   // because a row's number colour already carries the quality signal.
   dataRow: {
     flexDirection: 'row',
-    gap: spacing.xs,
+    gap: spacing.sm,
     paddingVertical: spacing.sm,
   },
   dataRowLast: {
@@ -158,7 +158,7 @@ const styles = StyleSheet.create({
     textAlign: 'right',
   },
   daysCol: {
-    flex: 0.8,
+    flex: 0.7,
     textAlign: 'right',
   },
 });

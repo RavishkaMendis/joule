@@ -67,6 +67,28 @@ export function formatPerformance(type: ExerciseType, weightKg: number, reps: nu
   }
 }
 
+/** A stored muscle or equipment tag as it reads on screen: "arms" -> "Arms". */
+export function tagLabel(tag: string): string {
+  const text = tag.replace(/_/g, ' ');
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** "Arms · + Shoulders, Back · Dumbbell". */
+export function exerciseMetaLine(
+  e: { category: string | null; equipment: string | null; secondary_muscles?: string | null },
+  extra?: string | null
+): string {
+  const secondary = parseSecondaryMuscles(e.secondary_muscles);
+  return [
+    e.category ? tagLabel(e.category) : null,
+    secondary.length > 0 ? `+ ${secondary.map(tagLabel).join(', ')}` : null,
+    e.equipment ? tagLabel(e.equipment) : null,
+    extra ? tagLabel(extra) : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 /** Secondary muscles are stored as "arms,shoulders". */
 export function parseSecondaryMuscles(raw: string | null | undefined): string[] {
   if (!raw) return [];

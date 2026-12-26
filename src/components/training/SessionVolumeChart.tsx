@@ -1,15 +1,15 @@
 // ═══════════════════════════════════════════════════════════════════════
 // SessionVolumeChart — total volume per workout, in order.
 //
-// Bars are a single neutral colour, not coloured by muscle group — see
+// Bars are all the accent colour, not coloured by muscle group — see
 // sessionVolumeSeries.ts's header for why. A lighter week is not a failure,
-// so there is no warning fill. A week with no workout has no bar; it is not
+// so there is no warning fill. The highest workout carries a dot. A week with no workout has no bar; it is not
 // drawn as zero. The ⓘ explains volume.
 // ═══════════════════════════════════════════════════════════════════════
 
 import { useState } from 'react';
 import { View, Text, StyleSheet } from 'react-native';
-import Svg, { Rect } from 'react-native-svg';
+import Svg, { Circle, Rect } from 'react-native-svg';
 import { colors, spacing, type } from '../../lib/theme';
 import { linearScale } from '../../lib/chartScale';
 import { chartCard } from '../charts/chartCard';
@@ -58,6 +58,8 @@ export function SessionVolumeChart({ series, height = 160 }: Props) {
   const yScale = linearScale([0, maxVolume * 1.1], [CHART_PADDING.top + plotHeight, CHART_PADDING.top]);
   const average = series.reduce((sum, p) => sum + p.totalVolume, 0) / series.length;
 
+  const best = series.findIndex((p) => p.totalVolume === maxVolume);
+
   const first = series[0];
   const last = series[series.length - 1];
   const summary =
@@ -68,17 +70,13 @@ export function SessionVolumeChart({ series, height = 160 }: Props) {
   return (
     <View style={styles.container}>
       {header}
-      <Text style={styles.subtitle}>Average {formatNumber(average)} kg a workout</Text>
+      <Text style={styles.subtitle}>
+        Average {formatNumber(average)} kg a workout{series.length > 1 && best >= 0 ? ' · dot marks your highest' : ''}
+      </Text>
       <View accessible accessibilityLabel={summary} onLayout={(e) => setMeasured(Math.round(e.nativeEvent.layout.width))}>
         <Svg width={width} height={height}>
           {series.map((point, i) => {
             const barHeight = Math.max(yScale(0) - yScale(point.totalVolume), point.totalVolume > 0 ? 2 : 1);
-            const fill =
-              point.totalVolume === maxVolume && point.totalVolume > 0
-                ? colors.text
-                : point.totalVolume > average
-                  ? colors.textSecondary
-                  : colors.textTertiary;
             return (
               <Rect
                 key={point.sessionId}
@@ -86,12 +84,21 @@ export function SessionVolumeChart({ series, height = 160 }: Props) {
                 y={yScale(0) - barHeight}
                 width={barWidth}
                 height={barHeight}
-                fill={fill}
+                fill={colors.accent}
                 opacity={point.totalVolume > 0 ? 1 : 0.25}
                 rx={1.5}
               />
             );
           })}
+          {series.length > 1 && (
+            // The highest workout is marked by a dot, not by a different shade.
+            <Circle
+              cx={CHART_PADDING.left + best * slot + slot / 2}
+              cy={yScale(maxVolume) - 6}
+              r={3}
+              fill={colors.text}
+            />
+          )}
         </Svg>
       </View>
       <View style={styles.axisRow}>

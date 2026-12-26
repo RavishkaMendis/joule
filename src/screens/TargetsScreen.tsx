@@ -51,8 +51,7 @@
 // columns were contradicting the module they were rendering.
 //
 // Now: two fields you set (protein, fat), then carbs full width beneath
-// them at a larger size, carrying the equation that produced it
-// (`describeCarbDerivation`). One row of inputs, one row of output. The
+// them at a larger size, with a note that they are what is left over. One row of inputs, one row of output. The
 // dependency is visible before a single caption is read, which is the
 // point — a layout that needs prose to explain it is the thing the owner
 // was describing as unpolished.
@@ -92,7 +91,6 @@ import {
 } from '../engine/targets';
 import {
   deriveCarbsG,
-  describeCarbDerivation,
   fatGToFit,
   isOverFunded,
   kcalToFit,
@@ -101,6 +99,8 @@ import {
 import { parseRequiredNumber } from '../lib/numericInput';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'Targets'>;
+
+const HIGH_TARGET_KCAL = 6000;
 
 function round(n: number): number {
   return Math.round(n);
@@ -239,6 +239,18 @@ export function TargetsScreen() {
   const handleSave = () => {
     if (!canSave) return;
     const floor = absoluteCalorieFloor(engine.profile?.sex ?? 'male');
+    if (kcalValue > HIGH_TARGET_KCAL) {
+      // Usually kilojoules typed as calories.
+      Alert.alert(
+        'That’s a very high target',
+        `${formatKcal(kcalValue)} a day. If your number is in kJ, divide it by 4.184 first.`,
+        [
+          { text: 'Change it', style: 'cancel' },
+          { text: `Save ${formatKcal(kcalValue)} anyway`, onPress: save },
+        ]
+      );
+      return;
+    }
     if (kcalValue >= floor) {
       save();
       return;
@@ -406,13 +418,7 @@ export function TargetsScreen() {
             }
           />
         </View>
-        <DerivedCarbsField
-          kcal={kcalValue}
-          protein={proteinValue}
-          fat={fatValue}
-          carbsG={carbsG}
-          showDerivation={macrosOk}
-        />
+        <DerivedCarbsField carbsG={carbsG} />
 
         {overFunded && (
           <View style={styles.overFundedBlock}>
@@ -539,20 +545,7 @@ function fatCaption({
  * dependency visible at all — an over-funded target prints a NEGATIVE
  * remainder, which is why the carbs beside it are 0.
  */
-function DerivedCarbsField({
-  kcal,
-  protein,
-  fat,
-  carbsG,
-  showDerivation,
-}: {
-  kcal: number;
-  protein: number;
-  fat: number;
-  carbsG: number | null;
-  /** False while a field is blank or mid-typing — there is no honest arithmetic to show yet. */
-  showDerivation: boolean;
-}) {
+function DerivedCarbsField({ carbsG }: { carbsG: number | null }) {
   return (
     <View style={styles.derivedField}>
       <View style={styles.labelRow}>
@@ -562,9 +555,6 @@ function DerivedCarbsField({
       <View style={styles.derivedBox}>
         <Text style={styles.derivedValue}>{carbsG === null ? '—' : String(round(carbsG))}</Text>
       </View>
-      {showDerivation && (
-        <Text style={styles.derivedCaption}>{describeCarbDerivation(kcal, protein, fat)}</Text>
-      )}
     </View>
   );
 }
@@ -716,12 +706,6 @@ const styles = StyleSheet.create({
     ...type.h2,
     ...numeric,
     color: colors.text,
-  },
-  derivedCaption: {
-    ...type.caption,
-    ...numeric,
-    color: colors.textTertiary,
-    marginTop: spacing.xs,
   },
   overFundedBlock: {
     marginTop: spacing.lg,

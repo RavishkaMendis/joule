@@ -16,11 +16,13 @@ type Props = {
   /** Share of the batch still there. */
   left: number;
   totals: { kcal: number; protein_g: number };
+  /** The screen shows the calories itself, next to its button. */
+  hideEstimate?: boolean;
 };
 
 const same = (a: number | null, b: number): boolean => a !== null && Math.abs(a - b) < 0.001;
 
-export function PortionPicker({ fraction, onChange, servings, left, totals }: Props) {
+export function PortionPicker({ fraction, onChange, servings, left, totals, hideEstimate }: Props) {
   const some = left > 0.005;
   const allLabel = left > 0.999 ? 'All of it' : 'All that’s left';
   return (
@@ -41,7 +43,7 @@ export function PortionPicker({ fraction, onChange, servings, left, totals }: Pr
         <StepButton icon="add" label="More" onPress={() => onChange(stepPortion(fraction, 1, servings))} />
       </View>
 
-      {fraction !== null && (
+      {fraction !== null && !hideEstimate && (
         <Text style={styles.estimate}>
           About {formatKcal(fraction * totals.kcal)} · protein {formatGrams(fraction * totals.protein_g)}
         </Text>

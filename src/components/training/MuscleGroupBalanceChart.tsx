@@ -136,8 +136,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceAlt,
   },
   barFill: {
-    backgroundColor: colors.neutral,
-    opacity: 0.85,
+    backgroundColor: colors.accent,
     borderRadius: 5,
   },
   rowValues: {

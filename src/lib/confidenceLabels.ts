@@ -28,15 +28,6 @@
 // re-declaration that put 'medium' below 'low' would silently change
 // which confidence a pot reports, with nothing visibly wrong.
 //
-// ── On the two registers ───────────────────────────────────────────────
-//
-// The noun is not decoration in every context: on the confirmation sheet
-// the word "confidence" has to be present, because that screen is where
-// the user decides whether to trust a number. In a dense ingredient list
-// the noun is noise and the qualifier carries the meaning instead
-// ("Low — estimate" says what to do about it). So `confidenceLabel`
-// takes a register rather than the module exporting two unrelated maps —
-// the SET and the ORDER are shared, only the wording differs by surface.
 // ═══════════════════════════════════════════════════════════════════════
 
 import type { EntryConfidence } from './pendingEntry';
@@ -73,27 +64,16 @@ export function isAtLeastAsConfident(a: EntryConfidence, b: EntryConfidence): bo
   return confidenceRank(a) <= confidenceRank(b);
 }
 
-/**
- * The human label for a confidence.
- *
- * `register: 'sheet'` (default) names the concept — "Low confidence" —
- * for the confirmation surface, where the user is deciding whether to
- * trust the number in front of them.
- *
- * `register: 'inline'` drops the noun and, for the estimate tiers, says
- * what the value IS — "Low — estimate" — for dense lists where the
- * qualifier is the useful part and the design rule "~ marks an estimate"
- * (design/canvas.json) needs to survive without a tilde.
- */
-export function confidenceLabel(
-  level: EntryConfidence,
-  register: 'sheet' | 'inline' = 'sheet'
-): string {
-  if (level === 'exact') return 'Exact';
-  const noun = register === 'sheet' ? 'confidence' : null;
-  const word = level === 'high' ? 'High' : level === 'medium' ? 'Medium' : 'Low';
-  if (noun) return `${word} ${noun}`;
-  return level === 'low' ? `${word} — estimate` : word;
+/** What each level is called, everywhere: the same words as the Trends data chart. */
+const LABELS: Record<EntryConfidence, string> = {
+  exact: 'Barcode or label',
+  high: 'Matched food',
+  medium: 'Rough estimate',
+  low: 'Photo estimate',
+};
+
+export function confidenceLabel(level: EntryConfidence): string {
+  return LABELS[level] ?? LABELS.low;
 }
 
 /**
@@ -101,7 +81,7 @@ export function confidenceLabel(
  *
  * Lives beside the confidence labels because it is the SECOND annotation a
  * pot entry can carry, and the two must be readable as a pair: the ladder
- * still says "High confidence" (the pot's per-gram basis is unchanged and
+ * still says "Matched food" (the pot's per-gram basis is unchanged and
  * as good as it ever was), while this says which way and how far the photo
  * moved that basis for this one serving. A reader who sees only the
  * confidence would think the serving was a plain weighed one.

@@ -720,7 +720,7 @@ export function PotCreateScreen() {
                     an obligation. Outline pill (design/Confirm.dc.html's badge
                     pattern) — neutral border, text weighted by confidence tier. */}
                 <Text style={[styles.confidenceBadge, { color: colors.confidence[ing.confidence] }]}>
-                  {confidenceLabel(ing.confidence, 'inline')}
+                  {confidenceLabel(ing.confidence)}
                 </Text>
               </View>
               {/* Editing grams here rescales all four macros from this

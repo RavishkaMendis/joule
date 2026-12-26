@@ -9,7 +9,6 @@
 //   └───────────────────────────────────┘
 //   [ manual-targets card, when it applies ]
 //   [ Protein ] [ Carbs ] [ Fat ]           macro tiles, macro hues
-//   [ Nutrients                       > ]   vitamins and minerals for the day
 //
 // The consumed/target pair is one fraction and "393 left" is its answer on
 // its own line. "left"/"over" rather than "left today": this block follows
@@ -33,7 +32,7 @@ import { colors, minTouchTarget, numeric, radii, spacing, type } from '../lib/th
 import type { TDEEResult } from '../engine/types';
 import type { StoredTargets } from '../lib/targetsStore';
 import { MacroTiles } from './MacroTiles';
-import { Card, HeroCard, InfoButton, ListRow, StatNumber } from './ui';
+import { HeroCard, InfoButton, StatNumber } from './ui';
 import { formatNumber, formatSigned } from '../lib/format';
 
 type MacroTotals = {
@@ -58,8 +57,8 @@ type Props = {
   measuredKcal?: number | null;
   /** Tapping the manual card opens Settings → Daily targets, where the measured target can be handed back. */
   onManualTargetsPress?: () => void;
-  /** Opens the Nutrients screen for the day being viewed. Omitted → no row. */
-  onNutrientsPress?: () => void;
+  /** One quiet last line inside the card, e.g. when the target next updates. */
+  footnote?: string | null;
   tdee: TDEEResult | null;
 };
 
@@ -76,7 +75,7 @@ export function StatusBlock({
   targetsAreManual = false,
   measuredKcal = null,
   onManualTargetsPress,
-  onNutrientsPress,
+  footnote = null,
   tdee,
 }: Props) {
   const targetKcal = targets?.targetKcal ?? null;
@@ -137,14 +136,10 @@ export function StatusBlock({
                 )}
               </Text>
             </View>
-            {quality && (
-              <View style={styles.tdeeName}>
-                <Text style={styles.tdeeQuality}>{quality}</Text>
-                {tdee.dataQuality === 'seeding' && <InfoButton id="firstEstimate" />}
-              </View>
-            )}
+            {quality && <Text style={styles.tdeeQuality}>{quality}</Text>}
           </View>
         )}
+        {footnote ? <Text style={styles.footnote}>{footnote}</Text> : null}
       </HeroCard>
 
       {targets !== null && targetsAreManual && (
@@ -173,17 +168,6 @@ export function StatusBlock({
         <MacroTiles totals={totals} targets={targets} />
       </View>
 
-      {onNutrientsPress && (
-        <Card padded={false} style={styles.nutrients}>
-          <ListRow
-            title="Nutrients"
-            subtitle="Vitamins and minerals for this day"
-            onPress={onNutrientsPress}
-            left={<Ionicons name="nutrition-outline" size={22} color={colors.accent} />}
-            testID="today-nutrients-row"
-          />
-        </Card>
-      )}
     </View>
   );
 }
@@ -276,7 +260,9 @@ const styles = StyleSheet.create({
   macros: {
     marginTop: spacing.sm,
   },
-  nutrients: {
+  footnote: {
+    ...type.small,
+    color: colors.textSecondary,
     marginTop: spacing.sm,
   },
 });

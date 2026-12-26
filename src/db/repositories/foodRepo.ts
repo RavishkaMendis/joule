@@ -17,7 +17,7 @@ import type { FoodNutrientRow } from './nutrientRepo';
 import { isPlausibleKcalPer100g } from '../../lib/pendingEntry';
 import { inTransaction } from '../../lib/transaction';
 import * as intakeRepo from './intakeRepo';
-import { entryPotShare, getPot, movePotFraction } from './potRepo';
+import { keepingPotsInStep } from './potRepo';
 
 export type NewFoodEntry = {
   id: string;
@@ -88,12 +88,6 @@ export async function getEntriesInRange(db: Database, startDate: string, endDate
   );
 }
 
-/** The share of its pot `row` stands for, at the pot's current cooked weight. */
-async function potShare(db: Database, row: FoodEntryRow): Promise<number> {
-  const pot = row.pot_id ? await getPot(db, row.pot_id) : null;
-  return pot ? entryPotShare(row, pot.total_weight_g) : 0;
-}
-
 export type EntryPatch = Partial<Omit<NewFoodEntry, 'id'>>;
 
 /**
@@ -119,7 +113,7 @@ export async function applyEntryPatch(db: Database, id: string, patch: EntryPatc
     merged.pot_fraction = (existing.pot_fraction * merged.grams) / existing.grams;
   }
 
-  await db.runAsync(
+  await keepingPotsInStep(db, [existing.pot_id, merged.pot_id], () => db.runAsync(
     `UPDATE food_entry SET
        date = ?, logged_at = ?, name = ?, grams = ?, kcal = ?, protein_g = ?, carbs_g = ?, fat_g = ?,
        source = ?, confidence = ?, pot_id = ?, raw_input = ?, meal_type = ?, meal_group_id = ?, meal_name = ?, pot_fraction = ?
@@ -143,12 +137,7 @@ export async function applyEntryPatch(db: Database, id: string, patch: EntryPatc
       merged.pot_fraction ?? null,
       id,
     ]
-  );
-
-  if (existing.pot_id && merged.pot_id === existing.pot_id) {
-    const delta = (await potShare(db, existing)) - (await potShare(db, merged));
-    await movePotFraction(db, existing.pot_id, delta);
-  }
+  ));
 
   await intakeRepo.recomputeDay(db, merged.date);
   if (merged.date !== existing.date) {
@@ -164,26 +153,23 @@ export async function updateEntry(db: Database, id: string, patch: EntryPatch): 
   return row;
 }
 
-/** Everything a delete removed or moved — enough for `restoreDeleted` to put it back exactly. */
+/** Everything a delete removed — enough for `restoreDeleted` to put it back exactly. */
 export type DeletedEntries = {
   entries: FoodEntryRow[];
   nutrients: FoodNutrientRow[];
-  potCredits: { potId: string; fraction: number }[];
 };
 
 async function deleteRows(db: Database, rows: FoodEntryRow[]): Promise<DeletedEntries> {
-  const deleted: DeletedEntries = { entries: rows, nutrients: [], potCredits: [] };
-  for (const row of rows) {
-    // Read before the delete: ON DELETE CASCADE takes these with the entry.
-    deleted.nutrients.push(
-      ...(await db.getAllAsync<FoodNutrientRow>('SELECT * FROM food_nutrient WHERE food_entry_id = ?', [row.id]))
-    );
-    await db.runAsync('DELETE FROM food_entry WHERE id = ?', [row.id]);
-    if (row.pot_id) {
-      const fraction = await movePotFraction(db, row.pot_id, await potShare(db, row));
-      if (fraction !== 0) deleted.potCredits.push({ potId: row.pot_id, fraction });
+  const deleted: DeletedEntries = { entries: rows, nutrients: [] };
+  await keepingPotsInStep(db, rows.map((r) => r.pot_id), async () => {
+    for (const row of rows) {
+      // Read before the delete: ON DELETE CASCADE takes these with the entry.
+      deleted.nutrients.push(
+        ...(await db.getAllAsync<FoodNutrientRow>('SELECT * FROM food_nutrient WHERE food_entry_id = ?', [row.id]))
+      );
+      await db.runAsync('DELETE FROM food_entry WHERE id = ?', [row.id]);
     }
-  }
+  });
   for (const date of new Set(rows.map((r) => r.date))) {
     await intakeRepo.recomputeDay(db, date);
   }
@@ -230,9 +216,10 @@ async function insertRow(db: Database, table: 'food_entry' | 'food_nutrient', ro
 /** Undo for `deleteEntry` / `deleteGroup`: same rows, same ids, and the pot gives the grams up again. */
 export async function restoreDeleted(db: Database, deleted: DeletedEntries): Promise<void> {
   await inTransaction(db, async () => {
-    for (const row of deleted.entries) await insertRow(db, 'food_entry', row);
+    await keepingPotsInStep(db, deleted.entries.map((r) => r.pot_id), async () => {
+      for (const row of deleted.entries) await insertRow(db, 'food_entry', row);
+    });
     for (const row of deleted.nutrients) await insertRow(db, 'food_nutrient', row);
-    for (const credit of deleted.potCredits) await movePotFraction(db, credit.potId, -credit.fraction);
     for (const date of new Set(deleted.entries.map((r) => r.date))) {
       await intakeRepo.recomputeDay(db, date);
     }

@@ -390,7 +390,7 @@ export function WorkoutHomeScreen() {
 
         {week && (
           <>
-            <SectionHeader title="This week" action={{ label: 'Training stats', onPress: () => navigation.navigate('WorkoutDashboard') }} />
+            <SectionHeader title="This week" />
             <Card>
               <Text style={styles.weekMain}>
                 {plural(week.sessions, 'workout')} · {plural(week.totalSets, 'set')}

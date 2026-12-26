@@ -248,7 +248,10 @@ function SectionBlock({
               entry={group.members[0]}
               onEdit={onEdit}
               onDelete={onDelete}
-              onSaveToFoods={onSaveEntryToFoods ? () => onSaveEntryToFoods(group.members[0]) : undefined}
+              // No weight means no per-100 g rate to save.
+              onSaveToFoods={
+                onSaveEntryToFoods && group.members[0].grams > 0 ? () => onSaveEntryToFoods(group.members[0]) : undefined
+              }
               onLongPress={() =>
                 onRequestReassign({
                   entryIds: [group.members[0].id],
@@ -269,7 +272,11 @@ function SectionBlock({
                   currentMealType: group.members[0].meal_type,
                 })
               }
-              onSaveAsTemplate={onSaveGroupAsTemplate ? () => onSaveGroupAsTemplate(group) : undefined}
+              onSaveAsTemplate={
+                onSaveGroupAsTemplate && group.members.some((m) => m.grams > 0)
+                  ? () => onSaveGroupAsTemplate(group)
+                  : undefined
+              }
               onRename={onRenameGroup ? () => onRenameGroup(group) : undefined}
             />
           )}

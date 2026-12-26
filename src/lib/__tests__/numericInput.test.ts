@@ -140,3 +140,22 @@ describe('resolveNumericFieldText — a held draft vs. the row underneath it', (
     expect(resolveNumericFieldText('1,5', '1.5')).toBe('1,5');
   });
 });
+
+describe('commas mean two different things', () => {
+  test.each([
+    ['1,200', 1200],
+    ['12,345.6', 12345.6],
+    ['1,234,567', 1234567],
+    ['82,4', 82.4],
+    ['82,45', 82.45],
+    ['0,125', 0.125],
+    ['0,5', 0.5],
+    ['2329', 2329],
+    [' 80.7 ', 80.7],
+  ])('%s is %d', (typed, expected) => {
+    expect(parseRequiredNumber(typed)).toMatchObject({ valid: true, value: expected });
+  });
+  test.each(['1,2,3', '1,20,0', 'abc', '', '1.2.3'])('"%s" is refused', (typed) => {
+    expect(parseRequiredNumber(typed).valid).toBe(false);
+  });
+});
